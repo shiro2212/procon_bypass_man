@@ -18,6 +18,7 @@ class ProconBypassMan::Procon
   require "procon_bypass_man/procon/layer_changer"
   require "procon_bypass_man/procon/button_collection"
   require "procon_bypass_man/procon/user_operation"
+  require "procon_bypass_man/procon/zl_swim"
   require "procon_bypass_man/procon/flip_cache"
   require "procon_bypass_man/procon/press_button_aware"
   require "procon_bypass_man/procon/suppress_rumble"
@@ -34,6 +35,7 @@ class ProconBypassMan::Procon
     BlueGreenProcess::SharedVariable.instance.data["buttons"] = {}
     BlueGreenProcess::SharedVariable.instance.data["current_layer_key"] = :up
     BlueGreenProcess::SharedVariable.instance.data["recent_left_stick_hypotenuses"] = []
+    BlueGreenProcess::SharedVariable.instance.data["zl_swim"] = {}
   end
   reset!
 
@@ -103,6 +105,8 @@ class ProconBypassMan::Procon
   def apply!
     layer_changer = ProconBypassMan::Procon::LayerChanger.new(binary: user_operation.binary)
     if layer_changer.change_layer?
+      BlueGreenProcess::SharedVariable.instance.data["zl_swim"] = {}
+      @zl_swim_filter = nil
       if layer_changer.pressed_next_layer?
         self.current_layer_key = layer_changer.next_layer_key
         ProconBypassMan::Procon::Rumbler.rumble!
@@ -112,6 +116,8 @@ class ProconBypassMan::Procon
     end
 
     analog_stick = ProconBypassMan::Procon::AnalogStick.new(binary: raw_input_binary)
+    @zl_swim_filter = current_layer.zl_swim_filter
+    @left_stick_radius = analog_stick.relative_hypotenuse
     analog_stick_context = {
       left_stick_degree: @left_stick_tilting_angle.getDegree(
         current_position_x: analog_stick.relative_x,
@@ -120,7 +126,7 @@ class ProconBypassMan::Procon
       left_stick_x: analog_stick.relative_x,
       left_stick_y: analog_stick.relative_y,
     }
-    add_recent_left_stick_hypotenuses(analog_stick.relative_hypotenuse)
+    add_recent_left_stick_hypotenuses(@left_stick_radius)
     dumped_tilting_power = @left_stick_tilting_power_scaler.calculate(recent_left_stick_hypotenuses)
 
     tick_macro_cooldowns!
@@ -233,6 +239,24 @@ class ProconBypassMan::Procon
   # @param [ProconBypassMan::ExternalInput::ExternalData, NilClass] external_input_data
   # @return [String]
   def to_binary(external_input_data: nil)
+    return build_binary(external_input_data: external_input_data) unless @zl_swim_filter
+
+    # Capture macro ownership before next_step consumes the last step.
+    busy = ongoing_macro.ongoing? || ongoing_mode.name != :manual
+    build_binary(external_input_data: external_input_data)
+    @zl_swim_filter.apply!(
+      state: BlueGreenProcess::SharedVariable.instance.data["zl_swim"] ||= {},
+      physical: ProconBypassMan::PressButtonAware.new(raw_input_binary),
+      output: user_operation, radius: @left_stick_radius,
+      busy: busy || !external_input_data.nil?,
+      now_ms: Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
+    )
+    user_operation.binary.raw
+  end
+
+  private
+
+  def build_binary(external_input_data: nil)
     if ongoing_mode.name != :manual
       return user_operation.binary.raw
     end

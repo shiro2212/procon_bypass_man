@@ -18,6 +18,12 @@ module ProconBypassMan
         validate_flip_and_remap_are_hate_each_other
         validate_verify_mode_plugins
         validate_verify_macro_plugins
+        @layers.each do |key, layer|
+          next unless layer.zl_swim_filter
+          if layer.mode != :manual || layer.macros.keys.any? { |m| m.to_s.end_with?("::DaseiCancel") }
+            @errors[:layers] << "#{key}のzl_swimは手動レイヤー専用です。DaseiCancelの二重登録を外してください。"
+          end
+        end
 
         @errors.empty?
       end

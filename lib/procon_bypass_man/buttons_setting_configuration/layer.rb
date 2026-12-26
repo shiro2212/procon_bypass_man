@@ -1,6 +1,7 @@
 module ProconBypassMan
   class ButtonsSettingConfiguration
     class Layer
+      attr_reader :zl_swim_filter
       attr_accessor :mode, :flips, :macros, :disable_macros, :remaps, :left_analog_stick_caps, :disables
 
       def initialize(mode: :manual)
@@ -172,6 +173,12 @@ module ProconBypassMan
         end
       end
 
+      def zl_swim(**options)
+        @zl_swim_filter = ProconBypassMan::Procon::ZlSwim.new(**options)
+      rescue ArgumentError => e
+        raise ProconBypassMan::CouldNotLoadConfigError, "zl_swim: #{e.message}"
+      end
+
       def left_analog_stick_cap(cap: nil, if_pressed: nil, force_neutral: nil, combined_press_is_pressed: nil)
         case cap
         when Integer
@@ -237,13 +244,15 @@ module ProconBypassMan
 
       # @return [Hash]
       def to_hash
-        { mode: mode,
+        hash = { mode: mode,
           flips: flips,
           macros: macros,
           remaps: remaps,
           disables: disables,
           left_analog_stick_caps: left_analog_stick_caps,
         }
+        hash[:zl_swim] = zl_swim_filter.options if zl_swim_filter
+        hash
       end
     end
   end

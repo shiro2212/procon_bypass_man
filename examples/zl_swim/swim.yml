@@ -1,0 +1,13 @@
+version: 1.0
+setting: |-
+  prefix_keys_for_changing_layer [:zr, :zl, :l]
+  # 手元のプロコンで調整済みなら、次の行にその値を入れてコメントを外す
+  # set_neutral_position 2124, 1808
+
+  layer :up do
+    zl_swim full_scale: 1600, cap: 1100, settle_ms: 50, lead_ms: 17, overlap_ms: 34
+  end
+
+  # 比較用。ZL・ZR・Lと十字キー右で通常操作、同じ組み合わせの上で補助あり
+  layer :right do
+  end

@@ -6,7 +6,7 @@ class ProconBypassMan::Procon::ZlSneak
   attr_reader :options, :cancel_macro
 
   def initialize(radius: 1172, half_min: 560, half_max: 1040, settle_ms: 50,
-                 dead_zone: 200, cancel_macro: :dacan, full_at: nil)
+                 dead_zone: 200, cancel_macro: :dacan, full_at: nil, full_profile: nil)
     unless [radius, half_min, half_max, settle_ms, dead_zone].all? { |v| v.is_a?(Integer) } &&
            (1..2047).cover?(radius) && (1..500).cover?(settle_ms) &&
            0 <= dead_zone && dead_zone < half_min && half_min < half_max && half_max <= 4095
@@ -21,6 +21,7 @@ class ProconBypassMan::Procon::ZlSneak
                  settle_ms: settle_ms, dead_zone: dead_zone, cancel_macro: cancel_macro,
                  full_at: full_at }.freeze
     @full_at = full_at
+    @full_profile = full_profile
     @half = half_min..half_max
     @radius = radius
     @dead_zone = dead_zone
@@ -32,7 +33,12 @@ class ProconBypassMan::Procon::ZlSneak
     [center.x, center.y].all? { |v| (@radius..(4095 - @radius)).cover?(v) }
   end
 
-  def update!(state:, held:, radius:, cancel_active:, now_ms:)
+  def full_at_for(stick)
+    return @full_at unless @full_at && @full_profile
+    @full_profile.threshold(stick) || @full_at
+  end
+
+  def update!(state:, held:, radius:, cancel_active:, now_ms:, full_at: @full_at)
     unless held
       state.clear
       return false
@@ -40,7 +46,7 @@ class ProconBypassMan::Procon::ZlSneak
     if state["locked"]
       # Immediate exit on the physical input, independent of the output radius.
       # A fresh sustained half tilt is required to re-enter.
-      return true unless @full_at && radius >= @full_at
+      return true unless full_at && radius >= full_at
       state.clear
       return false
     end

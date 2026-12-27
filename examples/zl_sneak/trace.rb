@@ -6,12 +6,12 @@ module ZlSneakTrace
   def to_binary(external_input_data: nil)
     result = super
     if @left_stick_radius
-      ZlSneakTrace.observe(self, @left_stick_radius, result)
+      ZlSneakTrace.observe(self, @left_stick_radius, result, @zl_sneak_full_at)
     end
     result
   end
 
-  def self.observe(controller, radius, output)
+  def self.observe(controller, radius, output, full_at)
     held_zl = ProconBypassMan::PressButtonAware.new(controller.raw_input_binary).pressing_button?(:zl)
     # Show the first physical release even when ZL is pressed again immediately.
     return if !held_zl && (!@mode || @mode == :RELEASE)
@@ -29,7 +29,7 @@ module ZlSneakTrace
              :LOCK
            elsif data["since"]
              :WAIT
-           elsif options[:full_at] && radius >= options[:full_at]
+           elsif full_at && radius >= full_at
              :FULL
            elsif radius < options[:half_min]
              :LOW
@@ -46,8 +46,9 @@ module ZlSneakTrace
     out = ProconBypassMan::Procon::AnalogStick.new(binary: output).relative_hypotenuse
     out_zl = ProconBypassMan::PressButtonAware.new(output).pressing_button?(:zl)
     held = data["since"] ? now - data["since"] : 0
-    line = format("[ZL] %s %s in=%.1f out=%.1f wait_ms=%d dacan=%d raw_xy=%d,%d out_zl=%d ms=%d\n",
-                  layer, mode, radius, out, held, dacan ? 1 : 0, raw.abs_x, raw.abs_y, out_zl ? 1 : 0, now)
+    line = format("[ZL] %s %s in=%.1f out=%.1f wait_ms=%d dacan=%d raw_xy=%d,%d out_zl=%d ms=%d full_at=%s\n",
+                  layer, mode, radius, out, held, dacan ? 1 : 0, raw.abs_x, raw.abs_y, out_zl ? 1 : 0,
+                  now, full_at ? full_at.round(1) : "-")
     STDERR.write_nonblock(line, exception: false)
   rescue IOError, SystemCallError
     # A closed or busy console must not interrupt controller reports.

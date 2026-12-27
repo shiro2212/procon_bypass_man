@@ -38,6 +38,7 @@ class ProconBypassMan::Procon
     BlueGreenProcess::SharedVariable.instance.data["recent_left_stick_hypotenuses"] = []
     BlueGreenProcess::SharedVariable.instance.data["zl_swim"] = {}
     BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] = {}
+    BlueGreenProcess::SharedVariable.instance.data["zl_sneak_calibration"] = {}
   end
   reset!
 
@@ -273,7 +274,10 @@ class ProconBypassMan::Procon
     state = BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] ||= {}
     held = user_operation.pressing_button?(:zl)
     was_locked = state["locked"]
+    # Use the physical stick even while the outgoing radius is locked.
+    @zl_sneak_full_at = filter.full_at_for(stick)
     locked = filter.update!(state: state, held: held, radius: @left_stick_radius,
+                            full_at: @zl_sneak_full_at,
                             cancel_active: ongoing_macro.ongoing? && ongoing_macro.name == filter.cancel_macro,
                             now_ms: Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond))
     # On either exit, forget changes that occurred while sneaking. The caller

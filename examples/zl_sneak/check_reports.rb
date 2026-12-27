@@ -26,20 +26,23 @@ module ZlSneakReports
     end
   end
 
-  def self.check!(center, options)
+  Direction = Struct.new(:relative_x, :relative_y)
+
+  def self.check!(center, filter)
+    options = filter.options
     radius = options.fetch(:radius)
-    full_at = options[:full_at]
-    below = full_at ? full_at - 1 : 1600
+    right = filter.full_at_for(Direction.new(1, 0))&.ceil
+    left = filter.full_at_for(Direction.new(-1, 0))&.ceil
     enter_sneak!(center, options)
-    [[below, radius], [0, 0], [-350, -radius], [-below, -radius]].each do |x, expected|
+    [[right ? right - 1 : 1600, radius], [0, 0], [-350, -radius], [left ? 1 - left : -1600, -radius]].each do |x, expected|
       abort "固定中の切り返しで出力が異なります。" unless report(center, x) == [[:zl], expected]
     end
-    if full_at
-      [0, full_at, 1600, 1600].each do |x|
+    if right
+      [0, right, 1600, 1600].each do |x|
         abort "全倒し時の復帰に失敗しました。" unless report(center, x) == [[:zl], x]
       end
       enter_sneak!(center, options)
-      abort "逆方向への全倒しに失敗しました。" unless report(center, -1600) == [[:zl], -1600]
+      abort "逆方向への全倒しに失敗しました。" unless report(center, -left) == [[:zl], -left]
       abort "中立時の入力が異なります。" unless report(center, 0) == [[:zl], 0]
       abort "全倒し復帰後の切り返しで慣性キャンセルが発動しません。" unless report(center, 350) == [[:r], 350]
       return

@@ -10,12 +10,13 @@ ENV.delete("PBM_ZL_SNEAK_RADIUS")
 ENV.delete("PBM_ZL_FULL_AT")
 actions = []
 parser = OptionParser.new do |o|
-  o.banner = "Usage: ruby #{__FILE__} (--check | --run) [--fixed | --full-at N] [--trace] [--half MIN:MAX] [--radius N]"
+  o.banner = "Usage: ruby #{__FILE__} (--check | --run | --calibrate) [--fixed | --full-at N] [--trace] [--half MIN:MAX] [--radius N]"
   o.on("--check") { actions << :check }
   o.on("--run") { actions << :run }
+  o.on("--calibrate", "Run, measure the left stick rim and apply directional 98% release") { actions << :calibrate }
   o.on("--fixed") { ENV["PBM_ZL_SNEAK_FIXED"] = "1" }
   o.on("--trace") { trace = true }
-  o.on("--full-at N", "Release the lock at this physical radius (1360..1600, default 1480)") do |value|
+  o.on("--full-at N", "Override directional release with a fixed radius (1360..1600)") do |value|
     unless /\A[0-9]+\z/.match?(value) && (1360..1600).cover?(value.to_i)
       abort "全倒しの判定値は1360〜1600の整数を指定してください。"
     end
@@ -45,6 +46,9 @@ if ENV["PBM_ZL_SNEAK_FIXED"] == "1" && ENV["PBM_ZL_FULL_AT"]
   abort "--fixed と --full-at は同時に指定できません。"
 end
 check_only = actions.first == :check
+calibrate = actions.first == :calibrate
+manual = ENV["PBM_ZL_SNEAK_FIXED"] == "1" || ENV["PBM_ZL_FULL_AT"]
+abort "--calibrate は --fixed や --full-at と併用できません。" if calibrate && manual
 if !check_only && system("systemctl", "is-active", "--quiet", "pbm.service")
   abort "pbm.service が起動中です。通常版を停止してから実行してください。"
 end
@@ -73,10 +77,23 @@ if File.exist?(ProconBypassMan.fallback_setting_path)
 end
 
 puts "PBM #{ProconBypassMan::VERSION} / #{settings}"
+require_relative "calibration"
+path = File.join(runtime, "full_tilt.json")
+if calibrate
+  ZlSneakCalibration.current = ZlSneakCalibration.new(path, measure: true)
+  warn "[CAL] 上レイヤーでZLを離し、左スティックを全倒しでゆっくり回してください。"
+elsif !manual && File.file?(path)
+  begin
+    ZlSneakCalibration.current = ZlSneakCalibration.new(path)
+    puts ZlSneakCalibration.current.summary
+  rescue JSON::ParserError, ArgumentError, KeyError, SystemCallError => e
+    abort "測定値を読めません（#{e.class}）。--calibrate で再測定するか --full-at 1480 を指定してください。"
+  end
+end
 if trace
   require_relative "trace"
   ProconBypassMan::Procon.prepend(ZlSneakTrace)
-  puts "ZL trace ON: layer / state / in / out / wait_ms / dacan / raw_xy / out_zl / ms"
+  puts "ZL trace ON: layer / state / in / out / wait_ms / dacan / raw_xy / out_zl / ms / full_at"
 end
 if check_only
   config = ProconBypassMan::ButtonsSettingConfiguration::Loader.load(setting_path: settings)
@@ -90,10 +107,12 @@ if check_only
          steps[0][:steps].uniq == [:r] && steps[1][:steps].uniq == [[:r, :zl]]
     abort "慣性キャンセルの発動条件か入力手順が変更されています。"
   end
-  puts "ZL sneak OK center=#{config.neutral_position.to_a.inspect} #{filter.options.inspect}"
+  display = filter.options.dup
+  display[:full_at] = "98%" if ZlSneakCalibration.current
+  puts "ZL sneak OK center=#{config.neutral_position.to_a.inspect} #{display.inspect}"
   puts "dacan OK threshold=1100 R=20ms R+ZL=250ms"
   require_relative "check_reports"
-  ZlSneakReports.check!(config.neutral_position, filter.options)
+  ZlSneakReports.check!(config.neutral_position, filter)
   puts filter.options[:full_at] ? "ZL full speed OK" : "ZL fixed sneak OK"
 else
   ProconBypassMan.run(setting_path: settings)

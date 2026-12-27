@@ -15,13 +15,14 @@ module ZlSneakTune
     state = BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] ||= {}
     speed = ZlSneakSpeed.current
     state["doc"] ||= speed.initial
-    zl = operation.pressing_button?(:zl)
+    filter = ProconBypassMan::ButtonsSettingConfiguration.instance.layers.fetch(:up).zl_sneak_filter
+    held = filter.held?(operation)
     keys = KEYS.select { |button| operation.pressing_button?(button) }.map(&:to_s)
     pressed = keys - (state["keys"] || [])
     state["keys"] = keys
-    state["masked"] = zl ? keys : keys & (state["masked"] || [])
+    state["masked"] = held ? keys : keys & (state["masked"] || [])
     state["masked"].each { |key| operation.unpress_button(key.to_sym) }
-    unless zl
+    unless held
       state.delete("trial")
       state.delete("ready")
       return operation.binary.raw
@@ -43,7 +44,7 @@ module ZlSneakTune
       if (trial = state.delete("trial"))
         if now - trial[2] >= HOLD_MS
           state["ready"] = trial[0]
-          warn "[SPEED] ZLを押したまま A 飛沫なし / B 飛沫あり / もう一度倒すと再試行"
+          warn "[SPEED] LかZLを押したまま A 飛沫なし / B 飛沫あり / もう一度倒すと再試行"
         else
           warn "[SPEED] 短すぎます。1〜2秒間まっすぐ泳いでください。"
         end
@@ -58,7 +59,6 @@ module ZlSneakTune
       index, value = state["trial"]
       angle = index * Math::PI / 8
       target = Direction.new(center, 1024 * Math.cos(angle), 1024 * Math.sin(angle))
-      filter = ProconBypassMan::ButtonsSettingConfiguration.instance.layers.fetch(:up).zl_sneak_filter
       position = filter.position(target, 1024.0, radius: value)
     else
       position = ProconBypassMan::AnalogStickPosition.new(x: center.x, y: center.y)

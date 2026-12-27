@@ -68,6 +68,21 @@ class ZlSneakReplay
     check("release on full push", !sample(320, 1508))
   end
 
+  def test_shoulder_buttons
+    keys = []
+    operation = Object.new
+    operation.define_singleton_method(:pressing_button?) { |key| keys.include?(key) }
+    legacy = ProconBypassMan::Procon::ZlSneak.new
+    filter = ProconBypassMan::Procon::ZlSneak.new(l_cancel_macro: :dacan_l)
+    [[], [:r], [:l], [:zl], [:l, :zl]].each do |buttons|
+      keys.replace(buttons)
+      check("legacy #{keys}", legacy.held?(operation) == keys.include?(:zl))
+      check("L or ZL #{keys}", filter.held?(operation) == (keys.include?(:l) || keys.include?(:zl)))
+    end
+    check("both cancels", filter.cancel_macro?(:dacan) && filter.cancel_macro?(:dacan_l))
+    check("unrelated macro", !filter.cancel_macro?(:other) && !legacy.cancel_macro?(:dacan_l))
+  end
+
   def run
     check("rapid pass", !sample(0, 800) && !sample(12, 1600))
     check("separate half tilts", !sample(20, 800) && !sample(55, 200) && !sample(75, 800))
@@ -97,6 +112,7 @@ class ZlSneakReplay
     end
     test_full_tilt
     test_stricter_full_tilt
+    test_shoulder_buttons
     puts "#{@checks} ZL sneak checks passed"
   end
 end

@@ -87,7 +87,7 @@ require_relative "calibration"
 path = File.join(runtime, "full_tilt.json")
 if calibrate
   ZlSneakCalibration.current = ZlSneakCalibration.new(path, measure: true)
-  warn "[CAL] 上レイヤーでZLを離し、左スティックを全倒しでゆっくり回してください。"
+  warn "[CAL] 上レイヤーでLとZLを離し、左スティックを全倒しでゆっくり回してください。"
 elsif !manual && !tuning && File.file?(path)
   begin
     ZlSneakCalibration.current = ZlSneakCalibration.new(path)
@@ -110,32 +110,35 @@ end
 if tuning
   require_relative "tune"
   ProconBypassMan::Processor.prepend(ZlSneakTune)
-  warn "[SPEED] 試し撃ち専用。ZLを押し、左スティックを1〜2秒倒してから中央に戻します。"
-  warn "[SPEED] ZLを押したまま A 飛沫なし / B 飛沫あり / X 直前の判定を取り消す"
+  warn "[SPEED] 試し撃ち専用。LかZLを押し、左スティックを1〜2秒倒してから中央に戻します。"
+  warn "[SPEED] LかZLを押したまま A 飛沫なし / B 飛沫あり / X 直前の判定を取り消す"
   warn "[SPEED] #{speed.progress(speed.initial)}" if speed.initial
 end
 if trace
   require_relative "trace"
   ProconBypassMan::Procon.prepend(ZlSneakTrace)
-  puts "ZL trace ON: layer / state / in / out / wait_ms / dacan / raw_xy / out_zl / ms / full_at"
+  puts "L/ZL trace ON: layer / state / in / out / wait_ms / dacan / raw_xy / out_zl / ms / full_at / out_l"
 end
 if check_only
   config = ProconBypassMan::ButtonsSettingConfiguration::Loader.load(setting_path: settings)
   layer = config.layers.fetch(:up)
   filter = layer.zl_sneak_filter
   abort "上レイヤーの zl_sneak を確認してください。" unless filter
-  trigger = layer.macros.fetch(filter.cancel_macro)
-  steps = ProconBypassMan::Procon::MacroRegistry.load(filter.cancel_macro).steps
-  unless trigger[:if_pressed] == [:zl] && trigger[:if_tilted_left_stick] == { threshold: 1100 } &&
-         steps.map { |s| s[:continue_for] } == [0.02, 0.25] &&
-         steps[0][:steps].uniq == [:r] && steps[1][:steps].uniq == [[:r, :zl]]
-    abort "慣性キャンセルの発動条件か入力手順が変更されています。"
+  abort "LとZLの設定を確認してください。" unless filter.trigger_macros.keys.sort == [:l, :zl]
+  filter.trigger_macros.each do |button, name|
+    trigger = layer.macros.fetch(name)
+    steps = ProconBypassMan::Procon::MacroRegistry.load(name).steps
+    unless trigger[:if_pressed] == [button] && trigger[:if_tilted_left_stick] == { threshold: 1100 } &&
+           steps.map { |s| s[:continue_for] } == [0.02, 0.25] &&
+           steps[0][:steps].uniq == [:r] && steps[1][:steps].uniq == [[:r, button]]
+      abort "#{button} の慣性キャンセルの条件か手順が変更されています。"
+    end
   end
   display = filter.options.dup
   display[:full_at] = "98%" if ZlSneakCalibration.current
   display[:radius] = speed.summary if speed&.active?
   puts "ZL sneak OK center=#{config.neutral_position.to_a.inspect} #{display.inspect}"
-  puts "dacan OK threshold=1100 R=20ms R+ZL=250ms"
+  puts "dacan OK threshold=1100 R=20ms R+ZL=250ms / R+L=250ms"
   require_relative "check_reports"
   ZlSneakReports.check!(config.neutral_position, filter)
   puts filter.options[:full_at] ? "ZL full speed OK" : "ZL fixed sneak OK"

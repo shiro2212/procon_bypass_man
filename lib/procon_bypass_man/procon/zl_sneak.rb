@@ -3,17 +3,20 @@
 # This filter never presses a button. The layer's ordinary macro is the sole
 # owner of inertia cancellation. Only the small state hash crosses workers.
 class ProconBypassMan::Procon::ZlSneak
-  attr_reader :options, :cancel_macro
+  attr_reader :options, :cancel_macro, :trigger_macros
 
   def initialize(radius: 1172, half_min: 560, half_max: 1040, settle_ms: 50,
                  dead_zone: 200, cancel_macro: :dacan, full_at: nil, full_profile: nil,
-                 speed_profile: nil)
+                 speed_profile: nil, l_cancel_macro: nil)
     unless [radius, half_min, half_max, settle_ms, dead_zone].all? { |v| v.is_a?(Integer) } &&
            (1..2047).cover?(radius) && (1..500).cover?(settle_ms) &&
            0 <= dead_zone && dead_zone < half_min && half_min < half_max && half_max <= 4095
       raise ArgumentError, "invalid radius, half-tilt range, dead zone or hold time"
     end
     raise ArgumentError, "cancel_macro must be a symbol" unless cancel_macro.is_a?(Symbol)
+    if l_cancel_macro && (!l_cancel_macro.is_a?(Symbol) || l_cancel_macro == cancel_macro)
+      raise ArgumentError, "l_cancel_macro must name a separate macro"
+    end
     max_radius = speed_profile ? speed_profile.max : radius
     unless full_at.nil? || (full_at.is_a?(Integer) && full_at > [max_radius, half_max].max && full_at <= 4095)
       raise ArgumentError, "full_at must exceed both the sneak radius and half-tilt range"
@@ -21,7 +24,12 @@ class ProconBypassMan::Procon::ZlSneak
 
     @options = { radius: radius, half_min: half_min, half_max: half_max,
                  settle_ms: settle_ms, dead_zone: dead_zone, cancel_macro: cancel_macro,
-                 full_at: full_at }.freeze
+                 full_at: full_at }
+    @options[:l_cancel_macro] = l_cancel_macro if l_cancel_macro
+    @options.freeze
+    @trigger_macros = { zl: cancel_macro }
+    @trigger_macros[:l] = l_cancel_macro if l_cancel_macro
+    @trigger_macros.freeze
     @full_at = full_at
     @full_profile = full_profile
     @speed_profile = speed_profile
@@ -30,6 +38,14 @@ class ProconBypassMan::Procon::ZlSneak
     @dead_zone = dead_zone
     @settle_ms = settle_ms
     @cancel_macro = cancel_macro
+  end
+
+  def held?(operation)
+    @trigger_macros.any? { |button, _| operation.pressing_button?(button) }
+  end
+
+  def cancel_macro?(name)
+    @trigger_macros.value?(name)
   end
 
   def fits?(center)

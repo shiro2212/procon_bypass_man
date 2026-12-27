@@ -2,24 +2,25 @@
 
 # Exercise the real PBM report path in the --check process, without starting USB.
 module ZlSneakReports
-  def self.report(center, x, zl: true)
+  def self.report(center, x, *buttons)
     raw = "\x30".b + "\0".b * 63
     raw[6..8] = ProconBypassMan::AnalogStickPosition.new(x: center.x + x, y: center.y).to_binary
-    ProconBypassMan::Procon::UserOperation.new(raw).press_button(:zl) if zl
+    operation = ProconBypassMan::Procon::UserOperation.new(raw)
+    buttons.each { |button| operation.press_button(button) }
     packet = ProconBypassMan::Domains::InboundProconBinary.new(binary: raw)
     result = ProconBypassMan::Processor.new(packet).process
     reader = ProconBypassMan::ProconReader.new(binary: result)
-    [reader.pressing, reader.left_analog_stick.fetch(:x)]
+    [reader.pressing.sort, reader.left_analog_stick.fetch(:x)]
   end
 
-  def self.enter_sneak!(center, options, radius)
+  def self.enter_sneak!(center, options, radius, button)
     half = (options[:half_min] + options[:half_max]) / 2
     # Keep feeding reports past settle_ms, as the physical controller would.
     start = Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
     loop do
-      sample = report(center, half)
+      sample = report(center, half, button)
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond) - start
-      break if elapsed >= options[:settle_ms] && sample == [[:zl], radius]
+      break if elapsed >= options[:settle_ms] && sample == [[button], radius]
       abort "半倒しの固定に失敗しました。" if elapsed > options[:settle_ms] + 500
       sleep 0.005
     end
@@ -28,26 +29,42 @@ module ZlSneakReports
   Direction = Struct.new(:relative_x, :relative_y)
 
   def self.check!(center, filter)
+    [:zl, :l].each do |button|
+      ProconBypassMan::Procon.reset!
+      check_button!(center, filter, button)
+      sleep 0.03
+      keys, = report(center, 350, button)
+      abort "慣性キャンセル後半のボタンが異なります。" unless keys == [:r, button].sort
+    end
+    puts "L / ZL OK"
+  end
+
+  def self.check_button!(center, filter, button)
     options = filter.options
     radius = filter.radius_for(Direction.new(1, 0))
     reverse_radius = filter.radius_for(Direction.new(-1, 0))
     right = filter.full_at_for(Direction.new(1, 0))&.ceil
     left = filter.full_at_for(Direction.new(-1, 0))&.ceil
-    enter_sneak!(center, options, radius)
+    enter_sneak!(center, options, radius, button)
     [[right ? right - 1 : 1600, radius], [0, 0], [-350, -reverse_radius], [left ? 1 - left : -1600, -reverse_radius]].each do |x, expected|
-      abort "固定中の切り返しで出力が異なります。" unless report(center, x) == [[:zl], expected]
+      abort "固定中の切り返しで出力が異なります。" unless report(center, x, button) == [[button], expected]
+    end
+    other = button == :l ? :zl : :l
+    unless report(center, 350, :l, :zl) == [[:l, :zl], radius] &&
+           report(center, 350, other) == [[other], radius]
+      abort "LとZLの押し替えで固定が途切れました。"
     end
     if right
       [0, right, 1600, 1600].each do |x|
-        abort "全倒し時の復帰に失敗しました。" unless report(center, x) == [[:zl], x]
+        abort "全倒し時の復帰に失敗しました。" unless report(center, x, button) == [[button], x]
       end
-      enter_sneak!(center, options, radius)
-      abort "逆方向への全倒しに失敗しました。" unless report(center, -left) == [[:zl], -left]
-      abort "中立時の入力が異なります。" unless report(center, 0) == [[:zl], 0]
-      abort "全倒し復帰後の切り返しで慣性キャンセルが発動しません。" unless report(center, 350) == [[:r], 350]
+      enter_sneak!(center, options, radius, button)
+      abort "逆方向への全倒しに失敗しました。" unless report(center, -left, button) == [[button], -left]
+      abort "中立時の入力が異なります。" unless report(center, 0, button) == [[button], 0]
+      abort "全倒し復帰後の切り返しで慣性キャンセルが発動しません。" unless report(center, 350, button) == [[:r], 350]
       return
     end
-    abort "ZL解除後の入力が異なります。" unless report(center, 0, zl: false) == [[], 0]
-    abort "通常時の慣性キャンセルが発動しません。" unless report(center, 1600) == [[:r], 1600]
+    abort "両ボタンの解除後の入力が異なります。" unless report(center, 0) == [[], 0]
+    abort "通常時の慣性キャンセルが発動しません。" unless report(center, 1600, button) == [[:r], 1600]
   end
 end

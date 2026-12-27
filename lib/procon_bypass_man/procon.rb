@@ -158,7 +158,7 @@ class ProconBypassMan::Procon
 
     if ongoing_macro.finished? && enable_all_macro
       current_layer.macros.each do |macro_name, options|
-        next if sneaking && macro_name == sneak.cancel_macro
+        next if sneaking && sneak.cancel_macro?(macro_name)
         next unless enable_macro_map[macro_name]
         next if macro_cooling_down?(macro_name)
 
@@ -272,13 +272,13 @@ class ProconBypassMan::Procon
 
   def apply_zl_sneak(filter, stick)
     state = BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] ||= {}
-    held = user_operation.pressing_button?(:zl)
+    held = filter.held?(user_operation)
     was_locked = state["locked"]
     # Use the physical stick even while the outgoing radius is locked.
     @zl_sneak_full_at = filter.full_at_for(stick)
     locked = filter.update!(state: state, held: held, radius: @left_stick_radius,
                             full_at: @zl_sneak_full_at,
-                            cancel_active: ongoing_macro.ongoing? && ongoing_macro.name == filter.cancel_macro,
+                            cancel_active: ongoing_macro.ongoing? && filter.cancel_macro?(ongoing_macro.name),
                             now_ms: Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond))
     # On either exit, forget changes that occurred while sneaking. The caller
     # adds this unmodified report as the baseline for the next normal turn.

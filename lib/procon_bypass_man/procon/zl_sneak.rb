@@ -6,16 +6,21 @@ class ProconBypassMan::Procon::ZlSneak
   attr_reader :options, :cancel_macro
 
   def initialize(radius: 1172, half_min: 560, half_max: 1040, settle_ms: 50,
-                 dead_zone: 200, cancel_macro: :dacan)
+                 dead_zone: 200, cancel_macro: :dacan, full_at: nil)
     unless [radius, half_min, half_max, settle_ms, dead_zone].all? { |v| v.is_a?(Integer) } &&
            (1..2047).cover?(radius) && (1..500).cover?(settle_ms) &&
            0 <= dead_zone && dead_zone < half_min && half_min < half_max && half_max <= 4095
       raise ArgumentError, "invalid radius, half-tilt range, dead zone or hold time"
     end
     raise ArgumentError, "cancel_macro must be a symbol" unless cancel_macro.is_a?(Symbol)
+    unless full_at.nil? || (full_at.is_a?(Integer) && full_at > [radius, half_max].max && full_at <= 4095)
+      raise ArgumentError, "full_at must exceed both the sneak radius and half-tilt range"
+    end
 
     @options = { radius: radius, half_min: half_min, half_max: half_max,
-                 settle_ms: settle_ms, dead_zone: dead_zone, cancel_macro: cancel_macro }.freeze
+                 settle_ms: settle_ms, dead_zone: dead_zone, cancel_macro: cancel_macro,
+                 full_at: full_at }.freeze
+    @full_at = full_at
     @half = half_min..half_max
     @radius = radius
     @dead_zone = dead_zone
@@ -32,7 +37,13 @@ class ProconBypassMan::Procon::ZlSneak
       state.clear
       return false
     end
-    return true if state["locked"]
+    if state["locked"]
+      # Immediate exit on the physical input, independent of the output radius.
+      # A fresh sustained half tilt is required to re-enter.
+      return true unless @full_at && radius >= @full_at
+      state.clear
+      return false
+    end
     unless @half.cover?(radius)
       state.clear
       return false

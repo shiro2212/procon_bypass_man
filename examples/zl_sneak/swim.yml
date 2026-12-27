@@ -3,10 +3,11 @@ setting: |-
   prefix_keys_for_changing_layer [:zr, :zl, :minus]
   set_neutral_position 2080, 2114
 
-  # 上: 慣性キャンセルは従来のマクロのみ。ZL + 半倒しを保つと移動半径を固定。
+  # 上: 半倒しで固定、全倒しで解除。--fixed の場合はZLを離すまで固定。
   layer :up do
     open_macro :dacan, steps: [:pressing_r_for_0_02sec, :pressing_r_and_pressing_zl_for_0_25sec], if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:zl]
-    zl_sneak radius: 1172, half_min: 560, half_max: 1040, settle_ms: 50, dead_zone: 200, cancel_macro: :dacan
+    zl_sneak radius: 1172, half_min: 560, half_max: 1040, settle_ms: 50, dead_zone: 200,
+             cancel_macro: :dacan, full_at: (ENV["PBM_ZL_SNEAK_FIXED"] == "1" ? nil : 1360)
   end
 
   # 下: 比較用。同じマクロに従来のLでの上限制御を組み合わせる。

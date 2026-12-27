@@ -32,6 +32,27 @@ class ZlSneakReplay
     [position.x - @center.x, position.y - @center.y]
   end
 
+  def test_full_tilt
+    @state.clear
+    @filter = ProconBypassMan::Procon::ZlSneak.new(full_at: 1360)
+    20.times do |i|
+      t = i * 120
+      check("enter again", !sample(t, 800) && !sample(t+49, 800) && sample(t+50, 800))
+      check("stay locked", sample(t+60, 0) && sample(t+70, 1359.99))
+      @state = JSON.parse(JSON.generate(@state))
+      check("full tilt releases immediately", !sample(t+80, i.even? ? 1360 : 1600))
+      check("no bounce below full", !sample(t+90, 1359) && @state.empty?)
+    end
+    [true, 1172, 1040, 0, 4096].each do |bad|
+      begin
+        ProconBypassMan::Procon::ZlSneak.new(full_at: bad)
+        raise "invalid full_at accepted"
+      rescue ArgumentError
+        check("invalid full_at", true)
+      end
+    end
+  end
+
   def run
     check("rapid pass", !sample(0, 800) && !sample(12, 1600))
     check("separate half tilts", !sample(20, 800) && !sample(55, 200) && !sample(75, 800))
@@ -59,6 +80,7 @@ class ZlSneakReplay
         check("direction #{deg}", (u - 1172 * x / r).abs <= 1.0001 && (v - 1172 * y / r).abs <= 1.0001)
       end
     end
+    test_full_tilt
     puts "#{@checks} ZL sneak checks passed"
   end
 end

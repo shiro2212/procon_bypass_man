@@ -12,7 +12,7 @@ module ZlSneakReports
     [reader.pressing, reader.left_analog_stick.fetch(:x)]
   end
 
-  def self.check!(center, options)
+  def self.enter_sneak!(center, options)
     half = (options[:half_min] + options[:half_max]) / 2
     radius = options.fetch(:radius)
     # Keep feeding reports past settle_ms, as the physical controller would.
@@ -24,8 +24,25 @@ module ZlSneakReports
       abort "半倒しの固定に失敗しました。" if elapsed > options[:settle_ms] + 500
       sleep 0.005
     end
-    [[1600, radius], [0, 0], [-350, -radius], [-1600, -radius]].each do |x, expected|
+  end
+
+  def self.check!(center, options)
+    radius = options.fetch(:radius)
+    full_at = options[:full_at]
+    below = full_at ? full_at - 1 : 1600
+    enter_sneak!(center, options)
+    [[below, radius], [0, 0], [-350, -radius], [-below, -radius]].each do |x, expected|
       abort "固定中の切り返しで出力が異なります。" unless report(center, x) == [[:zl], expected]
+    end
+    if full_at
+      [0, full_at, 1600, 1600].each do |x|
+        abort "全倒し時の復帰に失敗しました。" unless report(center, x) == [[:zl], x]
+      end
+      enter_sneak!(center, options)
+      abort "逆方向への全倒しに失敗しました。" unless report(center, -1600) == [[:zl], -1600]
+      abort "中立時の入力が異なります。" unless report(center, 0) == [[:zl], 0]
+      abort "全倒し復帰後の切り返しで慣性キャンセルが発動しません。" unless report(center, 350) == [[:r], 350]
+      return
     end
     abort "ZL解除後の入力が異なります。" unless report(center, 0, zl: false) == [[], 0]
     abort "通常時の慣性キャンセルが発動しません。" unless report(center, 1600) == [[:r], 1600]

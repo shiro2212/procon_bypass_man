@@ -113,6 +113,10 @@ class ProconBypassMan::Procon
       BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] = {}
       @zl_swim_filter = nil
       if layer_changer.pressed_next_layer?
+        # A fresh layer must not interpret a prior layer's turn as a new flick.
+        if ProconBypassMan::ButtonsSettingConfiguration.instance.layers.values.any?(&:zl_sneak_filter)
+          recent_left_stick_hypotenuses.clear
+        end
         self.current_layer_key = layer_changer.next_layer_key
         ProconBypassMan::Procon::Rumbler.rumble!
       end
@@ -268,11 +272,13 @@ class ProconBypassMan::Procon
   def apply_zl_sneak(filter, stick)
     state = BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] ||= {}
     held = user_operation.pressing_button?(:zl)
-    # Reversals made under the lock must not arm a cancel on the next ZL press.
-    recent_left_stick_hypotenuses.clear if state["locked"] && !held
+    was_locked = state["locked"]
     locked = filter.update!(state: state, held: held, radius: @left_stick_radius,
                             cancel_active: ongoing_macro.ongoing? && ongoing_macro.name == filter.cancel_macro,
                             now_ms: Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond))
+    # On either exit, forget changes that occurred while sneaking. The caller
+    # adds this unmodified report as the baseline for the next normal turn.
+    recent_left_stick_hypotenuses.clear if was_locked && !locked
     return false unless locked
 
     # Rewrite only the physical left stick. Other macros, remaps and external

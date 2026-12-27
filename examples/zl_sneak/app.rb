@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 # Run the local checkout with a separate configuration, PID and log.
-abort "Usage: ruby #{__FILE__} --check | --run" unless [%w[--check], %w[--run]].include?(ARGV)
+ENV["PBM_ZL_SNEAK_FIXED"] = ARGV.delete("--fixed") ? "1" : "0"
+abort "Usage: ruby #{__FILE__} (--check | --run) [--fixed]" unless [%w[--check], %w[--run]].include?(ARGV)
 check_only = ARGV.shift == "--check"
 if !check_only && system("systemctl", "is-active", "--quiet", "pbm.service")
   abort "pbm.service が起動中です。通常版を停止してから実行してください。"
@@ -47,7 +48,7 @@ if check_only
   puts "dacan OK threshold=1100 R=20ms R+ZL=250ms"
   require_relative "check_reports"
   ZlSneakReports.check!(config.neutral_position, filter.options)
-  puts "ZL reversal OK"
+  puts filter.options[:full_at] ? "ZL full speed OK" : "ZL fixed sneak OK"
 else
   ProconBypassMan.run(setting_path: settings)
 end

@@ -53,6 +53,21 @@ class ZlSneakReplay
     end
   end
 
+  def test_stricter_full_tilt
+    @state.clear
+    @filter = ProconBypassMan::Procon::ZlSneak.new(full_at: 1480)
+    [559, 1041, 1360].each do |r|
+      check("outside half band #{r}", !sample(0, r) && !sample(50, r) && @state.empty?)
+    end
+    check("half band includes both ends", !sample(100, 560) && sample(150, 1040))
+    check("old release point now stays locked", sample(160, 1360) && output(1360, 0) == [1172, 0])
+    check("reverse below new threshold", sample(170, 0) && sample(180, 1479.99))
+    check("release at 1480", !sample(190, 1480))
+    check("no re-entry near the rim", !sample(200, 1479) && !sample(250, 1479))
+    check("return to half", !sample(260, 900) && sample(310, 900))
+    check("release on full push", !sample(320, 1508))
+  end
+
   def run
     check("rapid pass", !sample(0, 800) && !sample(12, 1600))
     check("separate half tilts", !sample(20, 800) && !sample(55, 200) && !sample(75, 800))
@@ -81,6 +96,7 @@ class ZlSneakReplay
       end
     end
     test_full_tilt
+    test_stricter_full_tilt
     puts "#{@checks} ZL sneak checks passed"
   end
 end

@@ -7,13 +7,20 @@ ENV["PBM_ZL_SNEAK_FIXED"] = "0"
 ENV.delete("PBM_ZL_HALF_MIN")
 ENV.delete("PBM_ZL_HALF_MAX")
 ENV.delete("PBM_ZL_SNEAK_RADIUS")
+ENV.delete("PBM_ZL_FULL_AT")
 actions = []
 parser = OptionParser.new do |o|
-  o.banner = "Usage: ruby #{__FILE__} (--check | --run) [--fixed] [--trace] [--half MIN:MAX] [--radius N]"
+  o.banner = "Usage: ruby #{__FILE__} (--check | --run) [--fixed | --full-at N] [--trace] [--half MIN:MAX] [--radius N]"
   o.on("--check") { actions << :check }
   o.on("--run") { actions << :run }
   o.on("--fixed") { ENV["PBM_ZL_SNEAK_FIXED"] = "1" }
   o.on("--trace") { trace = true }
+  o.on("--full-at N", "Release the lock at this physical radius (1360..1600, default 1480)") do |value|
+    unless /\A[0-9]+\z/.match?(value) && (1360..1600).cover?(value.to_i)
+      abort "全倒しの判定値は1360〜1600の整数を指定してください。"
+    end
+    ENV["PBM_ZL_FULL_AT"] = value.to_i.to_s
+  end
   o.on("--radius N", "Override the locked output radius for this process only (default 1172)") do |value|
     unless /\A[0-9]+\z/.match?(value) && (201..1359).cover?(value.to_i)
       abort "固定中の出力半径は201〜1359の整数を指定してください。"
@@ -34,6 +41,9 @@ rescue OptionParser::ParseError => e
   abort "#{e.message}\n#{parser}"
 end
 abort parser.to_s unless ARGV.empty? && actions.size == 1
+if ENV["PBM_ZL_SNEAK_FIXED"] == "1" && ENV["PBM_ZL_FULL_AT"]
+  abort "--fixed と --full-at は同時に指定できません。"
+end
 check_only = actions.first == :check
 if !check_only && system("systemctl", "is-active", "--quiet", "pbm.service")
   abort "pbm.service が起動中です。通常版を停止してから実行してください。"

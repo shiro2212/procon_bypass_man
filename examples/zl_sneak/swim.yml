@@ -9,7 +9,8 @@ setting: |-
     zl_sneak radius: ENV.fetch("PBM_ZL_SNEAK_RADIUS", "1172").to_i,
              half_min: ENV.fetch("PBM_ZL_HALF_MIN", "560").to_i,
              half_max: ENV.fetch("PBM_ZL_HALF_MAX", "1040").to_i, settle_ms: 50, dead_zone: 200,
-             cancel_macro: :dacan, full_at: (ENV["PBM_ZL_SNEAK_FIXED"] == "1" ? nil : 1360)
+             cancel_macro: :dacan,
+             full_at: (ENV["PBM_ZL_SNEAK_FIXED"] == "1" ? nil : ENV.fetch("PBM_ZL_FULL_AT", "1480").to_i)
   end
 
   # 下: 比較用。同じマクロに従来のLでの上限制御を組み合わせる。

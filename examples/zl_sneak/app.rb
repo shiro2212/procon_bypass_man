@@ -56,7 +56,10 @@ if tuning && (manual || trace || ENV["PBM_ZL_SNEAK_RADIUS"] || ENV["PBM_ZL_HALF_
 end
 abort "--calibrate は --fixed や --full-at と併用できません。" if calibrate && manual
 if !check_only && system("systemctl", "is-active", "--quiet", "pbm.service")
-  abort "pbm.service が起動中です。通常版を停止してから実行してください。"
+  # A Type=simple unit can already be active before Ruby reaches this guard.
+  own_service = actions.first == :run && ENV["INVOCATION_ID"] &&
+                IO.popen(%w[systemctl show -p MainPID --value pbm.service], &:read).strip == Process.pid.to_s
+  abort "pbm.service が起動中です。手動起動する前に停止してください。" unless own_service
 end
 
 require "bundler/inline"
@@ -107,6 +110,7 @@ if !ENV["PBM_ZL_SNEAK_RADIUS"] && (tuning || File.file?(speed_path))
     abort "速度データを読めません（#{e.class}）。--run --radius 1172 で一時的に固定値に戻せます。"
   end
 end
+puts "ZL sneak 固定半径 #{ENV.fetch('PBM_ZL_SNEAK_RADIUS', '1172')}" unless tuning || speed&.active?
 if tuning
   require_relative "tune"
   ProconBypassMan::Processor.prepend(ZlSneakTune)
@@ -130,7 +134,7 @@ if check_only
     steps = ProconBypassMan::Procon::MacroRegistry.load(name).steps
     unless trigger[:if_pressed] == [button] && trigger[:if_tilted_left_stick] == { threshold: 1100 } &&
            steps.map { |s| s[:continue_for] } == [0.02, 0.25] &&
-           steps[0][:steps].uniq == [:r] && steps[1][:steps].uniq == [[:r, button]]
+           steps[0][:steps].uniq == [:zr] && steps[1][:steps].uniq == [[:zr, button]]
       abort "#{button} の慣性キャンセルの条件か手順が変更されています。"
     end
   end
@@ -138,7 +142,7 @@ if check_only
   display[:full_at] = "98%" if ZlSneakCalibration.current
   display[:radius] = speed.summary if speed&.active?
   puts "ZL sneak OK center=#{config.neutral_position.to_a.inspect} #{display.inspect}"
-  puts "dacan OK threshold=1100 R=20ms R+ZL=250ms / R+L=250ms"
+  puts "dacan OK threshold=1100 ZR=20ms ZR+ZL=250ms / ZR+L=250ms"
   require_relative "check_reports"
   ZlSneakReports.check!(config.neutral_position, filter)
   puts filter.options[:full_at] ? "ZL full speed OK" : "ZL fixed sneak OK"

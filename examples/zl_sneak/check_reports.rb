@@ -29,12 +29,15 @@ module ZlSneakReports
   Direction = Struct.new(:relative_x, :relative_y)
 
   def self.check!(center, filter)
+    [:r, :zr].each do |key|
+      abort "手動のR/ZRの入力が異なります。" unless report(center, 0, key) == [[key], 0]
+    end
     [:zl, :l].each do |button|
       ProconBypassMan::Procon.reset!
       check_button!(center, filter, button)
       sleep 0.03
       keys, = report(center, 350, button)
-      abort "慣性キャンセル後半のボタンが異なります。" unless keys == [:r, button].sort
+      abort "慣性キャンセル後半のボタンが異なります。" unless keys == [:zr, button].sort
     end
     puts "L / ZL OK"
   end
@@ -49,6 +52,9 @@ module ZlSneakReports
     [[right ? right - 1 : 1600, radius], [0, 0], [-350, -reverse_radius], [left ? 1 - left : -1600, -reverse_radius]].each do |x, expected|
       abort "固定中の切り返しで出力が異なります。" unless report(center, x, button) == [[button], expected]
     end
+    [:r, :zr].each do |key|
+      abort "固定中の手動R/ZRが異なります。" unless report(center, 350, button, key) == [[button, key].sort, radius]
+    end
     other = button == :l ? :zl : :l
     unless report(center, 350, :l, :zl) == [[:l, :zl], radius] &&
            report(center, 350, other) == [[other], radius]
@@ -61,10 +67,10 @@ module ZlSneakReports
       enter_sneak!(center, options, radius, button)
       abort "逆方向への全倒しに失敗しました。" unless report(center, -left, button) == [[button], -left]
       abort "中立時の入力が異なります。" unless report(center, 0, button) == [[button], 0]
-      abort "全倒し復帰後の切り返しで慣性キャンセルが発動しません。" unless report(center, 350, button) == [[:r], 350]
+      abort "全倒し復帰後の切り返しで慣性キャンセルが発動しません。" unless report(center, 350, button) == [[:zr], 350]
       return
     end
     abort "両ボタンの解除後の入力が異なります。" unless report(center, 0) == [[], 0]
-    abort "通常時の慣性キャンセルが発動しません。" unless report(center, 1600, button) == [[:r], 1600]
+    abort "通常時の慣性キャンセルが発動しません。" unless report(center, 1600, button) == [[:zr], 1600]
   end
 end

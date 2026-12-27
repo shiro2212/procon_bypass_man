@@ -7,8 +7,8 @@ setting: |-
 
   # 上: LまたはZLで固定。両方押したときの慣性キャンセルはLを優先する。
   layer :up do
-    open_macro :dacan_l, steps: [:pressing_r_for_0_02sec, :pressing_r_and_pressing_l_for_0_25sec], if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:l]
-    open_macro :dacan, steps: [:pressing_r_for_0_02sec, :pressing_r_and_pressing_zl_for_0_25sec], if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:zl]
+    open_macro :dacan_l, steps: [:pressing_zr_for_0_02sec, :pressing_zr_and_pressing_l_for_0_25sec], if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:l]
+    open_macro :dacan, steps: [:pressing_zr_for_0_02sec, :pressing_zr_and_pressing_zl_for_0_25sec], if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:zl]
     zl_sneak radius: ENV.fetch("PBM_ZL_SNEAK_RADIUS", "1172").to_i,
              half_min: ENV.fetch("PBM_ZL_HALF_MIN", "560").to_i,
              half_max: ENV.fetch("PBM_ZL_HALF_MAX", "1040").to_i, settle_ms: 50, dead_zone: 200,

@@ -1,9 +1,33 @@
 # frozen_string_literal: true
 
 # Run the local checkout with a separate configuration, PID and log.
-ENV["PBM_ZL_SNEAK_FIXED"] = ARGV.delete("--fixed") ? "1" : "0"
-abort "Usage: ruby #{__FILE__} (--check | --run) [--fixed]" unless [%w[--check], %w[--run]].include?(ARGV)
-check_only = ARGV.shift == "--check"
+require "optparse"
+trace = false
+ENV["PBM_ZL_SNEAK_FIXED"] = "0"
+ENV.delete("PBM_ZL_HALF_MIN")
+ENV.delete("PBM_ZL_HALF_MAX")
+actions = []
+parser = OptionParser.new do |o|
+  o.banner = "Usage: ruby #{__FILE__} (--check | --run) [--fixed] [--trace] [--half MIN:MAX]"
+  o.on("--check") { actions << :check }
+  o.on("--run") { actions << :run }
+  o.on("--fixed") { ENV["PBM_ZL_SNEAK_FIXED"] = "1" }
+  o.on("--trace") { trace = true }
+  o.on("--half MIN:MAX", "Override the half-tilt band for this process only") do |value|
+    match = /\A([0-9]+):([0-9]+)\z/.match(value)
+    abort "半倒し範囲の例: --half 400:1200" unless match
+    low, high = match.captures.map(&:to_i)
+    abort "200 < 最小値 < 最大値 < 1360 の範囲を指定してください。" unless 200 < low && low < high && high < 1360
+    ENV["PBM_ZL_HALF_MIN"], ENV["PBM_ZL_HALF_MAX"] = low.to_s, high.to_s
+  end
+end
+begin
+  parser.parse!(ARGV)
+rescue OptionParser::ParseError => e
+  abort "#{e.message}\n#{parser}"
+end
+abort parser.to_s unless ARGV.empty? && actions.size == 1
+check_only = actions.first == :check
 if !check_only && system("systemctl", "is-active", "--quiet", "pbm.service")
   abort "pbm.service が起動中です。通常版を停止してから実行してください。"
 end
@@ -32,6 +56,11 @@ if File.exist?(ProconBypassMan.fallback_setting_path)
 end
 
 puts "PBM #{ProconBypassMan::VERSION} / #{settings}"
+if trace
+  require_relative "trace"
+  ProconBypassMan::Procon.prepend(ZlSneakTrace)
+  puts "ZL trace ON: layer / state / in / out / wait_ms / dacan"
+end
 if check_only
   config = ProconBypassMan::ButtonsSettingConfiguration::Loader.load(setting_path: settings)
   layer = config.layers.fetch(:up)

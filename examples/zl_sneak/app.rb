@@ -10,10 +10,12 @@ ENV.delete("PBM_ZL_SNEAK_RADIUS")
 ENV.delete("PBM_ZL_FULL_AT")
 actions = []
 parser = OptionParser.new do |o|
-  o.banner = "Usage: ruby #{__FILE__} (--check | --run | --calibrate) [--fixed | --full-at N] [--trace] [--half MIN:MAX] [--radius N]"
+  o.banner = "Usage: ruby #{__FILE__} (--check | --run | --calibrate | --tune | --tune-fine) [--fixed | --full-at N] [--trace] [--half MIN:MAX] [--radius N]"
   o.on("--check") { actions << :check }
   o.on("--run") { actions << :run }
   o.on("--calibrate", "Run, measure the left stick rim and apply directional 98% release") { actions << :calibrate }
+  o.on("--tune", "Find the splash boundary in 8 directions with A/B") { actions << :tune }
+  o.on("--tune-fine", "Include the 8 intermediate directions") { actions << :fine }
   o.on("--fixed") { ENV["PBM_ZL_SNEAK_FIXED"] = "1" }
   o.on("--trace") { trace = true }
   o.on("--full-at N", "Override directional release with a fixed radius (1360..1600)") do |value|
@@ -47,7 +49,11 @@ if ENV["PBM_ZL_SNEAK_FIXED"] == "1" && ENV["PBM_ZL_FULL_AT"]
 end
 check_only = actions.first == :check
 calibrate = actions.first == :calibrate
+tuning = { tune: 8, fine: 16 }[actions.first]
 manual = ENV["PBM_ZL_SNEAK_FIXED"] == "1" || ENV["PBM_ZL_FULL_AT"]
+if tuning && (manual || trace || ENV["PBM_ZL_SNEAK_RADIUS"] || ENV["PBM_ZL_HALF_MIN"])
+  abort "--tune または --tune-fine は単独で使用してください。"
+end
 abort "--calibrate は --fixed や --full-at と併用できません。" if calibrate && manual
 if !check_only && system("systemctl", "is-active", "--quiet", "pbm.service")
   abort "pbm.service が起動中です。通常版を停止してから実行してください。"
@@ -82,13 +88,31 @@ path = File.join(runtime, "full_tilt.json")
 if calibrate
   ZlSneakCalibration.current = ZlSneakCalibration.new(path, measure: true)
   warn "[CAL] 上レイヤーでZLを離し、左スティックを全倒しでゆっくり回してください。"
-elsif !manual && File.file?(path)
+elsif !manual && !tuning && File.file?(path)
   begin
     ZlSneakCalibration.current = ZlSneakCalibration.new(path)
     puts ZlSneakCalibration.current.summary
   rescue JSON::ParserError, ArgumentError, KeyError, SystemCallError => e
     abort "測定値を読めません（#{e.class}）。--calibrate で再測定するか --full-at 1480 を指定してください。"
   end
+end
+require_relative "speed"
+speed_path = File.join(runtime, "sneak_speed.json")
+if !ENV["PBM_ZL_SNEAK_RADIUS"] && (tuning || File.file?(speed_path))
+  begin
+    speed = ZlSneakSpeed.new(speed_path, tuning: tuning)
+    ZlSneakSpeed.current = speed
+    puts "ZL sneak #{speed.summary}" if speed.active?
+  rescue JSON::ParserError, ArgumentError, SystemCallError => e
+    abort "速度データを読めません（#{e.class}）。--run --radius 1172 で一時的に固定値に戻せます。"
+  end
+end
+if tuning
+  require_relative "tune"
+  ProconBypassMan::Processor.prepend(ZlSneakTune)
+  warn "[SPEED] 試し撃ち専用。ZLを押し、左スティックを1〜2秒倒してから中央に戻します。"
+  warn "[SPEED] ZLを押したまま A 飛沫なし / B 飛沫あり / X 直前の判定を取り消す"
+  warn "[SPEED] #{speed.progress(speed.initial)}" if speed.initial
 end
 if trace
   require_relative "trace"
@@ -109,6 +133,7 @@ if check_only
   end
   display = filter.options.dup
   display[:full_at] = "98%" if ZlSneakCalibration.current
+  display[:radius] = speed.summary if speed&.active?
   puts "ZL sneak OK center=#{config.neutral_position.to_a.inspect} #{display.inspect}"
   puts "dacan OK threshold=1100 R=20ms R+ZL=250ms"
   require_relative "check_reports"

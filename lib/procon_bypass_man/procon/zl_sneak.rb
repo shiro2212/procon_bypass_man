@@ -6,14 +6,16 @@ class ProconBypassMan::Procon::ZlSneak
   attr_reader :options, :cancel_macro
 
   def initialize(radius: 1172, half_min: 560, half_max: 1040, settle_ms: 50,
-                 dead_zone: 200, cancel_macro: :dacan, full_at: nil, full_profile: nil)
+                 dead_zone: 200, cancel_macro: :dacan, full_at: nil, full_profile: nil,
+                 speed_profile: nil)
     unless [radius, half_min, half_max, settle_ms, dead_zone].all? { |v| v.is_a?(Integer) } &&
            (1..2047).cover?(radius) && (1..500).cover?(settle_ms) &&
            0 <= dead_zone && dead_zone < half_min && half_min < half_max && half_max <= 4095
       raise ArgumentError, "invalid radius, half-tilt range, dead zone or hold time"
     end
     raise ArgumentError, "cancel_macro must be a symbol" unless cancel_macro.is_a?(Symbol)
-    unless full_at.nil? || (full_at.is_a?(Integer) && full_at > [radius, half_max].max && full_at <= 4095)
+    max_radius = speed_profile ? speed_profile.max : radius
+    unless full_at.nil? || (full_at.is_a?(Integer) && full_at > [max_radius, half_max].max && full_at <= 4095)
       raise ArgumentError, "full_at must exceed both the sneak radius and half-tilt range"
     end
 
@@ -22,6 +24,7 @@ class ProconBypassMan::Procon::ZlSneak
                  full_at: full_at }.freeze
     @full_at = full_at
     @full_profile = full_profile
+    @speed_profile = speed_profile
     @half = half_min..half_max
     @radius = radius
     @dead_zone = dead_zone
@@ -30,7 +33,12 @@ class ProconBypassMan::Procon::ZlSneak
   end
 
   def fits?(center)
-    [center.x, center.y].all? { |v| (@radius..(4095 - @radius)).cover?(v) }
+    extent = @speed_profile ? @speed_profile.max : @radius
+    [center.x, center.y].all? { |v| (extent..(4095 - extent)).cover?(v) }
+  end
+
+  def radius_for(stick)
+    @speed_profile ? @speed_profile.radius(stick.relative_x, stick.relative_y) : @radius
   end
 
   def full_at_for(stick)
@@ -69,16 +77,16 @@ class ProconBypassMan::Procon::ZlSneak
 
   # Normalize relative to the calibrated center. Correct outward rounding
   # before adding the center so both signs have the same magnitude.
-  def position(stick, length)
+  def position(stick, length, radius: radius_for(stick))
     center = stick.neutral_position
     x = y = 0
     if length > @dead_zone
-      scale = @radius.to_f / length
+      scale = radius.to_f / length
       dx = stick.relative_x * scale
       dy = stick.relative_y * scale
       x = dx.round
       y = dy.round
-      excess = x * x + y * y - @radius * @radius
+      excess = x * x + y * y - radius * radius
       if excess.positive?
         # Reduce a component that rounded outwards, by one count.
         # Reducing |x| by one subtracts 2|x|-1 from the squared length.

@@ -12,14 +12,18 @@ module ZlSneakTrace
   end
 
   def self.observe(controller, radius, output)
-    return unless ProconBypassMan::PressButtonAware.new(controller.raw_input_binary).pressing_button?(:zl)
+    held_zl = ProconBypassMan::PressButtonAware.new(controller.raw_input_binary).pressing_button?(:zl)
+    # Show the first physical release even when ZL is pressed again immediately.
+    return if !held_zl && (!@mode || @mode == :RELEASE)
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
     layer = controller.current_layer_key
     options = controller.current_layer.zl_sneak_filter&.options
     data = BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] || {}
     active = controller.ongoing_macro
     dacan = options && active.ongoing? && active.name == options[:cancel_macro]
-    mode = if !options
+    mode = if !held_zl
+             :RELEASE
+           elsif !options
              :OFF
            elsif data["locked"]
              :LOCK
@@ -35,13 +39,15 @@ module ZlSneakTrace
     # Always show lock and release, throttle other changes and steady input.
     changed = @mode != mode || @layer != layer || @dacan != dacan
     delta = now - (@time || now)
-    return if @time && delta >= 0 && delta < 200 &&
+    return if mode != :RELEASE && @mode != :RELEASE && @time && delta >= 0 && delta < 200 &&
               !(changed && (mode == :LOCK || @mode == :LOCK || delta >= 40))
     @time, @mode, @layer, @dacan = now, mode, layer, dacan
+    raw = ProconBypassMan::Procon::AnalogStick.new(binary: controller.raw_input_binary)
     out = ProconBypassMan::Procon::AnalogStick.new(binary: output).relative_hypotenuse
+    out_zl = ProconBypassMan::PressButtonAware.new(output).pressing_button?(:zl)
     held = data["since"] ? now - data["since"] : 0
-    line = format("[ZL] %s %s in=%.1f out=%.1f wait_ms=%d dacan=%d\n",
-                  layer, mode, radius, out, held, dacan ? 1 : 0)
+    line = format("[ZL] %s %s in=%.1f out=%.1f wait_ms=%d dacan=%d raw_xy=%d,%d out_zl=%d ms=%d\n",
+                  layer, mode, radius, out, held, dacan ? 1 : 0, raw.abs_x, raw.abs_y, out_zl ? 1 : 0, now)
     STDERR.write_nonblock(line, exception: false)
   rescue IOError, SystemCallError
     # A closed or busy console must not interrupt controller reports.

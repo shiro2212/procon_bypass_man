@@ -6,13 +6,20 @@ trace = false
 ENV["PBM_ZL_SNEAK_FIXED"] = "0"
 ENV.delete("PBM_ZL_HALF_MIN")
 ENV.delete("PBM_ZL_HALF_MAX")
+ENV.delete("PBM_ZL_SNEAK_RADIUS")
 actions = []
 parser = OptionParser.new do |o|
-  o.banner = "Usage: ruby #{__FILE__} (--check | --run) [--fixed] [--trace] [--half MIN:MAX]"
+  o.banner = "Usage: ruby #{__FILE__} (--check | --run) [--fixed] [--trace] [--half MIN:MAX] [--radius N]"
   o.on("--check") { actions << :check }
   o.on("--run") { actions << :run }
   o.on("--fixed") { ENV["PBM_ZL_SNEAK_FIXED"] = "1" }
   o.on("--trace") { trace = true }
+  o.on("--radius N", "Override the locked output radius for this process only (default 1172)") do |value|
+    unless /\A[0-9]+\z/.match?(value) && (201..1359).cover?(value.to_i)
+      abort "固定中の出力半径は201〜1359の整数を指定してください。"
+    end
+    ENV["PBM_ZL_SNEAK_RADIUS"] = value.to_i.to_s
+  end
   o.on("--half MIN:MAX", "Override the half-tilt band for this process only") do |value|
     match = /\A([0-9]+):([0-9]+)\z/.match(value)
     abort "半倒し範囲の例: --half 400:1200" unless match
@@ -59,7 +66,7 @@ puts "PBM #{ProconBypassMan::VERSION} / #{settings}"
 if trace
   require_relative "trace"
   ProconBypassMan::Procon.prepend(ZlSneakTrace)
-  puts "ZL trace ON: layer / state / in / out / wait_ms / dacan"
+  puts "ZL trace ON: layer / state / in / out / wait_ms / dacan / raw_xy / out_zl / ms"
 end
 if check_only
   config = ProconBypassMan::ButtonsSettingConfiguration::Loader.load(setting_path: settings)

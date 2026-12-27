@@ -5,6 +5,7 @@ module ProconBypassMan
         @macro_plugins = config.macro_plugins
         @mode_plugins = config.mode_plugins
         @layers = config.layers
+        @neutral_position = config.neutral_position
         @prefix_keys = config.prefix_keys
       end
 
@@ -19,6 +20,14 @@ module ProconBypassMan
         validate_verify_mode_plugins
         validate_verify_macro_plugins
         @layers.each do |key, layer|
+          if (sneak = layer.zl_sneak_filter)
+            if layer.mode != :manual || layer.zl_swim_filter
+              @errors[:layers] << "#{key}のzl_sneakはzl_swimを使わない手動レイヤー専用です。"
+            end
+            unless sneak.fits?(@neutral_position)
+              @errors[:layers] << "#{key}のzl_sneakの出力がスティック座標の範囲外です。"
+            end
+          end
           next unless layer.zl_swim_filter
           if layer.mode != :manual || layer.macros.keys.any? { |m| m.to_s.end_with?("::DaseiCancel") }
             @errors[:layers] << "#{key}のzl_swimは手動レイヤー専用です。DaseiCancelの二重登録を外してください。"

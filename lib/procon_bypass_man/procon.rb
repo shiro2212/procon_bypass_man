@@ -19,6 +19,7 @@ class ProconBypassMan::Procon
   require "procon_bypass_man/procon/button_collection"
   require "procon_bypass_man/procon/user_operation"
   require "procon_bypass_man/procon/zl_swim"
+  require "procon_bypass_man/procon/zl_sneak"
   require "procon_bypass_man/procon/flip_cache"
   require "procon_bypass_man/procon/press_button_aware"
   require "procon_bypass_man/procon/suppress_rumble"
@@ -36,6 +37,7 @@ class ProconBypassMan::Procon
     BlueGreenProcess::SharedVariable.instance.data["current_layer_key"] = :up
     BlueGreenProcess::SharedVariable.instance.data["recent_left_stick_hypotenuses"] = []
     BlueGreenProcess::SharedVariable.instance.data["zl_swim"] = {}
+    BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] = {}
   end
   reset!
 
@@ -106,6 +108,9 @@ class ProconBypassMan::Procon
     layer_changer = ProconBypassMan::Procon::LayerChanger.new(binary: user_operation.binary)
     if layer_changer.change_layer?
       BlueGreenProcess::SharedVariable.instance.data["zl_swim"] = {}
+      previous_sneak = BlueGreenProcess::SharedVariable.instance.data["zl_sneak"]
+      recent_left_stick_hypotenuses.clear if previous_sneak && previous_sneak["locked"]
+      BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] = {}
       @zl_swim_filter = nil
       if layer_changer.pressed_next_layer?
         self.current_layer_key = layer_changer.next_layer_key
@@ -126,6 +131,9 @@ class ProconBypassMan::Procon
       left_stick_x: analog_stick.relative_x,
       left_stick_y: analog_stick.relative_y,
     }
+    # Decide before macro selection. The original tilt history always uses raw input.
+    sneak = current_layer.zl_sneak_filter
+    sneaking = sneak && apply_zl_sneak(sneak, analog_stick)
     add_recent_left_stick_hypotenuses(@left_stick_radius)
     dumped_tilting_power = @left_stick_tilting_power_scaler.calculate(recent_left_stick_hypotenuses)
 
@@ -145,6 +153,7 @@ class ProconBypassMan::Procon
 
     if ongoing_macro.finished? && enable_all_macro
       current_layer.macros.each do |macro_name, options|
+        next if sneaking && macro_name == sneak.cancel_macro
         next unless enable_macro_map[macro_name]
         next if macro_cooling_down?(macro_name)
 
@@ -255,6 +264,23 @@ class ProconBypassMan::Procon
   end
 
   private
+
+  def apply_zl_sneak(filter, stick)
+    state = BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] ||= {}
+    held = user_operation.pressing_button?(:zl)
+    # Reversals made under the lock must not arm a cancel on the next ZL press.
+    recent_left_stick_hypotenuses.clear if state["locked"] && !held
+    locked = filter.update!(state: state, held: held, radius: @left_stick_radius,
+                            cancel_active: ongoing_macro.ongoing? && ongoing_macro.name == filter.cancel_macro,
+                            now_ms: Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond))
+    return false unless locked
+
+    # Rewrite only the physical left stick. Other macros, remaps and external
+    # inputs retain their normal precedence. The raw report stays untouched.
+    bytes = ButtonCollection::LEFT_ANALOG_STICK.fetch(:byte_position)
+    user_operation.binary.raw[bytes] = filter.position(stick, @left_stick_radius).to_binary
+    true
+  end
 
   def build_binary(external_input_data: nil)
     if ongoing_mode.name != :manual

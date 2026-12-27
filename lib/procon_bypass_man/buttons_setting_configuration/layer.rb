@@ -1,7 +1,7 @@
 module ProconBypassMan
   class ButtonsSettingConfiguration
     class Layer
-      attr_reader :zl_swim_filter
+      attr_reader :zl_swim_filter, :zl_sneak_filter
       attr_accessor :mode, :flips, :macros, :disable_macros, :remaps, :left_analog_stick_caps, :disables
 
       def initialize(mode: :manual)
@@ -173,6 +173,12 @@ module ProconBypassMan
         end
       end
 
+      def zl_sneak(**options)
+        @zl_sneak_filter = ProconBypassMan::Procon::ZlSneak.new(**options)
+      rescue ArgumentError => e
+        raise ProconBypassMan::CouldNotLoadConfigError, "zl_sneak: #{e.message}"
+      end
+
       def zl_swim(**options)
         @zl_swim_filter = ProconBypassMan::Procon::ZlSwim.new(**options)
       rescue ArgumentError => e
@@ -252,6 +258,7 @@ module ProconBypassMan
           left_analog_stick_caps: left_analog_stick_caps,
         }
         hash[:zl_swim] = zl_swim_filter.options if zl_swim_filter
+        hash[:zl_sneak] = zl_sneak_filter.options if zl_sneak_filter
         hash
       end
     end

@@ -1,0 +1,23 @@
+version: 1.0
+setting: |-
+  prefix_keys_for_changing_layer [:zr, :zl, :minus]
+  set_neutral_position 2080, 2114
+
+  # 上: 慣性キャンセルは従来のマクロのみ。ZL + 半倒しを保つと移動半径を固定。
+  layer :up do
+    open_macro :dacan, steps: [:pressing_r_for_0_02sec, :pressing_r_and_pressing_zl_for_0_25sec], if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:zl]
+    zl_sneak radius: 1172, half_min: 560, half_max: 1040, settle_ms: 50, dead_zone: 200, cancel_macro: :dacan
+  end
+
+  # 下: 比較用。同じマクロに従来のLでの上限制御を組み合わせる。
+  layer :down do
+    macro :dacan, if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:zl]
+    left_analog_stick_cap cap: 1172, if_pressed: [:l], combined_press_is_pressed: [:zl], force_neutral: [:l]
+  end
+
+  # 右: 補助なし。左: ZL + Aの間だけ上限1160。
+  layer :right do
+  end
+  layer :left do
+    left_analog_stick_cap cap: 1160, if_pressed: [:zl, :a], force_neutral: [:a]
+  end

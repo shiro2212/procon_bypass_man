@@ -1,0 +1,149 @@
+"""Replay one manually selected balloon. No capture device or control interface."""
+from collections import deque
+from dataclasses import dataclass
+from math import dist, hypot, isfinite
+from time import perf_counter
+
+import cv2 as cv
+import numpy as np
+
+from camera import displacement
+from forecast import estimate, linear, WINDOW
+
+from appearance import Target
+
+
+@dataclass(frozen=True)
+class Seed:
+    x: float
+    y: float
+    h: float
+
+
+@dataclass(frozen=True)
+class Row:
+    frame: int
+    pts: float
+    center: tuple | None
+    flow: tuple | None = None
+    relative: tuple | None = None  # Per-interval px/s after subtracting local background
+    velocity: tuple | None = None  # Robust recent relative velocity
+    stop: str = ""
+    cost_ms: float | None = None
+
+
+def relative_speed(recent):
+    """Estimate only from recent measured pairs. Do not bridge a lost target."""
+    valid = [v for v in recent if v is not None]
+    if len(valid)<5 or recent[-1] is None:
+        return None
+    mid = tuple(map(float,np.median(valid,axis=0)))
+    if (dist(mid,valid[-1])>130 or
+            np.median([dist(mid,v) for v in valid])>85 or
+            any(hypot(*v)>75 and np.dot(v,mid)<0 for v in valid[-2:])):
+        return None
+    return mid
+
+
+def consistent_step(pos, hit, anchor, height, steps):
+    """For a large, already moving outline, allow small changes in stride."""
+    if dist(anchor,hit)<=12:
+        return True
+    if height<120 or len(steps)<3 or dist(anchor,hit)>min(16.,.1*height):
+        return False
+    step = hit[0]-pos[0],hit[1]-pos[1]
+    prior = tuple(map(float,np.median(steps,axis=0)))
+    return (dist(step,prior)<=5 and all(np.dot(step,d)>0 for d in steps)
+            and dist((hit[0]-anchor[0],hit[1]-anchor[1]),prior)<=6)
+
+
+def observe(images, first, seed):
+    """Yield the selected trajectory. A stop is terminal, including on a new match."""
+    pts,prev = next(images)
+    if (not isfinite(pts) or pts<0 or
+            not all(isfinite(z) for z in (seed.x,seed.y,seed.h))):
+        raise ValueError("開始時刻または初期位置を確認してください。")
+    ref = Target(prev,seed)
+    pos = seed.x,seed.y
+    yield Row(first,pts,pos)
+    stop = ""
+    steps = deque(maxlen=3)
+    recent = deque(maxlen=WINDOW-1)
+    for i,(stamp,image) in enumerate(images,first+1):
+        if stop:
+            yield Row(i,stamp,None,stop=stop)
+            continue
+        start = perf_counter()
+        dt = stamp-pts
+        flow = speed = velocity = hit = None
+        if not .009<=dt<=.026:
+            stop = "PTS間隔"
+        elif image.shape!=(1080,1920,3) or image.dtype!=np.uint8:
+            stop = "映像形式"
+        elif np.array_equal(prev[::8,::8],image[::8,::8]) and np.array_equal(prev,image):
+            stop = "同一画像"
+        else:
+            flow = displacement(prev,image,*pos,ref.height)
+            # A failed flow estimate is NOT a stationary background. Search
+            # around the previous screen position, without reporting speed.
+            anchor = pos if flow is None else (pos[0]+flow[0],pos[1]+flow[1])
+            hit = ref.locate(image,anchor)
+            if hit is None:
+                stop = "外観または候補不明"
+            elif dist(pos,hit)>32 or (flow is not None and not
+                    consistent_step(pos,hit,anchor,ref.height,steps)):
+                stop = "位置の飛び"
+            elif flow is not None:
+                speed = ((hit[0]-anchor[0])/dt,(hit[1]-anchor[1])/dt)
+        if stop:
+            hit = None
+            recent.clear()
+        else:
+            steps.append((hit[0]-pos[0],hit[1]-pos[1]))
+            recent.append(speed)
+            velocity = relative_speed(recent)
+        yield Row(i,stamp,hit,flow,speed,velocity,stop,(perf_counter()-start)*1000)
+        prev,pos,pts = image,hit,stamp
+
+
+def forecasts(rows, horizon):
+    """Only earlier/current screen positions and PTS enter any prediction."""
+    past = deque(maxlen=WINDOW)
+    for r in rows:
+        if r.center is None or r.stop:
+            past.clear()
+            return
+        past.append((r.pts,*r.center))
+        if len(past)>=5:
+            yield r.frame, (r.center,linear(past,horizon),estimate(past,horizon))
+
+
+def replay(video, seek, first, last, seed, t0, t1):
+    if (not video.is_file() or video.suffix.lower() not in (".mp4",".mov",".mkv",".m4v",".avi")
+            or not 0<=seek<=first<last<=seek+900 or not 0<=t0<t1):
+        raise ValueError("ローカル録画と短い区間を指定してください。")
+    cap = cv.VideoCapture(str(video.resolve()))
+    try:
+        if (not cap.isOpened() or not cap.set(cv.CAP_PROP_POS_FRAMES,seek)
+                or not abs(cap.get(cv.CAP_PROP_POS_FRAMES)-seek)<=.5):
+            raise ValueError("シーク位置を確認できません。")
+        for _ in range(first-seek):
+            if not cap.grab():
+                raise ValueError("開始前に録画が途切れました。")
+
+        def images():
+            for _ in range(first,last+1):
+                ok,image = cap.read()
+                if not ok or image.shape!=(1080,1920,3):
+                    raise ValueError("録画末尾または解像度変更です。")
+                pts = cap.get(cv.CAP_PROP_POS_MSEC)
+                if not isfinite(pts) or pts<0:
+                    raise ValueError("映像の時刻を読み取れません。")
+                yield pts/1000,image
+
+        rows = list(observe(images(),first,seed))
+        if not (abs(rows[0].pts*1000-t0)<=1 and abs(rows[-1].pts*1000-t1)<=1):
+            raise ValueError("参照時刻が一致しません。採点を中止します。")
+        return rows
+    finally:
+        cap.release()

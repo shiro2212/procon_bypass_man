@@ -1,0 +1,180 @@
+"""Offline, causal horizontal tracking of a prerecorded screen trajectory.
+
+The unmodified target track includes camera motion. A virtual cursor starts
+at the selected center. Its increments have an exact six-frame delay, with
+no quantization or controller model. No images, devices or output channels.
+"""
+from collections import deque
+from dataclasses import dataclass
+from math import isfinite
+
+import numpy as np
+
+from forecast import WINDOW, estimate, linear
+
+
+STEP, DELAY = 3, 6
+# Wait for at least five samples and start on the next three-frame boundary.
+FIRST = 6
+LIMIT, DEAD = 12., 1.
+METHODS = {"予測なし": None, "等速": linear, "フィルタ": estimate}
+
+
+@dataclass(frozen=True)
+class State:
+    x: float                 # Reflected displacement relative to initial center
+    pending: float           # Signed displacement still in flight
+    change: float | None     # None for no decision, 0 for a deliberate hold
+    stopped: bool
+    valid: bool              # Is the fixed-frame-delay clock still credible?
+
+
+def trace(rows, method):
+    """No truth argument. Record virtual state after each current observation."""
+    predict = METHODS[method]
+    if not rows:
+        return {}
+    first = rows[0].frame
+    past = deque(maxlen=WINDOW)
+    pending = {}
+    states = {}
+    x = 0.
+    origin = None
+    stopped = False
+    valid = True
+    for index,r in enumerate(rows):
+        if (r.frame != first+index or not isfinite(r.pts) or r.pts<0 or
+                (index and not .009 <= r.pts-rows[index-1].pts <= .026) or
+                (index>=DELAY and abs(r.pts-rows[index-DELAY].pts-DELAY/60)>.003)
+                or r.stop in ("PTS間隔","同一画像","映像形式")):
+            # Timing cannot be reconstructed after a gap. Never retroactively
+            # apply a stale step or silently restart using a later center.
+            valid = False
+            pending.clear()
+        if valid:
+            x += pending.pop(r.frame,0.)
+        if not valid or r.stop or r.center is None or len(r.center)!=2 or not all(
+                isfinite(z) and 0<=z<lim for z,lim in zip(r.center,(1920,1080))):
+            stopped = True
+        change = None
+        if not stopped:
+            if index==0:
+                origin = r.center[0]
+            past.append((r.pts,*r.center))
+            if index>=FIRST and (index-FIRST)%STEP==0:
+                point = r.center if predict is None else predict(past,DELAY/60)
+                if point is not None:
+                    # Entries already scheduled will arrive before this one.
+                    error = point[0]-origin-x-sum(pending.values())
+                    change = 0. if abs(error)<=DEAD else max(-LIMIT,min(LIMIT,error))
+                    pending[r.frame+DELAY] = change
+        states[r.frame] = State(x,sum(pending.values()),change,stopped,valid)
+    return states
+
+
+def summary(rows,truth):
+    """Score relative displacement at labeled destinations, including holds.
+
+    A skipped prediction keeps the virtual cursor where committed motion
+    places it. After loss it may coast for up to six frames. Missing or
+    invalid clocks stay in the hit denominator but have no numeric error.
+    """
+    if not rows or truth.get(rows[0].frame) is None:
+        return ["横追従の模擬比較は初期の目視位置がなく採点不可"]
+    first = rows[0].frame
+    x0 = truth[first][0]
+    grid = range(first+FIRST+DELAY,rows[-1].frame+1,STEP)
+    known = [(k,truth[k][0]-x0) for k in grid if truth.get(k) is not None]
+    lines = ["横追従の模擬比較　画面上の初期位置からの変化。カメラ移動を含む。実機出力なし。",
+             f"初回{FIRST}F後、以後{STEP}Fごと、反映{DELAY}F後（60fps換算100ms）。"
+             f"1回最大{LIMIT:g}px、差{DEAD:g}px以内は静止。未反映分を差し引く。",
+             f"目視{len(known)}/{len(grid)}点。見送り・停止後も残った位置で採点。"
+             "時刻不良は分母に残し誤差集計から除外。"]
+    if not known:
+        return lines
+    for name in METHODS:
+        states = trace(rows,name)
+        errors = []
+        skips = stops = 0
+        for k,goal in known:
+            current,source = states.get(k),states.get(k-DELAY)
+            if source is None or source.stopped:
+                stops += 1
+            elif source.change is None:
+                skips += 1
+            if current and current.valid:
+                errors.append(abs(goal-current.x))
+        spread = ""
+        if errors:
+            mid,p95 = np.percentile(errors,[50,95])
+            spread = f" 中央値{mid:.2f} p95 {p95:.2f}px"
+        lines.append(f"  {name} 5px以内{sum(e<=5 for e in errors)}/{len(known)}"
+                     f" 見送り{skips} 停止済み{stops} 時刻不良{len(known)-len(errors)}"+spread)
+    return lines
+
+
+def local_segments(rows):
+    """Independent virtual trials. Never carry state across missing camera data.
+
+    Begin on the next three-frame boundary after a background interruption.
+    An appearance loss ends ALL trials. X is now measured in a local reference
+    frame. Save the observed background offset for restoring screen coordinates
+    only when scoring. This is not an automatic re-arm for a real device.
+    """
+    from dataclasses import replace
+    chunk = []
+    offsets = {}
+    camera_x = 0.
+    for r in rows:
+        if r.stop or not r.center:
+            break
+        if chunk and r.flow is None:
+            yield chunk,offsets
+            chunk,offsets = [],{}
+        if not chunk:
+            if (r.frame-rows[0].frame)%STEP:
+                continue
+            origin = r.center[0]
+            camera_x = 0.
+        else:
+            camera_x += r.flow[0]
+        # Place the measured horizontal displacement around a virtual origin.
+        x = 960+r.center[0]-origin-camera_x
+        if not 0<=x<1920:
+            break
+        chunk.append(replace(r,center=(x,540.)))
+        offsets[r.frame] = origin+camera_x
+    if chunk:
+        yield chunk,offsets
+
+
+def local_errors(rows,truth):
+    """Score only uninterrupted intervals. Label data cannot affect trace()."""
+    errors = {name:[] for name in METHODS}
+    lengths = []
+    for chunk,offsets in local_segments(rows):
+        if len(chunk)<=FIRST+DELAY:
+            continue
+        lengths.append(len(chunk))
+        for name in METHODS:
+            states = trace(chunk,name)
+            for r in chunk[FIRST+DELAY::STEP]:
+                k = r.frame
+                if states[k].valid and truth.get(k) is not None:
+                    errors[name].append(abs(states[k].x+offsets[k]-truth[k][0]))
+    return lengths,errors
+
+
+def local_summary(rows,truth):
+    lengths,errors = local_errors(rows,truth)
+    grid = rows[FIRST+DELAY::STEP]
+    total = sum(truth.get(r.frame) is not None for r in grid)
+    lines = [f"背景を差し引いた横追従　有効な連続区間{len(lengths)}本。"
+             "各区間で初期化し、見送りも採点。連続した実機操作ではありません。"]
+    for name,err in errors.items():
+        text = f"  {name} 評価{len(err)}/{total}点"
+        if err:
+            mid,p95 = np.percentile(err,[50,95])
+            text += f" 5px以内{sum(e<=5 for e in err)}件 中央値{mid:.2f} p95 {p95:.2f}px"
+        lines.append(text)
+    return lines

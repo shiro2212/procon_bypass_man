@@ -263,8 +263,13 @@ class PointLink:
             p.stdin.write(b"ATTACH\n")
             os.set_blocking(p.stdin.fileno(), False)
             os.set_blocking(p.stdout.fileno(), False)
-            if not select.select([p.stdout], [], [], 4)[0]:
-                raise PointError("Piの座標試験に接続できません。")
+            # Readiness of the pipe only guarantees a byte, not a full JSON line.
+            deadline = time.monotonic() + 4
+            while self.latest is None:
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([p.stdout], [], [], left)[0]:
+                    raise PointError("Piの座標試験に接続できません。")
+                self._pump()
             return self.status()
         except Exception as exc:
             self.close()

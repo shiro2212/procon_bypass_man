@@ -1,4 +1,5 @@
 """Read-only enlarged BU113 preview. No frame is saved or sent to the Pi."""
+import sys
 import time
 import cv2
 import numpy as np
@@ -53,20 +54,47 @@ def render(gray, label, target=None, pos=(0., 0.)):
     return image
 
 
+def _cocoa_visible():
+    # OpenCV's Cocoa backend can return -1 even for an open HighGUI window.
+    # Look only at the current Python process's own named window.
+    from AppKit import NSApplication
+    return any(str(w.title()) == TITLE and w.isVisible() and not w.isMiniaturized()
+               for w in NSApplication.sharedApplication().windows())
+
+
+def _visible():
+    try:
+        value = cv2.getWindowProperty(TITLE, cv2.WND_PROP_VISIBLE)
+        if value >= 0:
+            return value > 0
+        if sys.platform == "darwin":
+            return _cocoa_visible()
+        # Backends without WND_PROP_VISIBLE must still confirm a real window.
+        _, _, w, h = cv2.getWindowImageRect(TITLE)
+        return w > 0 and h > 0
+    except (cv2.error, AttributeError, ImportError) as exc:
+        raise RuntimeError("プレビューの表示状態を確認できません。") from exc
+
+
 class Window:
     def __init__(self, enabled):
         self.enabled = enabled
         self.click = None
+        self.picking = False
 
     def _mouse(self, event, x, y, flags, param):
-        if event == cv2.EVENT_LBUTTONDOWN:
+        if self.picking and event == cv2.EVENT_LBUTTONDOWN:
             self.click = pick(x, y)
 
     def __enter__(self):
         if self.enabled:
             cv2.namedWindow(TITLE, cv2.WINDOW_AUTOSIZE)
             cv2.setMouseCallback(TITLE,self._mouse)
-            self.show((np.zeros((1080,1920),np.uint8), 'WAIT'))
+            try:
+                self.show((np.zeros((1080,1920),np.uint8), 'WAIT'))
+            except BaseException:
+                self.__exit__()
+                raise
         return self
 
     def show(self, preview=None):
@@ -74,9 +102,12 @@ class Window:
             time.sleep(.004)
             return
         if preview:
+            self.picking = preview[1] == 'PICK'
             cv2.imshow(TITLE,render(*preview))
-        if (cv2.waitKey(1) & 255) in (27, ord('q')) or cv2.getWindowProperty(TITLE,cv2.WND_PROP_VISIBLE) < 1:
+        if (cv2.waitKey(1) & 255) in (27, ord('q')):
             raise KeyboardInterrupt
+        if not _visible():
+            raise RuntimeError("プレビューを閉じたか、最小化したため停止しました。")
 
     def __exit__(self, *args):
         if self.enabled:

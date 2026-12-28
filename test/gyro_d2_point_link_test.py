@@ -1,5 +1,6 @@
 """Offline P1 transport. Local subprocesses, synthetic 0x30 reports, no network."""
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,7 +10,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples/gyro_d2"))
@@ -70,6 +71,21 @@ class PointLinkTest(unittest.TestCase):
             stamp = pl._deadline((0, 0, 3000000000, 2000000000), 2+elapsed)
             self.assertLess(stamp, 3000000 + (elapsed+.050)*999800)
             self.assertGreater(stamp, 3000000 + elapsed*1000000 + 34000)
+
+    def test_split_initial_reply(self):
+        conn=pl.PointLink("test@pi")
+        conn.opened=True
+        conn.link.process=Mock()
+        conn.link.probes=lambda n:[(k,k+10,k+20,k+30) for k in range(1_000_000_000,1_000_001_000,100)]
+        data=dict(id=0,state="idle",startup=0,x=0,y=0,trim=0,first=None,stop=None,
+                  last=None,release=None,trim_time=None,seen=1_000_000)
+        buf=json.dumps(data).encode()+b"\n"
+        with patch.object(pl.os,'set_blocking'), patch.object(pl.time,'monotonic',return_value=1.01), \
+                patch.object(pl.select,'select',return_value=([1],[],[])) as poll, \
+                patch.object(pl.os,'read',side_effect=[buf[:20],BlockingIOError(),buf[20:],
+                                                       BlockingIOError(),BlockingIOError()]):
+            self.assertEqual(conn.attach()["state"],"idle")
+            self.assertEqual(poll.call_count,2)
 
     def test_bad_serial_and_early_press(self):
         for row in (logrow(2,"point_stop",4), logrow(4),

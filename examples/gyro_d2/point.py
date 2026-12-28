@@ -184,6 +184,27 @@ def select_point(window,source,link):
     raise ValueError("指定時間を超えました。")
 
 
+class Startup:
+    """Mark the current step even if no coordinate was selected. No device data."""
+    def __enter__(self):
+        root = Path.home()/"pbm-gyro-logs"
+        root.mkdir(mode=0o700,exist_ok=True)
+        self.folder = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("d2-point-%Y%m%d-%H%M%S-"), dir=root))
+        self.path = self.folder / "startup.txt"
+        print("[D2] 数値ログ", self.folder, flush=True)
+        return self
+
+    def step(self, label):
+        with self.path.open("a", encoding="utf8") as out:
+            print(label,file=out)
+        print(f"[D2] {label}",flush=True)
+
+    def __exit__(self, kind, exc, tb):
+        if kind:
+            with self.path.open("a",encoding="utf8") as out:
+                print("停止",kind.__name__,file=out)
+
+
 def live(host,target,show):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"gyro_d1"))
     import cv2
@@ -199,39 +220,46 @@ def live(host,target,show):
     with PointLink(host) as link:
         print(f"SSH時刻照合OK　最短往復 {link.rtt_ms:.2f}ms")
         input("Piで --aim-point を起動して2秒静置。十字キーに触れずMacでReturnを押してください。")
-        with Window(show) as window:
-            initial = link.attach()
-            if initial['startup']:
-                print("起動時のUSB異常から復帰。今回は参考値です。")
-            with LiveCapture() as source:
-                ui = Display(window)
-                if target is None:
-                    target, ui.clicked = select_point(window,source,link)
-                shot = Shot(target)
-                root = Path.home()/"pbm-gyro-logs"
-                root.mkdir(mode=0o700,exist_ok=True)
-                folder = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("d2-point-%Y%m%d-%H%M%S-"),dir=root))
-                print("数値ログ",folder)
-                log = dict(version=1, target=target, command=list(shot.command), rows=[],
-                           complete=False, rtt_ms=link.rtt_ms)
-                try:
-                    lines = ui.run(source,link,shot,log,AdaptiveTracker)
-                except BaseException as exc:
-                    log.update(complete=False, failure=type(exc).__name__)
-                    raise
-                finally:
-                    link.close()
-                    (folder/'point.json').write_text(json.dumps(log,allow_nan=False),encoding="utf8")
-            if lines != replay(log):
-                raise ValueError("判定を再現できません。")
-            print(*lines,sep="\n")
-            (folder/'summary.txt').write_text("\n".join(lines)+"\n", encoding="utf8")
-            print("[D2] 1回終了。PiでCtrl+C。")
-            if show:
-                window.show(ui.preview)
-                end = time.monotonic()+4.
-                while time.monotonic()<end:
-                    window.show()
+        with Startup() as startup:
+            run_trial(link, target, show, startup, Window, LiveCapture, AdaptiveTracker)
+
+
+def run_trial(link, target, show, startup, window_factory, capture_factory, tracker_factory):
+    folder = startup.folder
+    startup.step("プレビューを準備中" if show else "端末表示を準備中")
+    with window_factory(show) as window:
+        startup.step("Piの座標試験と接続中")
+        initial = link.attach()
+        if initial['startup']:
+            print("起動時のUSB異常から復帰。今回は参考値です。")
+        startup.step("BU113の映像を準備中")
+        with capture_factory() as source:
+            ui = Display(window)
+            if target is None:
+                startup.step("クリック待ち")
+                target, ui.clicked = select_point(window,source,link)
+            shot = Shot(target)
+            startup.step("座標確定・背景を確認中")
+            log = dict(version=1, target=target, command=list(shot.command), rows=[],
+                       complete=False, rtt_ms=link.rtt_ms)
+            try:
+                lines = ui.run(source,link,shot,log,tracker_factory)
+            except BaseException as exc:
+                log.update(complete=False, failure=type(exc).__name__)
+                raise
+            finally:
+                link.close()
+                (folder/'point.json').write_text(json.dumps(log,allow_nan=False),encoding="utf8")
+        if lines != replay(log):
+            raise ValueError("判定を再現できません。")
+        print(*lines,sep="\n")
+        (folder/'summary.txt').write_text("\n".join(lines)+"\n", encoding="utf8")
+        print("[D2] 1回終了。PiでCtrl+C。")
+        if show:
+            window.show(ui.preview)
+            end = time.monotonic()+4.
+            while time.monotonic()<end:
+                window.show()
 
 
 def main(argv=None):

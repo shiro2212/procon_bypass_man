@@ -1,5 +1,7 @@
 """Exercise the single-target path entirely offline with simulated Pi events."""
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import redirect_stdout, redirect_stderr, nullcontext
+import tempfile
+from unittest.mock import Mock, patch
 from io import StringIO
 import json
 from pathlib import Path
@@ -13,6 +15,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/"examples"/d) for d in ("gyro_d2","gyro_d1")]
 import point
+import point_view as view
 from point_control import Sample, Shot, metrics
 from point_view import CX, CY, K, pick, render
 from adaptive import AdaptiveTracker
@@ -167,6 +170,52 @@ class TestPoint(unittest.TestCase):
         self.assertGreater(result['crossings'],10)
         self.assertEqual(result['overshoot'],8)
         self.assertIsNone(result['arrival_ms'])
+
+    def test_cocoa_unknown_visibility_and_real_close(self):
+        gray=np.zeros((1080,1920),np.uint8)
+        with patch.object(view.sys,'platform','darwin'), patch.object(view,'cv2') as gui, patch.object(view,'render'), \
+                patch.object(view,'_cocoa_visible',return_value=True) as native:
+            gui.waitKey.return_value=-1
+            gui.getWindowProperty.return_value=-1.
+            gui.EVENT_LBUTTONDOWN=cv2.EVENT_LBUTTONDOWN
+            for name in ('namedWindow','destroyAllWindows','setMouseCallback','imshow'):
+                setattr(gui,name,Mock())
+            with view.Window(True) as window:
+                native.assert_called_once()
+                window._mouse(cv2.EVENT_LBUTTONDOWN,CX+120,CY-76,0,None)
+                self.assertIsNone(window.click)
+                window.show((gray,'PICK'))
+                window._mouse(cv2.EVENT_LBUTTONDOWN,CX+120,CY-76,0,None)
+                self.assertEqual(window.click,(30,-19))
+                native.return_value=False
+                with self.assertRaises(RuntimeError):
+                    window.show()
+                gui.getWindowProperty.return_value=1.
+                window.show()
+                gui.getWindowProperty.return_value=0.
+                with self.assertRaises(RuntimeError):
+                    window.show()
+                gui.waitKey.return_value=27
+                with self.assertRaises(KeyboardInterrupt):
+                    window.show()
+            gui.destroyAllWindows.assert_called_once()
+
+    def test_stages_recorded_before_click_without_commands(self):
+        link=Mock()
+        link.attach.return_value=dict(startup=0)
+        link.status.return_value=dict(state="idle")
+        camera=Mock()
+        camera.read.side_effect=RuntimeError("end")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path,"home",return_value=Path(tmp)), \
+                redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError,"end"):
+            with point.Startup() as startup:
+                try:
+                    point.run_trial(link,None,True,startup,lambda show:nullcontext(Mock()),
+                                    lambda:nullcontext(camera),Mock())
+                finally:
+                    self.assertIn("クリック待ち",startup.path.read_text())
+                    self.assertFalse((startup.folder/'point.json').exists())
+                    link.send.assert_not_called()
 
     def test_pixel_and_click(self):
         self.assertEqual(pick(CX+K*30,CY-K*19),(30,-19))

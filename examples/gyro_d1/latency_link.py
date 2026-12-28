@@ -1,0 +1,133 @@
+"""One foreground SSH connection, no port forwarding or controller access."""
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shlex
+import subprocess
+import time
+
+
+# Fixed operations only. Pin a single read-only stream on BEGIN. A CLOCK
+# exchange never opens the log. No files are created on the remote machine.
+WORKER = r"""
+import json
+import sys
+import time
+
+def snapshot(log, initial):
+    t = time.monotonic_ns()//1000
+    result = extract(log, initial=initial)
+    if not t-300000 <= result["last_us"] <= time.monotonic_ns()//1000:
+        raise ValueError("Piのログが古いか更新停止中です。水平試験を先に起動してください。")
+    return result
+
+def send(value):
+    print(json.dumps(value, ensure_ascii=True, separators=(",",":")), flush=True)
+
+stream = None
+send({"ready":1})
+for prompt in sys.stdin.buffer:
+    received = time.monotonic_ns()
+    try:
+        if prompt == b"CLOCK\n":
+            send([received, time.monotonic_ns()])
+        elif prompt == b"BEGIN\n" and stream is None:
+            stream = open_current()
+            send(snapshot(stream, True))
+        elif prompt == b"END\n" and stream is not None:
+            send(snapshot(stream, False))
+            break
+        else:
+            break
+    except (ValueError, OSError) as exc:
+        send({"error": str(exc) if type(exc) is ValueError else "Piのログを読み取れません。"})
+        break
+if stream is not None:
+    stream.close()
+"""
+
+
+def command(login, batch=False):
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*", login):
+        raise ValueError("接続先は user@host の形式で指定してください。")
+    source = Path(__file__).with_name("pi_times.py").read_text(encoding="utf-8")
+    # No shell on the Mac. Quoted, project-local source only for the Pi.
+    remote = "python3 -I -B -u -c " + shlex.quote(source+"\n"+WORKER)
+    opts = ["-T", "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oForwardX11=no",
+            "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oConnectTimeout=8",
+            "-oNumberOfPasswordPrompts=1", "-oServerAliveInterval=5", "-oServerAliveCountMax=2"]
+    if batch:
+        opts.append("-oBatchMode=yes")
+    return ["ssh", *opts, "--", login, remote]
+
+
+class Link:
+    def __init__(self, argv):
+        self.argv = argv
+
+    def __enter__(self):
+        self.process = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+        try:
+            if self.receive(75) != {"ready":1}:
+                raise ValueError("Piの時刻測定を開始できません。")
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def __exit__(self, *args):
+        p = self.process
+        p.stdin.close()
+        p.stdout.close()
+        try:
+            p.wait(timeout=1.)
+        except subprocess.TimeoutExpired:
+            p.terminate()
+            try:
+                p.wait(timeout=1.)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+    def receive(self, timeout):
+        limit = time.monotonic()+timeout
+        packet = bytearray()
+        while len(packet) < 8192:
+            left = limit-time.monotonic()
+            if left <= 0 or not select.select([self.process.stdout], [], [], left)[0]:
+                raise TimeoutError("Piとの時刻照合がタイムアウトしました。")
+            part = os.read(self.process.stdout.fileno(),8192-len(packet))
+            if not part:
+                raise RuntimeError("PiとのSSH接続が終了しました。接続先とPython 3.7以上の環境を確認してください。")
+            packet.extend(part)
+            if b"\n" in part:
+                break
+        if not packet.endswith(b"\n") or packet.count(b"\n") != 1:
+            raise ValueError("Piの応答の長さまたは形式が不正です。")
+        value = json.loads(packet)
+        if isinstance(value,dict) and "error" in value:
+            raise ValueError("Pi側の検査で停止。"+str(value["error"])[:180])
+        return value
+
+    def snapshot(self, initial):
+        self.process.stdin.write(b"BEGIN\n" if initial else b"END\n")
+        data = self.receive(12)
+        if (not isinstance(data,dict) or set(data)!={"events","idle_errors","last_us"}
+                or not isinstance(data["events"],list) or len(data["events"])!=(0 if initial else 12)
+                or any(type(data[k]) is not int or data[k]<0 for k in ("last_us","idle_errors"))):
+            raise ValueError("Piの試行件数または集計が不正です。")
+        return data
+
+    def probes(self, count=24):
+        rows = []
+        for _ in range(count):
+            start = time.monotonic_ns()
+            self.process.stdin.write(b"CLOCK\n")
+            reply = self.receive(2)
+            end = time.monotonic_ns()
+            if not isinstance(reply,list) or len(reply)!=2:
+                raise ValueError("Piの時刻応答が不正です。")
+            rows.append((start,*reply,end))
+        return rows

@@ -112,18 +112,42 @@ class Rules(unittest.TestCase):
         from wait_check import rows
         from narrow import WAIT_ANGLES
         doc = json.loads(PATTERNS.read_text())
-        self.assertEqual(doc["wait_angles"], WAIT_ANGLES)
+        from brake import WAIT
+        self.assertEqual(doc["wait_angles"], dict(WAIT_ANGLES, brake=WAIT))
         trials = list(rows(doc))
-        self.assertEqual(len(trials), 33)
+        self.assertEqual(len(trials), 44)
         for tag, angle, wait, ok60, ok65, last60, speed, y in trials:
             p = doc['patterns'][tag]
             self.assertEqual(angle - p['angles'][p['jump']], 65)
             self.assertEqual(last60, 16, (tag, wait))
-            if tag != "perpendicular":
+            if tag in ("short3", "line"):
                 self.assertEqual(ok65, 320, (tag, wait))
                 self.assertGreaterEqual(speed, 1.45)
             if wait == 0:
                 self.assertEqual(y, 0)
+
+    def test_brake_keeps_the_takeoff_and_braking_distance(self):
+        data = read_patterns()
+        ref, candidate = data["perpendicular"], data["brake"]
+        self.assertEqual((candidate["jump"], candidate["hold"]), (13, 2))
+        for key in ("angles", "radii"):
+            self.assertEqual(candidate[key][:2], ref[key][:2])
+            self.assertEqual(candidate[key][7:], ref[key][7:])
+        a, b = simulate(ref), simulate(candidate)
+        self.assertLess(abs(a["positions"][13]-b["positions"][13]), .05)
+        self.assertLess(abs(a["velocities"][13]-b["velocities"][13]), .01)
+        self.assertFalse(simulate(candidate, ref="peak")["success"])
+
+    def test_brake_at_lower_start_speeds(self):
+        p = read_patterns()
+        for speed in (1.45, 1.60, 1.80):
+            self.assertFalse(simulate(p['perpendicular'], start=speed)['success'])
+            d = simulate(p['brake'],start=speed)
+            self.assertTrue(d['success'])
+            self.assertLess(d['speed'],1.45)
+            self.assertLessEqual(d['age'],9)
+        for gp, speed in product(GEAR, ('max','1.80','1.60','1.45')):
+            self.assertEqual(criteria('brake',gp,speed)[10],10)
 
     def test_line_timeline(self):
         p = read_patterns()['line']

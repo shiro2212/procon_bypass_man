@@ -14,7 +14,8 @@ class ZlForwardRoll
   LAYER_SETS = {
     "layers" => { up: "short3", down: "instant", left: "short" }.freeze,
     "methods" => { up: "fixed", down: "perpendicular", left: "short3" }.freeze,
-    "narrow" => { up: "line", down: "perpendicular", left: "short3" }.freeze
+    "narrow" => { up: "line", down: "perpendicular", left: "short3" }.freeze,
+    "aimstop" => { up: "brake", down: "perpendicular", left: "short3" }.freeze
   }.freeze
   LAYER_LABELS = { up: "上", down: "下", left: "左", right: "右" }.freeze
   Direction = Struct.new(:relative_x, :relative_y)
@@ -45,6 +46,11 @@ class ZlForwardRoll
     !@layer_patterns.nil?
   end
 
+  def wait_patterns
+    choices = layered? ? @layer_patterns.values : (@lab ? @names : [@name])
+    choices & @wait_angles.keys
+  end
+
   def initialize(path:, calibration:, name:, gp: 0, lab: false, log: false,
                  clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :microsecond) },
                  console: STDERR)
@@ -54,7 +60,7 @@ class ZlForwardRoll
     @limit = GP.fetch(gp) { raise ArgumentError, "GP = #{GP.keys.join(', ')}" }
     @patterns = load_patterns(path)
     # Keep the old comparison presets and speed-based selection reproducible.
-    @wait_angles = {} if name == "auto" || (LAYER_SETS.key?(name) && name != "narrow")
+    @wait_angles = {} if %w[auto layers methods].include?(name)
     @names = @patterns.keys.freeze
     @name, @lab, @log, @clock, @console = name, lab, log, clock, console
     @layer_patterns = LAYER_SETS[name]

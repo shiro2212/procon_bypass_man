@@ -300,8 +300,11 @@ class RollReplay
 
   def layer_replays(path)
     previous = ZlForwardRoll.current
-    line = JSON.parse(File.read(path)).fetch("patterns").fetch("line")
+    patterns = JSON.parse(File.read(path)).fetch("patterns")
+    line, brake = patterns.fetch_values("line", "brake")
     mappings = {
+      "aimstop" => { up: ["brake", brake.fetch("jump"), brake.fetch("hold"), brake.fetch("angles").size],
+                     down: ["perpendicular", 13, 2], left: ["short3", 13, 3] },
       "narrow" => { up: ["line", line.fetch("jump"), line.fetch("hold"), line.fetch("angles").size],
                     down: ["perpendicular", 13, 2], left: ["short3", 13, 3] },
       "methods" => { up: ["fixed", 20, 2], down: ["perpendicular", 13, 2], left: ["short3", 13, 3] },
@@ -309,6 +312,8 @@ class RollReplay
     }
     mappings.each do |mode, mapping|
       select(mode, path: path)
+      waiting = %w[aimstop narrow].include?(mode) ? mapping.values.map(&:first) : []
+      check("#{mode} wait options", ZlForwardRoll.current.wait_patterns == waiting)
       @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
       ZlSneakReports.check_roll!(@config.neutral_position, path: path, calibration: @profile, name: mode)
       mapping.each do |layer, pattern|
@@ -391,15 +396,24 @@ class RollReplay
     end
   end
 
-  def wait_replays(path)
-    previous = ZlForwardRoll.current
-    select("narrow", path: path)
+  # Physical input is +90°. Compare calibrated axes directly, including a
+  # reduced or zero radius where the heading alone is not meaningful.
+  def wait_axes(angle, radius = 1.0)
+    a = (90 + angle) * Math::PI / 180
+    u = ZlSneakReports::Direction.new(Math.cos(a), Math.sin(a))
+    r = @profile.threshold(u) / ZlSneakCalibration::RATIO * radius
+    [(r * u.relative_x).round, (r * u.relative_y).round]
+  end
+
+  def check_wait_mode(path, data, mode, mapping)
+    select(mode, path: path)
     @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
-    data = JSON.parse(File.read(path))
+    check("#{mode} wait patterns", ZlForwardRoll.current.wait_patterns == mapping.values)
     frames = ->(i) { 80_000 + (i * 1_000_000 + 59).div(60) }
-    { up: "line", down: "perpendicular", left: "short3" }.each do |layer, id|
+    mapping.each do |layer, id|
       p = data.fetch("patterns").fetch(id)
-      j, h = p.fetch_values("jump", "hold")
+      j, h, angles, radii = p.fetch_values("jump", "hold", "angles", "radii")
+      waiting = wait_axes(data.fetch("wait_angles").fetch(id))
       [:l, :zl].each do |key|
         [0, 1, 5, 9, 10].each do |delay|
           PBM::Procon.reset!
@@ -412,15 +426,17 @@ class RollReplay
             packet(t, key, *(down ? [:y] : []), angle: 90, radius: 1600)
           end
           (0...j + delay).each do |i|
-            buttons, (x, y) = press.call(frames.call(i))
+            buttons, xy = press.call(frames.call(i))
             check("no early B #{id}", buttons == [key] && last[4].to_i == i)
-            next if i < j
-            a = 90 + data.fetch("wait_angles").fetch(id)
-            check("wait #{id} #{i}", last[6] == "wait" && (Math.atan2(y, x) * 180 / Math::PI - a).abs < 0.1)
+            if i < j
+              check("preparation #{id} #{i}", xy == wait_axes(angles[i], radii[i]))
+            else
+              check("wait #{id} #{i}", last[6] == "wait" && xy == waiting)
+            end
           end
-          buttons, (x, y) = press.call(due)
+          buttons, xy = press.call(due)
           check("jump #{id} #{delay}", buttons == [:b, key] && last[6] == "play" && last[3] == id)
-          check("B heading #{id}", (Math.atan2(y, x) * 180 / Math::PI - 90 - p["angles"][j]).abs < 0.15)
+          check("B heading #{id}", xy == wait_axes(angles[j], radii[j]))
           if delay.zero?
             check("no tap delay", @console.lines.none? { |row| row.include?("ROLL_WAIT") })
           else
@@ -432,8 +448,12 @@ class RollReplay
           (1..h).each do |n|
             check("B length #{id}", press.call(time.call(n) - 1).first == [:b, key])
           end
-          check("X return #{id}", press.call(time.call(h)) == [[key], [0, 1570]])
-          check("finish #{id}", press.call(time.call(h + 1)) == [[key], [0, 1600]] && last[6] == "done")
+          tail = angles.length - j
+          (h...tail - 1).each do |n|
+            check("post B #{id} #{n}", press.call(time.call(n)) == [[key], wait_axes(angles[j + n], radii[j + n])])
+          end
+          check("X return #{id}", press.call(time.call(tail - 1)) == [[key], [0, 1570]])
+          check("finish #{id}", press.call(time.call(tail)) == [[key], [0, 1600]] && last[6] == "done")
           if delay == 10
             6.times { press.call(@time + 10_000) }
             check("Y held once #{id}", @console.lines.count { |r| r.include?(",start,") } == 1 && last[6] == "idle")
@@ -441,6 +461,14 @@ class RollReplay
         end
       end
     end
+  end
+
+  def wait_replays(path)
+    previous = ZlForwardRoll.current
+    data = JSON.parse(File.read(path))
+    check_wait_mode(path, data, "aimstop", up: "brake", down: "perpendicular", left: "short3")
+    check_wait_mode(path, data, "brake", up: "brake")
+    check_wait_mode(path, data, "narrow", up: "line", down: "perpendicular", left: "short3")
     prepare = lambda do
       PBM::Procon.reset!
       @console.lines.clear
@@ -483,7 +511,7 @@ class RollReplay
   end
 
   def invalid
-    %w[layers methods narrow].each do |mode|
+    %w[layers methods narrow aimstop].each do |mode|
       begin
         select(mode, path: File.join(DIR, "roll_patterns.json"), lab: true)
         raise "accepted #{mode} with lab"

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>前イカロールの軌跡比較 | PBM Motion Study 05</title>
+<title>前イカロールの軌跡比較 | PBM Motion Study 06</title>
 <style>
 :root{color-scheme:light;--ink:#162539;--muted:#576b7c;--line:#dbe3e9;--green:#006d61;--pale:#e2f6f0;--navy:#122137;--mono:"SF Mono",Menlo,Consolas,monospace}
 *{box-sizing:border-box}
@@ -91,12 +91,26 @@ td.fail{color:#9e4021}
 @media(max-width:1040px){.stage{grid-template-columns:minmax(0,1fr) 295px}.transport{gap:8px;padding:12px}.transport button,.transport select{padding:0 7px}.fields{grid-template-columns:repeat(6,1fr)}.fields label{grid-column:span 2}.fields label:nth-child(n+4){grid-column:span 3}#setup details label{grid-column:span 2}}
 @media(max-width:850px){.stage{grid-template-columns:1fr}aside.card{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:10px 24px}aside .line,aside .note{grid-column:1/-1}.directions{grid-column:1;grid-row:3}dl{grid-column:2;grid-row:2/4}}
 @media(max-width:610px){main{padding:16px 10px 26px}header{align-items:flex-end;gap:6px}header nav{flex-direction:column;gap:5px}header button{font-size:12px;height:29px}.tag{font-size:11px}.eyebrow{font-size:10px}#setup,section.card,.map,aside.card{padding:12px}.fields,#setup details .fields{grid-template-columns:1fr 1fr;gap:9px}.fields label,.fields label:nth-child(n+4),#setup details label{grid-column:span 1}#setup>.fields label:last-child{grid-column:1/-1}label select,label input{font-size:13px;padding:0 6px}.map .line:first-child{flex-wrap:wrap;gap:3px}#legend{gap:2px 4px}#plot{height:237px}#seek{order:4;flex-basis:100%}.transport{justify-content:space-between;gap:8px 3px}.transport nav{gap:3px}.transport button,.transport select{font-size:13px;padding:0 6px}.counter{font-size:13px}.stripWrap{padding:0 12px 12px}aside.card{display:flex;align-items:stretch}#compass{width:42%;max-width:140px}.directions{justify-content:center;gap:16px}.vectors{max-width:180px}dl{grid-template-columns:repeat(3,1fr);gap:7px}dd{font-size:17px}dd small{font-size:10px}.line h2{font-size:16px}}
+#setup>.fields{grid-template-columns:1.12fr 1fr 1fr 1.23fr 1.55fr .98fr}
+#narrowNote{margin-top:9px}
+.approach{margin-bottom:14px}
+.preGrid{display:grid;grid-template-columns:minmax(260px,1fr) minmax(530px,1.7fr);gap:22px;align-items:center}
+#decel{width:100%;height:176px;display:block;background:#f5f8fa;border-radius:10px}
+#decel text{font:11px var(--mono);fill:var(--muted)}
+#preScores td{padding:7px 6px}
+#preScores td:nth-child(2){font-family:var(--mono)}
+#preScores td:first-child button{text-align:left}
+#preScores i{box-shadow:0 0 0 1px #11253628}
+#preScores tr.active td:last-child{font-weight:700;color:var(--green)}
+@media(max-width:1080px){#setup>.fields{grid-template-columns:repeat(3,1fr)}#setup>.fields label{grid-column:span 1}}
+@media(max-width:960px){.preGrid{grid-template-columns:1fr;gap:3px}#decel{margin-top:10px;height:145px}}
+@media(max-width:610px){#setup>.fields{grid-template-columns:repeat(2,1fr)}#setup>.fields label:last-child{grid-column:span 1}.approach .line{align-items:flex-start;flex-wrap:wrap;gap:3px}}
 </style>
 </head>
 <body>
 <main>
 <header>
- <div><div class="eyebrow">PBM &nbsp; / &nbsp; MOTION STUDY &nbsp; 05</div><h1>前イカロールの軌跡比較</h1></div>
+ <div><div class="eyebrow">PBM &nbsp; / &nbsp; MOTION STUDY &nbsp; 06</div><h1>前イカロールの軌跡比較</h1></div>
  <nav><span class="tag">軌跡は仮説</span><button id="reset">初期設定</button></nav>
 </header>
 <form id="setup" class="card">
@@ -106,6 +120,7 @@ td.fail{color:#9e4021}
   <label>旋回モデル<select id="physics"><option value="add">加算式</option><option value="follow" selected>追従式</option></select></label>
   <label>判定で参照する方向<select id="ref"><option value="current">B直前</option><option value="last" selected>最後の適格速度</option><option value="peak">窓内の最高速</option><option value="mean">窓内の平均</option><option value="same">同一時点で両立</option></select></label>
   <label>比較する入力列<select id="pattern"></select></label>
+  <label>Yの追加待ち<select id="wait"></select></label>
  </div>
  <details id="more"><summary>速度猶予・入力履歴・送信周期・空中の仮定</summary>
   <div class="fields">
@@ -144,7 +159,7 @@ td.fail{color:#9e4021}
    <select id="rate" aria-label="再生速度"><option value="0.05">0.05×</option><option value="0.1">0.1×</option><option value="0.25" selected>0.25×</option><option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option></select>
   </div>
   <div class="stripWrap">
-   <div class="line"><small>各Fの入力角　＋左 / −右</small><small>橙帯は B を保持</small></div>
+   <div class="line"><small>各Fの入力角　＋左 / −右</small><small><span id="waitKey">青帯は Y の追加待ち　</span>橙帯は B を保持</small></div>
    <svg id="strip" role="img" aria-label="各フレームの入力角を示す棒グラフ"></svg>
   </div>
  </article>
@@ -163,6 +178,8 @@ td.fail{color:#9e4021}
   </div>
   <dl>
    <div><dt>直前の速さ</dt><dd id="velocity"></dd></div>
+   <div><dt>直前の前進速度 vX</dt><dd id="vx"></dd></div>
+   <div><dt>直前の横速度 vY</dt><dd id="vy"></dd></div>
    <div><dt>入力と参照の差</dt><dd id="delta"></dd></div>
    <div><dt>猶予の残り</dt><dd id="left"></dd></div>
    <div><dt>累積移動距離</dt><dd id="distance"></dd></div>
@@ -172,6 +189,18 @@ td.fail{color:#9e4021}
   <div class="note"><div id="graceAlert"></div>角度・速さ・猶予は入力直前、座標・距離はそのFの移動後。空中の軌跡と着地は仮定です。</div>
  </aside>
 </div>
+<section class="card approach">
+ <div class="line"><h2>B直前までの減速と移動</h2><small>前進速度 vX（DU/F）　● B直前</small></div>
+ <p class="note">線が下がるほど、元の進行方向への速度が落ちます。vXがゼロでも横には動いている場合があります。</p>
+ <div class="preGrid">
+  <svg id="decel" role="img" aria-label="Yを押してからB直前までの前進速度"></svg>
+  <div class="scroll"><table>
+   <thead><tr><th>表示中の方式</th><th>経過</th><th>道のり</th><th>前進 X</th><th>直進との差</th><th>横位置 Y</th><th>vX</th></tr></thead>
+   <tbody id="preScores"></tbody>
+  </table></div>
+ </div>
+ <p id="dashNote" class="note"></p>
+</section>
 <section class="card">
  <div class="line"><h2>各方式の予測値</h2><button id="export">全FをCSV保存</button></div>
  <p class="note">方式名で詳細を切り替え、チェックで軌跡を表示。前進差は通常のイカダッシュとの差です。</p>
@@ -188,6 +217,7 @@ td.fail{color:#9e4021}
  <p>入力半径が0.15未満なら中立とし、毎F 0.1 DU/F減速します。加算式は入力方向に0.1×半径を加えて最高速で制限。追従式は入力方向の最高速×半径を目標に、毎F最大0.1 DU/Fだけ速度ベクトルを近づけます。直前または参照ベクトルの速さが0.05 DU/F未満のときは方向不定として不成立にします。</p>
  <p>成立時はB入力を含む22Fを仮の空中区間とします。離陸時の速さは最高速または最高速×半径を選べます。方向はB入力と同じとし、その後は入力目標に毎F最大0.20 DU/Fで追従すると仮定します。入力列の後は前方へ全倒しを想定。成立は選んだ仮説の計算結果です。実機での成功率や着地保証は表しません。</p>
  <p>毎F直角の理想値は実速度の向きに毎F 90°を加え、準備時間とB以降は事前計算列と同じです。旧PBMは＋90°を11回、その後−30°＋Bを2回送信。初回読取から1/60秒間隔で直近の送信を標本化しています。既定ではその他の方式は各入力が想定どおり1Fずつ読まれた場合です。「全ての再生列」では各読取時点で直近の送信時刻から入力列の添字を求めます。送信間隔は一定で、処理の遅れや欠落は含みません。「猶予試験」の名はGP0の最高速から開始した場合の経過Fです。「準備のずれ」は旧PBM以外で準備列の末尾を削るか、最後の準備角を繰り返します。準備がなく遅れる場合は0°です。</p>
+ <p>「Yの追加待ち」は、準備のずれを反映した後、指定したF数だけ待機用の角度に全倒ししてからBを入力する仮定です。待機中も通常の地上物理で計算します。「毎F直角・理想」は待機なしです。実機でYを離す時刻やPBMがB保持を開始する時刻には、処理周期によるずれが生じます。</p>
  <p>画面の余白にフォーカスがあるとき、スペースで再生・停止、左右キーで1Fずつ移動できます。軌跡上を選ぶと、選択中の方式で近い位置のFに移動します。</p>
 </details>
 </main>
@@ -200,7 +230,7 @@ const $=id=>document.getElementById(id), RAD=Math.PI/180, EPS=1e-10, N=60, AIR=2
 const fmt=(v,k=2)=>Number.isFinite(v)?v.toFixed(k):"—", deg=v=>v==null?"—":fmt(v,1)+"°";
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const wrap=a=>a>=-180&&a<=180?a:((a+180)%360+360)%360-180;
-const labels={line:"直角方式に寄せた試験列",short3:"短時間・Bを3F保持",short56:"独立・短時間（旧）",fixed56:"固定角・比較用",grace_fast:"猶予活用・短時間",instant:"即時・半径に余裕",common:"独立・共通",free:"角度制限なし",low:"低速用",mid:"中速用",grace:"猶予活用",previous:"前回の候補",snap:"即時B",short:"独立・短時間",fixed:"固定角",perpendicular:"直角・事前列"};
+const labels={brake:"減速を狙う試験列",line:"直角方式に寄せた試験列",short3:"短時間・Bを3F保持",short56:"独立・短時間（旧）",fixed56:"固定角・比較用",grace_fast:"猶予活用・短時間",instant:"即時・半径に余裕",common:"独立・共通",free:"角度制限なし",low:"低速用",mid:"中速用",grace:"猶予活用",previous:"前回の候補",snap:"即時B",short:"独立・短時間",fixed:"固定角",perpendicular:"直角・事前列"};
 function title(id){
  if(labels[id])return labels[id];
  if(id.endsWith("_mirror"))return title(id.slice(0,-7))+"（鏡像）";
@@ -221,8 +251,14 @@ function options(select,values,initial){
  select.value=initial;
 }
 options($("gear"),Object.entries(gear).map(([g,v])=>[g,"GP"+g+"　"+fmt(v,3)]),"0");
-const initial=patterns.line?"line":"short3";
-$("narrowNote").hidden=!patterns.line;
+const initial=patterns.brake?"brake":patterns.line?"line":"short3";
+const waitAngles=new Map(Object.entries(data.wait_angles||{}).filter(([id,a])=>patterns[id]&&Number.isFinite(a)).map(([id,a])=>[patterns[id],a]));
+options($("wait"),Array.from({length:11},(_,n)=>[String(n),n?n+"F · "+Math.round(n*1000/60)+"ms":"0F · タップ"]),"0");
+$("wait").disabled=!waitAngles.size;
+$("waitKey").hidden=!waitAngles.size;
+$("narrowNote").hidden=!patterns.line&&!patterns.brake&&!waitAngles.size;
+if(patterns.brake)$("narrowNote").textContent="aimstop の上・下・左を、通常のイカダッシュ"+(patterns.line?"と従来の line":"")+"に重ねます。減速の強さはB直前の前進速度 vX と横位置 Y を見比べてください。";
+if(waitAngles.size)$("narrowNote").textContent+="　Yの追加待ちは "+Object.keys(patterns).filter(id=>waitAngles.has(patterns[id])).join("、")+" の準備後だけに適用します。10Fは上限です。";
 options($("pattern"),Object.keys(patterns).map(id=>[id,title(id)===id?id:title(id)+" · "+id]),initial);
 function settings(){
  for(const e of document.querySelectorAll("#setup input")){
@@ -233,7 +269,7 @@ function settings(){
  return {cap,start:start==="max"?cap:start==="ninety" ? .90*cap : Math.min(cap,start==="manual"?+$("v0").value:+start),
   ref:$("ref").value,follow:$("physics").value==="follow",grace:+$("grace").value,
   window:+$("windowF").value,limit:+$("limit").value,refresh:$("refresh").value==="yes",
-  offset:+$("offset").value,prefill:+$("prefill").value,sampleAll:$("sampling").value==="all",
+  offset:+$("offset").value,wait:clamp(Math.round(+$("wait").value||0),0,10),prefill:+$("prefill").value,sampleAll:$("sampling").value==="all",
   duration:+$("duration").value,airAcc:+$("airAcc").value,full:$("launch").value==="full",period:+$("cycle").value,phase:+$("phase").value};
 }
 
@@ -280,6 +316,9 @@ function advance(v,u,c,air,launch){
  const x=v.x+.1*ux,y=v.y+.1*uy,s=Math.min(1,c.cap/Math.max(EPS,Math.hypot(x,y)));
  return vector(x*s,y*s);
 }
+function waitFor(mode,p,c){
+ return mode!=="ideal"&&waitAngles.has(p)?c.wait||0:0;
+}
 function command(mode,p,k,c,v){
  if(mode==="old"){
   const report=Math.floor((k*1000/60+c.phase+EPS)/c.period);
@@ -292,8 +331,10 @@ function command(mode,p,k,c,v){
  }
  const j=Math.max(0,p.jump+c.offset);
  if(k<j&&mode==="ideal")return {a:wrap(Math.atan2(v.y,v.x)/RAD+90),r:1,b:false};
- const i=k<j?Math.min(k,p.jump-1):p.jump+k-j;
- return {a:wrap(p.angles[i]??0),r:p.radii[i]??1,b:k>=j&&k<j+p.hold};
+ const first=j+waitFor(mode,p,c);
+ if(k>=j&&k<first)return {a:wrap(waitAngles.get(p)),r:1,b:false,waiting:true};
+ const i=k<j?Math.min(k,p.jump-1):p.jump+k-first;
+ return {a:wrap(p.angles[i]??0),r:p.radii[i]??1,b:k>=first&&k<first+p.hold};
 }
 function trace(mode,p,c){
  let v=vector(c.start,0),x=0,y=0,distance=0,jump=null,land=null;
@@ -316,16 +357,17 @@ function trace(mode,p,c){
 
 const tracks=[
  ["dash","イカダッシュ","#b3c6dd"],
- ...(patterns.line?[["line","上 · line","#ffce66"]]:[]),
- ["perpendicular",patterns.line?"下 · perpendicular":"直角・事前列","#f79191"],
- ["short3",patterns.line?"左 · short3":"短時間・Bを3F保持","#54efd0"],
+ ...(patterns.brake?[["brake","上 · brake","#ffce66"]]:patterns.line?[["line","上 · line","#ffce66"]]:[]),
+ ["perpendicular",patterns.brake||patterns.line?"下 · perpendicular":"直角・事前列","#f79191"],
+ ["short3",patterns.brake||patterns.line?"左 · short3":"短時間・Bを3F保持","#54efd0"],
+ ...(patterns.brake&&patterns.line?[["line","比較 · line","#93b8ff"]]:[]),
  ["old","旧PBM","#ffac6d"],
  ["fixed","固定角","#fc8fb8"],["ideal","毎F直角・理想","#79bcff"],
  ["previous","前回の候補","#c5a7ff"],
  ["common","独立・共通","#ffe991"],["free","角度制限なし","#82c894"],
  ["instant","即時・半径に余裕","#f3abf8"],["short","短時間・Bを2F保持","#6fbfee"],["pick","比較列","#fcfd9f"]
 ];
-const startHidden=patterns.line?["common","old","ideal","fixed","previous","instant","short","free"]:["common","perpendicular","short","free"];
+const startHidden=patterns.brake||patterns.line?["common","old","ideal","fixed","previous","instant","short","free"]:["common","perpendicular","short","free"];
 let focus=initial,hidden=new Set(startHidden),series,config,at=0;
 let raf=null,playing=false,projection=null,zoom=false;
 function calculate(){
@@ -336,7 +378,7 @@ function calculate(){
   if(key==="pick"&&tracks.some(t=>t[0]===id))continue;
   const p=(key==="dash"||key==="old")?null:patterns[id];
   const label=key==="pick"?title(id):name;
-  series[key]={key,color,label,id,...trace(key,p,config)};
+  series[key]={key,color,label,id,wait:waitFor(key,p,config),...trace(key,p,config)};
  }
 }
 function status(s){
@@ -394,7 +436,55 @@ function label(x,y,s,anchor="middle"){
 function circle(x,y,r,attr){
  return '<circle cx="'+x+'" cy="'+y+'" r="'+r+'" '+attr+'/>';
 }
+// Point k is the state after k movements, immediately before input k+1.
+// Stop each curve before launch, even if a later flight model changes.
+function approachChart(){
+ const svg=$("decel"),rows=$("preScores"),w=Math.max(165,svg.clientWidth||450),h=Math.max(100,svg.clientHeight||176);
+ const shown=Object.values(series).filter(s=>!hidden.has(s.key));
+ const ready=shown.filter(s=>s.jump!=null);
+ const ref=series[focus].jump!=null?series[focus]:ready[0];
+ const dashF=ref?ref.jump-1:N;
+ const last=ready.length?Math.max(1,...ready.map(s=>s.jump-1)):N;
+ const used=shown.filter(s=>s.key==="dash"||s.jump!=null);
+ const end=s=>s.key==="dash"?last:s.jump-1;
+ const vx=used.flatMap(s=>s.frames.slice(0,end(s)+1).map(f=>f.out.x));
+ const bottom=Math.floor(Math.min(0,...vx)*2)/2,top=Math.ceil(Math.max(.5,...vx)*2)/2;
+ const X=k=>38+k*(w-56)/last,Y=v=>12+(top-v)*(h-38)/(top-bottom);
+ svg.setAttribute("viewBox","0 0 "+w+" "+h);
+ let g="";
+ for(let v=bottom;v<=top;v+=top-bottom>3?1:.5){
+  g+=line(36,Y(v),w-13,Y(v),'stroke="'+(v===0?"#7a909f":"#dbe3e9")+'"')+label(30,Y(v)+4,fmt(v,1),"end");
+ }
+ const step=[1,2,3,5,10,15,20,30,60].find(n=>n*(w-56)/last>=34)||60;
+ for(let k=0;k<=last;k+=step)g+=label(X(k),h-8,k+"F");
+ // Darker variants of the map colors keep strokes legible on a light grid.
+ const tones={dash:"#687f97",brake:"#ad6500",line:patterns.brake?"#3067b1":"#ad6500",short3:"#00766a",perpendicular:"#b54150",
+  old:"#984607",fixed:"#a2336b",ideal:"#2056a2",previous:"#73439d",common:"#806100",free:"#48763f",instant:"#934093",short:"#117292",pick:"#6e7220"};
+ const color=s=>tones[s.key]||s.color;
+ rows.replaceChildren();
+ for(const s of shown){
+  const k=s.key==="dash"?dashF:s.jump==null?null:s.jump-1;
+  const p=k===null?null:s.frames[k],tr=document.createElement("tr");
+  if(s.key===focus)tr.className="active";
+  const cell=tr.insertCell(),mark=document.createElement("i"),button=document.createElement("button");
+  mark.style.setProperty("--color",color(s));button.textContent=s.label;button.onclick=()=>select(s.key);
+  cell.append(mark);cell.append(button);
+  for(const a of p?[k+"F",fmt(p.distance),fmt(p.x),fmt(p.x-series.dash.frames[k].x),fmt(p.y),fmt(p.out.x,3)]:["—","—","—","—","—","—"]){
+   tr.insertCell().textContent=a;
+  }
+  rows.append(tr);
+ }
+ for(const s of used.sort((a,b)=>Number(a.key===focus)-Number(b.key===focus))){
+  const points=s.frames.slice(0,end(s)+1).map(p=>fmt(X(p.f))+","+fmt(Y(p.out.x)));
+  const active=s.key===focus;
+  g+='<polyline fill="none" stroke="'+color(s)+'" stroke-width="'+(active?3:1.9)+'" points="'+points.join(" ")+'"'+(s.key==="dash"?' stroke-dasharray="5 4"':'')+'/>';
+  if(s.jump!=null)g+=circle(X(end(s)),Y(s.frames[end(s)].out.x),active?4.5:3,'fill="'+color(s)+'" stroke="#fff" stroke-width="1.2"');
+ }
+ svg.innerHTML=g;
+ $("dashNote").textContent="各方式のB直前を比較。直進との差は同じ時間だけ泳いだ場合との前進距離の差です。"+(hidden.has("dash")?"":"イカダッシュ行は"+dashF+"F経過時。")+"距離はDU、速度はDU/F。";
+}
 function chart(){
+ approachChart();
  const svg=$("plot"),w=Math.max(120,svg.clientWidth||680),h=Math.max(90,svg.clientHeight||284);
  svg.setAttribute("viewBox","0 0 "+w+" "+h);
  const visible=Object.values(series).filter(s=>!hidden.has(s.key)).sort((a,b)=>Number(a.key===focus)-Number(b.key===focus));
@@ -436,6 +526,7 @@ function chart(){
  const dx=(sw-40)/N;
  for(let n=1;n<=N;n++){
   const x=36+(n-1)*dx,{u}=s.frames[n];
+  if(u.waiting)bars+='<rect x="'+x+'" y="3" width="'+(dx+.2)+'" height="46" fill="#bbdcfb"/>';
   if(u.b)bars+='<rect x="'+x+'" y="3" width="'+(dx+.2)+'" height="46" fill="#ffd694"/>';
   const angle=u.r<.15?0:u.a;
   bars+=line(x+dx/2,26,x+dx/2,26-angle*22/180,'stroke="'+(angle>=0?"#0b8c79":"#3467bc")+'" stroke-width="'+Math.max(1,dx*.78)+'"');
@@ -463,7 +554,7 @@ function compass(f){
  $("aVel").textContent=deg(f.v.angle);
  $("aRef").textContent=deg(ref);
  $("radius").textContent=f.f?fmt(f.u.r*100,2)+"%":"—";
- $("key").textContent=f.u.b?"B":"—";
+ $("key").textContent=f.u.b?"B":f.u.waiting?"Y 待ち":"—";
 }
 function metric(id,v,unit){
  $(id).innerHTML=v+(v==="—"?"":" <small>"+unit+"</small>");
@@ -487,6 +578,8 @@ function frame(index){
  $("stripHead").setAttribute("d","M"+(36+Math.max(0,at-.5)*dx)+" 1v49");
  compass(f);
  metric("velocity",fmt(f.v.speed,3),"DU/F");
+ metric("vx",fmt(f.v.x,3),"DU/F");
+ metric("vy",fmt(f.v.y,3),"DU/F");
  metric("delta",at?deg(test.gap):"—","");
  const remaining=test.age===null?null:config.grace-test.age;
  metric("left",remaining==null?"—":remaining<0?"期限外":remaining,remaining<0?"":"F");
@@ -503,7 +596,7 @@ function paint(){
  $("focusName").textContent=s.label;
  $("atB").className=s.land!==null?"good":s.key==="dash"?"":"bad";
  $("summary").textContent=j?"B "+j.f+"F目　"+status(s)+(s.land?"":"・"+j.test.reason):s.key==="dash"?"通常のイカダッシュ":"B入力の読取なし";
- $("detail").textContent=j?"準備 "+(j.f-1)+"F　角度差 "+deg(j.test.gap)+(s.land?"　着地 "+s.land+"F":""):s.key==="dash"?"前方へ全倒しを継続":"送信周期・初回読取を確認";
+ $("detail").textContent=j?"準備 "+(j.f-1)+"F"+(s.wait?"（追加設定 "+s.wait+"F）":"")+"　角度差 "+deg(j.test.gap)+(s.land?"　着地 "+s.land+"F":""):s.key==="dash"?"前方へ全倒しを継続":"送信周期・初回読取を確認";
  frame(at);
 }
 function pause(){
@@ -526,7 +619,8 @@ function reset(){
  pause();zoom=false;$("setup").reset();$("rate").value="0.25";
  focus=initial;hidden=new Set(startHidden);
  $("pattern").value=initial;
- if(patterns.line)$("launch").value="full";
+ $("wait").value="0";
+ if(patterns.brake||patterns.line)$("launch").value="full";
  calculate();at=series[focus].jump??0;paint();
 }
 $("setup").onsubmit=e=>e.preventDefault();
@@ -568,11 +662,11 @@ document.addEventListener("keydown",e=>{
 });
 window.addEventListener("resize",()=>{chart();frame(at)});
 $("export").onclick=()=>{
- const rows=["series,pattern,cap,start,model,ref,grace,window,threshold_deg,refresh,offset,period_ms,phase_ms,prefill,sampling_all,duration,air_acc,launch,F,input_deg,radius,B,prev_deg,prev_speed,ref_deg,gap_deg,age,grace_left,x,y,distance,out_speed,air,roll"];
+ const rows=["series,pattern,cap,start,model,ref,grace,window,threshold_deg,refresh,offset,period_ms,phase_ms,prefill,sampling_all,duration,air_acc,launch,F,input_deg,radius,B,prev_deg,prev_speed,ref_deg,gap_deg,age,grace_left,x,y,distance,out_speed,air,roll,wait_setting_F,Y_wait,prev_vx,prev_vy"];
  const c=config;
  for(const s of Object.values(series))for(const z of s.frames.slice(0,N+1)){
   const a=z.test.age;
-  rows.push([s.key,s.id,c.cap,c.start,c.follow?"follow":"add",c.ref,c.grace,c.window,c.limit,+c.refresh,c.offset,c.period,c.phase,c.prefill,+c.sampleAll,c.duration,c.airAcc,c.full?"full":"scaled",z.f,z.f?z.u.a:null,z.f?z.u.r:null,+z.u.b,z.v.angle,z.v.speed,z.f?z.test.ra:null,z.f?z.test.gap:null,a,a===null?null:Math.max(0,c.grace-a),z.x,z.y,z.distance,z.out.speed,+!!z.air,z.f===s.jump?+z.test.ok:null].join(","));
+  rows.push([s.key,s.id,c.cap,c.start,c.follow?"follow":"add",c.ref,c.grace,c.window,c.limit,+c.refresh,c.offset,c.period,c.phase,c.prefill,+c.sampleAll,c.duration,c.airAcc,c.full?"full":"scaled",z.f,z.f?z.u.a:null,z.f?z.u.r:null,+z.u.b,z.v.angle,z.v.speed,z.f?z.test.ra:null,z.f?z.test.gap:null,a,a===null?null:Math.max(0,c.grace-a),z.x,z.y,z.distance,z.out.speed,+!!z.air,z.f===s.jump?+z.test.ok:null,s.wait,+!!z.u.waiting,z.v.x,z.v.y].join(","));
  }
  const a=document.createElement("a");
  a.href=URL.createObjectURL(new Blob([rows.join("\r\n")],{type:"text/csv;charset=utf-8"}));

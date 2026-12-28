@@ -32,7 +32,7 @@ priv=(sudo)
 if [[ ${3:-} == --stopped-only ]]; then priv+=(-n); fi
 options=(--roll "$id" --roll-gp "$gp")
 case $id in
-  auto|layers|methods|narrow) ;;
+  auto|layers|methods|narrow|aimstop) ;;
   *) options+=(--roll-lab) ;;
 esac
 "$ruby" -v

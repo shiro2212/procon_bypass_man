@@ -20,7 +20,7 @@ parser = OptionParser.new do |o|
   o.on("--tune-fine", "Include the 8 intermediate directions") { actions << :fine }
   o.on("--fixed") { ENV["PBM_ZL_SNEAK_FIXED"] = "1" }
   o.on("--trace") { trace = true }
-  o.on("--roll NAME", "Forward roll on Y with L or ZL (layers, methods, narrow, auto or pattern ID)") { |v| roll_name = v }
+  o.on("--roll NAME", "Forward roll on Y with L or ZL (layers, methods, narrow, aimstop, auto or pattern ID)") { |v| roll_name = v }
   o.on("--roll-gp GP", "Swim Speed Up GP for speed estimation (default 0)") do |v|
     abort "GP は整数で指定してください。" unless /\A[0-9]+\z/.match?(v)
     roll_gp = v.to_i
@@ -150,8 +150,8 @@ if roll_name
     puts "[ROLL] 上レイヤーのみ有効"
   end
   puts "[ROLL] #{roll.name} GP#{roll.gp} / L または ZLで全倒し直進中にYを1回押す"
-  if roll.name == "narrow" || %w[line perpendicular short3].include?(roll.name)
-    puts "[ROLL] Y単押しで最速 / 長押しは準備後にYを離すか追加10FでB（line・perpendicular・short3）"
+  unless roll.wait_patterns.empty?
+    puts "[ROLL] Y単押しで最速 / 長押しは準備後にYを離すか追加#{ZlForwardRoll::WAIT_FRAMES}FでB（#{roll.wait_patterns.join('・')}）"
   end
   puts "[ROLL] 試し撃ち専用。LとZLを離し十字←/→で切替 #{roll.names.join(' ')}" if roll_lab
   puts "[ROLL] stderr: ROLL,now_us,dt_us,name,index,b,event,speed,base_deg,raw_x,raw_y,out_x,out_y" if roll_log

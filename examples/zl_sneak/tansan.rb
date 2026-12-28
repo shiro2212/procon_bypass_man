@@ -3,7 +3,10 @@
 # Bound to the zl_sneak example only. Reuse the two PBM steps, but keep
 # time and the ZR latch outside the ordinary (non-interruptible) macro queue.
 class ZlTansan
-  DEFAULT_FRAMES = 36 # trial duration, not a measurement of in-game charge
+  DEFAULT_FRAMES = 48 # trial duration, not a measurement of in-game charge
+  LEGACY_FRAMES = 36
+  RIGHT = ProconBypassMan::Procon::ButtonCollection::RIGHT_ANALOG_STICK.fetch(:byte_position)
+  CENTER_Y = 2048 # nominal 12-bit midpoint, independent of left-stick calibration
   GAP_US = 50_000
   class << self
     attr_accessor :current
@@ -31,10 +34,18 @@ class ZlTansan
     end
   end
 
-  def initialize(frames: DEFAULT_FRAMES, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :microsecond) })
-    @frames = frames
+  attr_reader :legacy, :frames
+
+  def initialize(frames: DEFAULT_FRAMES, legacy: false, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :microsecond) })
+    @legacy = legacy
+    @frames = legacy ? LEGACY_FRAMES : frames
     @clock = clock
-    @cycle = ProconBypassMan::Procon::MacroBuilder.new([:shake_right_stick_and_toggle_b]).build
+    builder = ProconBypassMan::Procon::MacroBuilder
+    @cycle = if legacy
+               builder.new([:shake_right_stick_and_toggle_b]).build
+             else
+               builder::Subject.new("shake_right_stick").to_steps
+             end
   end
 
   def prepare(controller)
@@ -70,7 +81,7 @@ class ZlTansan
     return unless edge || state["start"]
 
     # L is the mapped swim button. Allow a throw from swimming, but stop
-    # pulsing B if the player presses L anew to cancel the held bomb.
+    # shaking if the player presses L anew to cancel the held bomb.
     swim = physical.pressing_button?(:l)
     cancel = !edge && swim && !state["swim"]
     state["swim"] = swim
@@ -99,6 +110,16 @@ class ZlTansan
       state.delete("start")
       return
     end
-    operation.press_button_only_or_tilt_sticks(@cycle.fetch(index % 2))
+    if @legacy
+      operation.press_button_only_or_tilt_sticks(@cycle.fetch(index % 2))
+    elsif index.even?
+      operation.press_button_only_or_tilt_sticks(@cycle.fetch((index / 2) % 2))
+    else
+      # Cross the vertical dead zone between tilts. Preserve the current
+      # horizontal input and all buttons, including a manually held B.
+      raw = operation.binary.raw
+      stick = ProconBypassMan::Procon::AnalogStick.new(binary: raw, byte_position: RIGHT)
+      raw[RIGHT] = ProconBypassMan::AnalogStickPosition.new(x: stick.abs_x, y: CENTER_Y).to_binary
+    end
   end
 end

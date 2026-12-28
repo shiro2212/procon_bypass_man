@@ -45,33 +45,33 @@ class TansanReplay < RollReplay
     expect(56_000) # tap
     expect(65_000, :zr)
     expect(81_666, :zr)
-    expect(81_667, :zr, y: 3400, out: [:zr, :b])
-    expect(89_000, :zr, x: -1420, y: 3400, out: [:zr, :b])
-    expect(98_334, :zr, y: 400)
-    expect(99_000, :zr, :b, y: 400)
+    expect(81_667, :zr, y: 3400)
+    expect(89_000, :zr, x: -1420, y: 3400)
+    expect(90_000, :zr, :b, y: 3400)
+    expect(98_334, :zr, y: 2048)
+    expect(99_000, :zr, :b, y: 2048)
     expect(100_000, :b, x: -490) # real B and current axes survive release
 
     start = 101_000
-    (0..45).each do |frame|
+    (0..54).each do |frame|
       us = start + (frame * 1_000_000 + 59) / 60
       case frame
-      when 1..36
-        odd = frame.odd?
-        expect(us, :zr, y: odd ? 3400 : 400, out: odd ? [:b, :zr] : [:zr])
+      when 1..48
+        expect(us, :zr, y: [3400, 2048, 400, 2048][(frame - 1) % 4])
       else
         expect(us, :zr)
       end
     end
-    expect(900_000)
-    expect(901_000, :zr)
-    expect(918_000, :zr, y: 3400, out: [:zr, :b])
-    expect(920_000) # release on B phase
+    expect(1_010_000)
+    expect(1_011_000, :zr)
+    expect(1_028_000, :zr, y: 3400)
+    expect(1_030_000) # release on first tilt
 
     [[:l], [:r], [:home], [:minus], [:plus], [:zl, :minus, :up]].each do |chord|
       PBM::Procon.reset!
       expect(0)
       expect(1_000, :zr)
-      expect(18_000, :zr, y: 3400, out: [:zr, :b])
+      expect(18_000, :zr, y: 3400)
       expect(20_000, :zr, *chord, out: chord.include?(:up) ? [] : [:zr, *chord])
       expect(36_000, :zr)
       expect(54_000, :zr)
@@ -92,7 +92,7 @@ class TansanReplay < RollReplay
       expect(8_000, key, x: 1600, out: [:zr])
       expect(12_000, key, x: 1600, out: [:zr])
       expect(15_000, key, :zr, x: 0) # take over a running local cancel
-      expect(32_000, key, :zr, x: -1600, y: 3400, out: [key, :zr, :b])
+      expect(32_000, key, :zr, x: -1600, y: 3400)
       expect(33_000, key, x: 1600)
       expect(37_000, key, x: 0)
       expect(40_000, key, x: -1600, out: [:zr]) # fresh flick works
@@ -102,9 +102,17 @@ class TansanReplay < RollReplay
     PBM::Procon.reset!
     ZlSneakReports.enter_sneak!(@config.neutral_position, @config.layers.fetch(:up).zl_sneak_filter.options, 1172, :l)
     check("locked before shake", send_report(0, :l, :zr) == [[:l, :zr], 2051, 1172])
-    check("locked while shaking", send_report(17_000, :l, :zr, x: -750) == [[:b, :l, :zr], 3400, -1172])
+    check("locked while shaking", send_report(17_000, :l, :zr, x: -750) == [[:l, :zr], 3400, -1172])
     check("locked on release", send_report(19_000, :l, x: -750) == [[:l], 2051, -1172])
-    [1, 2, 36, 120].each { |n| ZlSneakReports.check_tansan!(@config.neutral_position, n) }
+    ZlTansan.current = ZlTansan.new(legacy: true, clock: -> { @time })
+    ZlSneakReports.check_tansan!(@config.neutral_position, 36)
+    expect(0)
+    expect(1_000, :zr)
+    expect(18_000, :zr, y: 3400, out: [:zr, :b])
+    expect(35_000, :zr, y: 400)
+    expect(36_000)
+    ZlTansan.current = ZlTansan.new(clock: -> { @time })
+    [1, 2, 36, 48, 120].each { |n| ZlSneakReports.check_tansan!(@config.neutral_position, n) }
 
     PBM::Processor.prepend(ZlForwardRoll::Processor)
     select("powerstop", path: File.join(DIR, "roll_patterns.json"))
@@ -117,7 +125,7 @@ class TansanReplay < RollReplay
       if layer == :right
         expect(57_000, :zr)
       else
-        expect(57_000, :zr, y: 3400, out: [:zr, :b])
+        expect(57_000, :zr, y: 3400)
       end
     end
     expect(100_000, :zr, :zl, :minus, :up, out: [])
@@ -126,8 +134,22 @@ class TansanReplay < RollReplay
     check("roll started", last[6] == "start")
     expect(130_000, :l, :zr, x: 1480)
     check("physical ZR stops roll", last[6] == "abort")
-    expect(147_000, :l, :zr, x: 1480, y: 3400, out: [:l, :zr, :b])
+    expect(147_000, :l, :zr, x: 1480, y: 3400)
     expect(149_000, :l, x: 1480)
+    # Interrupt a roll while the roll itself is generating B. Physical ZR
+    # should take over immediately and should never retrigger the jump.
+    first_b = JSON.parse(File.read(File.join(DIR, "roll_patterns.json"))).fetch("patterns").fetch("hardbrake").fetch("jump")
+    (0..first_b).each do |i|
+      keys = i.zero? ? [:l, :y] : [:l]
+      time = 160_000 + (i * 1_000_000 + 59) / 60
+      result = send_report(time, *keys, x: 1480)
+      next unless i == first_b
+      check("normal roll still jumps", result.first.include?(:b))
+      expect(time + 1_000, :l, :zr, x: 1480)
+      expect(time + 18_000, :l, :zr, x: 1480, y: 3400)
+      expect(time + 23_000, :l, :zr, :b, x: 1480, y: 3400)
+      expect(time + 35_000, :l, :zr, x: 1480, y: 2048)
+    end
     puts "#{@checks} tansan checks passed"
   end
 end

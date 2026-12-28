@@ -125,6 +125,7 @@ esac''',
     trial('failed', guarded=True, pattern='line')
     trial('inactive', pattern=None)
     trial('active', pattern=None, tansan='--no-tansan')
+    trial('active', pattern='powerstop', tansan='--tansan-legacy')
     trial('failed', pattern='powerstop', tansan='--tansan-frames=30', reject=True, reverse=True)
     for reject in (True, False):
         trial('inactive', pattern=None, reject=reject)
@@ -134,6 +135,7 @@ esac''',
             trial('active', guarded=True, pattern='powerstop', reject=reject, reverse=reverse, blocked=True)
 
     for args in (['--tansan-frames=0'], ['--tansan-frames=121'], ['--tansan-frames=x'],
+                 ['--tansan-legacy', '--no-tansan'], ['--tansan-frames=30', '--tansan-legacy'],
                  ['--no-tansan', '--tansan-frames=30'], ['--no-tansan', '--no-tansan'],
                  ['--no-rejec'], ['powerstop', '--no-reject', '0'], ['powerstop', 'not-gp'],
                  ['powerstop', '0', '--no-reject', '--stopped-onl'],

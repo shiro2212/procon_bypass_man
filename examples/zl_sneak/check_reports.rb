@@ -58,23 +58,25 @@ module ZlSneakReports
   def self.check_tansan!(center, frames)
     original = ZlTansan.current
     now = 0
-    ZlTansan.current = ZlTansan.new(frames: frames, clock: -> { now })
+    legacy = original.legacy
+    ZlTansan.current = ZlTansan.new(frames: frames, legacy: legacy, clock: -> { now })
+    cycle = legacy ? [3400, 400] : [3400, 2048, 400, 2048]
     ProconBypassMan::Procon.reset!
     report(center, 0)
-    [0, 1, 2, :release].each do |index|
+    [0, 1, 2, 3, 4, :release].each do |index|
       now += 17_000
       held = index != :release
       active = held && (1..frames).cover?(index)
       out = report(center, 350, *(held ? [:zr] : []), output: true)
       right = ProconBypassMan::Procon::AnalogStick.new(binary: out, byte_position: 9..11)
       keys = held ? [:zr] : []
-      keys << :b if active && index.odd?
-      y = active ? (index.odd? ? 3400 : 400) : 0
+      keys << :b if legacy && active && index.odd?
+      y = active ? cycle[(index - 1) % cycle.length] : 0
       unless ProconBypassMan::ProconReader.new(binary: out).pressing.sort == keys.sort && right.abs_y == y
         abort "タンサンの模擬入力が異なります。#{index}"
       end
     end
-    puts "Tansan OK / physical ZR / right stick + B / release"
+    puts "Tansan OK / physical ZR / #{legacy ? 'legacy + B' : 'stick only'} / release"
   ensure
     ProconBypassMan::Procon.reset!
     ZlTansan.current = original

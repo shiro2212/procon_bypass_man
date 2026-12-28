@@ -4,6 +4,7 @@
 require "optparse"
 trace = false
 tansan = true
+tansan_legacy = false
 tansan_frames = nil
 roll_name = roll_gp = roll_reject = nil
 roll_log = roll_lab = false
@@ -22,8 +23,9 @@ parser = OptionParser.new do |o|
   o.on("--tune-fine", "Include the 8 intermediate directions") { actions << :fine }
   o.on("--fixed") { ENV["PBM_ZL_SNEAK_FIXED"] = "1" }
   o.on("--trace") { trace = true }
-  o.on("--no-tansan", "Disable physical ZR right-stick shake and B pulses") { tansan = false }
-  o.on("--tansan-frames N", "Shake duration in 60 Hz frames (1..120, default 36)") do |n|
+  o.on("--no-tansan", "Disable physical ZR right-stick shake") { tansan = false }
+  o.on("--tansan-legacy", "Previous 36-frame shake with automatic B (may jump)") { tansan_legacy = true }
+  o.on("--tansan-frames N", "Stick-only shake in 60 Hz frames (1..120, default 48)") do |n|
     abort "自動振りは1〜120Fで指定してください。" unless /\A[0-9]+\z/.match?(n) && (1..120).cover?(n.to_i)
     tansan_frames = n.to_i
   end
@@ -76,6 +78,7 @@ calibrate = actions.first == :calibrate
 tuning = { tune: 8, fine: 16 }[actions.first]
 manual = ENV["PBM_ZL_SNEAK_FIXED"] == "1" || ENV["PBM_ZL_FULL_AT"]
 tansan = false if calibrate || tuning
+abort "--tansan-legacy は自動振り有効時に単独で指定してください。" if tansan_legacy && (!tansan || tansan_frames)
 abort "--tansan-frames は自動振り有効時のみ指定できます。" if !tansan && tansan_frames
 roll_name ||= "common" if roll_lab
 if roll_name
@@ -189,9 +192,10 @@ end
 if tansan
   require_relative "tansan"
   tansan_frames ||= ZlTansan::DEFAULT_FRAMES
-  ZlTansan.current = ZlTansan.new(frames: tansan_frames)
+  ZlTansan.current = ZlTansan.new(frames: tansan_frames, legacy: tansan_legacy)
   ProconBypassMan::Procon.prepend(ZlTansan::Controller)
-  puts "[TANSAN] 物理ZR / 右スティック上下＋B / 1F後から最大#{tansan_frames}F / --no-tansan で無効"
+  mode = tansan_legacy ? "旧版・自動B ON（ジャンプの可能性あり）" : "右縦のみ・自動B OFF"
+  puts "[TANSAN] 物理ZR / #{mode} / 1F後から最大#{ZlTansan.current.frames}F / --no-tansan で無効"
 else
   puts "[TANSAN] OFF"
 end
@@ -222,7 +226,7 @@ if check_only
   puts "dacan OK threshold=1100 ZR=20ms ZR+ZL=250ms / ZR+L=250ms"
   require_relative "check_reports"
   ZlSneakReports.check!(config.neutral_position, filter)
-  ZlSneakReports.check_tansan!(config.neutral_position, tansan_frames) if tansan
+  ZlSneakReports.check_tansan!(config.neutral_position, ZlTansan.current.frames) if tansan
   if roll_name
     ZlSneakReports.check_roll!(config.neutral_position, **roll_options)
     puts "Forward roll OK #{roll.name} / Y with L, ZL / virtual clock"

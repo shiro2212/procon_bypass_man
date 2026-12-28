@@ -24,7 +24,7 @@ if [[ ${1:-} == summary ]]; then
 fi
 [[ $EUID != 0 ]] || die "sudo を付けずに起動してください。"
 [[ -x $ruby ]] || die "Ruby 3.0.1 がありません。"
-usage() { die "usage: bash $0 [PATTERN] [GP] [--stopped-only] [--reject | --no-reject] [--no-tansan | --tansan-frames=N]"; }
+usage() { die "usage: bash $0 [PATTERN] [GP] [--stopped-only] [--reject | --no-reject] [--no-tansan | --tansan-frames=N | --tansan-legacy]"; }
 id=layers
 gp=0
 if [[ $# -gt 0 && $1 != -* ]]; then id=${1:-layers}; shift; fi
@@ -36,9 +36,9 @@ tansan_option=
 for flag in "$@"; do
   case "$flag" in
     --stopped-only) [[ $stopped_only == 0 ]] || usage; stopped_only=1 ;;
-    --no-tansan|--tansan-frames=*)
+    --no-tansan|--tansan-legacy|--tansan-frames=*)
       [[ -z $tansan_option ]] || usage
-      [[ $flag == --no-tansan || $flag =~ ^--tansan-frames=([1-9]|[1-9][0-9]|1[01][0-9]|120)$ ]] || usage
+      [[ $flag == --no-tansan || $flag == --tansan-legacy || $flag =~ ^--tansan-frames=([1-9]|[1-9][0-9]|1[01][0-9]|120)$ ]] || usage
       tansan_option=$flag
       ;;
     --reject|--no-reject)

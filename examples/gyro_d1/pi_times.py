@@ -1,4 +1,4 @@
-"""Read D0 timestamps. GATES and TRIMS use separate, pinned test FIFOs."""
+"""Read D0 timestamps. GATES, TRIMS and DUOS use separate, pinned test FIFOs."""
 import os
 from pathlib import Path
 import re
@@ -7,6 +7,8 @@ import struct
 
 
 _ORDER = (1, 2, 9, 10, 11, 12)*2
+DUO_DIR = "RLLRRL"*2
+DUO_TWO = (2,4,5,7,9,12)
 _BAD = "Piログに欠落・形式異常・時刻の不整合があります。"
 _PRESS = "Piの押下順・解放・補正件数が水平6回×2周と一致しません。"
 _PACKET = re.compile("30[0-9a-f]+")
@@ -20,9 +22,10 @@ def _need(ok, message=_BAD):
         raise ValueError(message)
 
 
-def open_current(root=None, *, gate=False, trim=False):
+def open_current(root=None, *, gate=False, trim=False, duo=False):
     """Select once, never follow a new path midway through a measurement."""
     _need(type(trim) is bool and (not trim or gate is True))
+    _need(type(duo) is bool and (not duo or trim))
     root = Path.home() / "pbm-gyro-logs" if root is None else Path(root)
     try:
         directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -48,7 +51,7 @@ def open_current(root=None, *, gate=False, trim=False):
             if not gate:
                 return stream
             try:
-                return stream, GatePipe(directory, name, stream,trim=trim)
+                return stream, GatePipe(directory, name, stream,trim=trim,duo=duo)
             except BaseException:
                 stream.close()
                 raise
@@ -59,16 +62,18 @@ def open_current(root=None, *, gate=False, trim=False):
 
 
 class GatePipe:
-    """A pinned FIFO. Only the explicit TRIMS handshake uses the live endpoint.
+    """A pinned FIFO. Each explicit handshake has its own endpoint.
 
     The directory, log and FIFO must still designate the same sibling pair
     when a one-shot request arrives. The downstream process rechecks both
     release and expiry on an actual controller report.
     """
-    def __init__(self, directory, name, stream, *, trim=False):
-        _need(type(trim) is bool)
-        self.trim = trim
-        self.endpoint = name + (".trim" if trim else ".gate")
+    def __init__(self, directory, name, stream, *, trim=False, duo=False):
+        _need(type(trim) is bool and type(duo) is bool and (not duo or trim))
+        self.trim, self.duo = trim, duo
+        self.second_ticket = None
+        self.queued_second = {}
+        self.endpoint = name + (".duo" if duo else ".trim" if trim else ".gate")
         self.name, self.stream = name, stream
         self.directory = os.dup(directory)
         self.fd = None
@@ -107,28 +112,44 @@ class GatePipe:
               os.path.samestat(os.fstat(self.stream.fileno()), log))
 
     def observe(self, result):
+        self.second_ticket = None
         self.ticket = result.copy() if result["held"] else None
 
     def forward(self, cursor, index, direction, expiry_us, read_us, clock):
-        previous, self.ticket = self.ticket, None
+        return self._dispatch(cursor,index,direction,expiry_us,read_us,clock,second=False)
+
+    def second(self, cursor, index, direction, expiry_us, read_us, clock):
+        return self._dispatch(cursor,index,direction,expiry_us,read_us,clock,second=True)
+
+    def _dispatch(self, cursor, index, direction, expiry_us, read_us, clock, *, second):
+        # Consume either grant even on a malformed request. No retry or
+        # independent extension of a second report's validity is possible.
+        previous = self.second_ticket if second else self.ticket
+        self.second_ticket = self.ticket = None
         queued = False
-        reason = "duplicate" if type(index) is int and index in self.attempted else "no_ticket"
-        if (cursor.gate and cursor.trim == self.trim and cursor.stream is self.stream and previous and
-                previous["index"]==index and index not in self.attempted and
-                type(index) is int and direction in ("R","L") and type(expiry_us) is int):
-            self.attempted.add(index)
+        used = self.queued_second if second else self.attempted
+        reason = "duplicate" if type(index) is int and index in used else "no_ticket"
+        if (cursor.gate and cursor.trim == self.trim and cursor.duo == self.duo and
+                cursor.stream is self.stream and previous and type(index) is int and
+                previous["index"]==index and index not in used and type(expiry_us) is int and
+                direction in ("R","L") and (not self.duo or (1 <= index <= len(DUO_DIR)
+                and direction == DUO_DIR[index-1])) and (not second or
+                (self.duo and index in DUO_TWO and self.queued[index][2]==expiry_us
+                 and previous["first_reply_us"]<=read_us))):
+            if not second:
+                self.attempted.add(index)
             reason = "expired"
             if (previous["stop_us"]+100000 <= previous["reply_us"] <= read_us
                     < expiry_us <= previous["reply_us"]+50000):
                 check = cursor.check(index, read_us, clock)
                 if (check["held"] and check["stop_us"]==previous["stop_us"]
-                        and "gate_dir" not in cursor.events[-1]):
+                        and self._can_deliver(cursor.events[-1],index,second)):
                     start = cursor.events[-1]["read_us"]
                     if self.trim:
                         # Earlier commands must already be identifiable, including
                         # their first uncorrected report, before a new dispatch.
                         self.verify_markers(cursor.events[:-1])
-                    verb = "T1" if self.trim else "G1"
+                    verb = "F2" if second else "F1" if self.duo else "T1" if self.trim else "G1"
                     message = f"{verb} {start} {expiry_us} {direction}\n".encode("ascii")
                     try:
                         reason = "pipe_invalid"
@@ -139,7 +160,8 @@ class GatePipe:
                             reason = "pipe_write"
                             queued = os.write(self.fd, message)==len(message)
                             if queued:
-                                self.queued[index] = direction, read_us, expiry_us
+                                ledger = self.queued_second if second else self.queued
+                                ledger[index] = direction, read_us, expiry_us
                         else:
                             reason = "expired"
                     except (OSError, ValueError):
@@ -149,17 +171,39 @@ class GatePipe:
                     reason = "invalid_log"
                 elif cursor.pending:
                     reason = "pending_log"
-                elif len(cursor.events)==index and "gate_dir" in cursor.events[-1]:
+                elif not second and len(cursor.events)==index and "gate_dir" in cursor.events[-1]:
                     reason = "duplicate"
                 else:
                     reason = "not_held"
         result = dict(index=index,queued=queued,read_us=read_us,reply_us=clock())
         if self.trim:
             result["reason"] = "queued" if queued else reason
+        if self.duo and queued and not second and index in DUO_TWO:
+            self.second_ticket = dict(previous, first_reply_us=result["reply_us"])
         return result
+
+    def _can_deliver(self, event, index, second):
+        # F1 may be pending or already committed. An intervening neutral
+        # report closes the pair. The Ruby receiver checks the raw device
+        # sequence too, so a pending log append cannot reopen an old slot.
+        if "gate_dir" not in event:
+            return True
+        if not second or "trim_stop_us" in event or "second_write_us" in event:
+            return False
+        direction, sent, expiry = self.queued[index]
+        return (event["gate_dir"]==direction and sent <= event["gate_write_us"] < expiry)
 
     def verify_markers(self, events):
         for index, event in enumerate(events, 1):
+            if "second_write_us" in event or "second_read_us" in event:
+                _need(self.duo and index in DUO_TWO and index in self.queued_second and
+                      index in self.queued and "gate_dir" in event and "trim_stop_us" in event and
+                      "second_write_us" in event and "second_read_us" in event, _PRESS)
+                direction, sent, expiry = self.queued_second[index]
+                _need(direction==event["gate_dir"] and expiry==self.queued[index][2] and
+                      sent <= event["second_write_us"] < expiry and
+                      event["gate_write_us"] < event["second_read_us"] <= event["second_write_us"]
+                      < event["trim_stop_us"], _PRESS)
             if "gate_dir" in event:
                 _need(index in self.queued, _PRESS)
                 direction, read_us, expiry_us = self.queued[index]
@@ -236,8 +280,10 @@ class HeldReader:
     END independently replays the entire session. Never cache a positive
     answer across a release, short read, stale sample or parsing failure.
     """
-    def __init__(self, stream, *, gate=False, trim=False):
+    def __init__(self, stream, *, gate=False, trim=False, duo=False):
         _need(type(trim) is bool and (not trim or gate is True))
+        _need(type(duo) is bool and (not duo or trim))
+        self.duo = duo
         self.trim = trim
         self.stream = stream
         self.gate = gate
@@ -278,7 +324,7 @@ class HeldReader:
                     read_us=read_us, reply_us=reply_us)
 
 
-def extract(stream, *, initial=False, stops=False, cursor=None, gate=False, gate_cutoff=None, trim=False):
+def extract(stream, *, initial=False, stops=False, cursor=None, gate=False, gate_cutoff=None, trim=False, duo=False):
     """Export successful USB timestamps only. No raw input leaves the Pi.
 
     A stop can precede physical release. In stops mode, record both USB
@@ -289,12 +335,13 @@ def extract(stream, *, initial=False, stops=False, cursor=None, gate=False, gate
     """
     _need(not gate or stops)
     _need(type(trim) is bool and (not trim or gate is True))
+    _need(type(duo) is bool and (not duo or trim))
     if gate_cutoff is not None:
         _need(gate and not initial and type(gate_cutoff) is int and gate_cutoff > 0, _STARTUP)
     if cursor is not None:
         _need(initial and stops and stream is cursor.stream and not cursor.offset and
-              cursor.gate==gate and cursor.trim==trim)
-    state = cursor if cursor is not None else HeldReader(stream,gate=gate,trim=trim)
+              cursor.gate==gate and cursor.trim==trim and cursor.duo==duo)
+    state = cursor if cursor is not None else HeldReader(stream,gate=gate,trim=trim,duo=duo)
     state.initial_sequence = gate_cutoff
     _scan(state, initial=initial, stops=stops)
     _need(state.idle_seen and state.last_read and state.phase == "idle" and
@@ -397,10 +444,11 @@ def _scan(state, *, initial, stops, budget=512*1024):
             _need(dz == str(gz), _PRESS)
             phase = "pulse"
         else:
-            marker = state.gate and event in (("trim_r","trim_l") if state.trim else ("gate_r","gate_l"))
+            second = state.duo and event in ("duo_r","duo_l")
+            marker = second or (state.gate and event in (("trim_r","trim_l") if state.trim else ("gate_r","gate_l")))
             gz = 0
             if marker and state.trim:
-                gz = -60 if event=="trim_r" else 60
+                gz = -60 if event.endswith("_r") else 60
                 _need(phase == "held" and result=="direct" and _quiet_trim(raw,gz), _PRESS)
             _need(len(fields) == 16 and dz == str(gz), _PRESS)
             if phase == "pulse":
@@ -418,17 +466,26 @@ def _scan(state, *, initial, stops, budget=512*1024):
             elif phase == "held":
                 if marker:
                     _need(stops and down and state.eligible and _tabletop(raw,output) and
-                          e["count"]==limit and "gate_dir" not in e and
+                          e["count"]==limit and
                           idle_errors == state.startup_errors and
                           e["stop_us"]+100000 <= read <= write <= e["read_us"]+700000
                           and write-read <= 10000, _PRESS)
-                    e.update(gate_dir=event[-1].upper(),gate_read_us=read,gate_write_us=write)
+                    direction = event[-1].upper()
+                    _need(not state.duo or direction==DUO_DIR[len(events)-1], _PRESS)
+                    if second:
+                        _need(len(events) in DUO_TWO and e.get("gate_dir")==direction
+                              and "trim_stop_us" not in e and "second_write_us" not in e
+                              and e["gate_write_us"]==last_write < read, _PRESS)
+                        e.update(second_read_us=read,second_write_us=write)
+                    else:
+                        _need("gate_dir" not in e, _PRESS)
+                        e.update(gate_dir=direction,gate_read_us=read,gate_write_us=write)
                 else:
                     _need(event == ("held" if down else "idle"), _PRESS)
                     if state.trim and "gate_dir" in e and "trim_stop_us" not in e:
                         # Only the very next successful report can end a trim.
                         # Nonzero deltas, tags and IMU mismatch invalidate it.
-                        _need(write > e["gate_write_us"], _PRESS)
+                        _need(write > e.get("second_write_us",e["gate_write_us"]), _PRESS)
                         e["trim_stop_us"] = write
                 if not down:
                     if stops:

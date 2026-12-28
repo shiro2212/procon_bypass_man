@@ -1,4 +1,4 @@
-"""One foreground SSH connection. TRIMS alone enables the live trim test."""
+"""One foreground SSH connection. TRIMS and DUOS use distinct opt-in endpoints."""
 import json
 import os
 from pathlib import Path
@@ -7,6 +7,11 @@ import select
 import shlex
 import subprocess
 import time
+
+if __package__:
+    from .pi_times import DUO_DIR, DUO_TWO
+else:
+    from pi_times import DUO_DIR, DUO_TWO
 
 
 TRIM_REASONS = ("queued", "no_ticket", "duplicate", "expired", "invalid_log",
@@ -23,7 +28,7 @@ import time
 def snapshot(log, initial):
     t = time.monotonic_ns()//1000
     result = extract(log, initial=initial, stops=stops, cursor=cursor if initial else None,
-                     gate=pipe is not None, trim=trim,
+                     gate=pipe is not None, trim=trim, duo=duo,
                      gate_cutoff=cursor.initial_sequence if pipe is not None and not initial else None)
     if not initial and pipe is not None:
         pipe.verify_markers(result["events"])
@@ -39,23 +44,29 @@ cursor = None
 pipe = None
 stops = False
 trim = False
+duo = False
 send({"ready":1})
 for prompt in sys.stdin.buffer:
     received = time.monotonic_ns()
     try:
         if prompt == b"CLOCK\n":
+            if duo:
+                pipe.second_ticket = None
             send([received, time.monotonic_ns()])
-        elif prompt in (b"BEGIN\n",b"TAPS\n",b"GATES\n",b"TRIMS\n") and stream is None:
+        elif prompt in (b"BEGIN\n",b"TAPS\n",b"GATES\n",b"TRIMS\n",b"DUOS\n") and stream is None:
             stops = prompt != b"BEGIN\n"
-            trim = prompt == b"TRIMS\n"
-            if trim:
+            duo = prompt == b"DUOS\n"
+            trim = duo or prompt == b"TRIMS\n"
+            if duo:
+                stream, pipe = open_current(gate=True,trim=True,duo=True)
+            elif trim:
                 stream, pipe = open_current(gate=True,trim=True)
             elif prompt == b"GATES\n":
                 stream, pipe = open_current(gate=True)
             else:
                 stream = open_current()
             if stops:
-                cursor = HeldReader(stream,gate=pipe is not None,trim=trim)
+                cursor = HeldReader(stream,gate=pipe is not None,trim=trim,duo=duo)
             send(snapshot(stream, True))
         elif cursor is not None and re.fullmatch(rb"HELD ([1-9]|1[0-2])\n", prompt):
             result = cursor.check(int(prompt[5:]), received//1000, lambda: time.monotonic_ns()//1000)
@@ -63,10 +74,12 @@ for prompt in sys.stdin.buffer:
                 pipe.observe(result)
             send(result)
         elif pipe is not None and re.fullmatch(
-                (b"TRIM " if trim else b"GATE ")+rb"([1-9]|1[0-2]) [RL] [1-9][0-9]{0,18}\n", prompt):
-            _, index, direction, expiry = prompt.split()
-            send(pipe.forward(cursor,int(index),direction.decode("ascii"),int(expiry),
-                              received//1000,lambda: time.monotonic_ns()//1000))
+                (rb"(FIRST|SECOND) " if duo else b"TRIM " if trim else b"GATE ")+
+                rb"([1-9]|1[0-2]) [RL] [1-9][0-9]{0,18}\n", prompt):
+            operation, index, direction, expiry = prompt.split()
+            write = pipe.second if operation == b"SECOND" else pipe.forward
+            send(write(cursor,int(index),direction.decode("ascii"),int(expiry),
+                       received//1000,lambda: time.monotonic_ns()//1000))
         elif prompt == b"END\n" and stream is not None:
             send(snapshot(stream, False))
             break
@@ -102,6 +115,8 @@ class Link:
         self._taps = False
         self._gate = False
         self._trim = False
+        self._duo = False
+        self._second = None
         self._ticket = None
         self._attempted = set()
 
@@ -149,17 +164,21 @@ class Link:
             raise ValueError("Pi側の検査で停止。"+str(value["error"])[:180])
         return value
 
-    def snapshot(self, initial, *, taps=False, gate=False, trim=False):
+    def snapshot(self, initial, *, taps=False, gate=False, trim=False, duo=False):
         if (type(gate) is not bool or (gate and (initial is not True or taps is not True))
-                or type(trim) is not bool or (trim and not gate)):
+                or type(trim) is not bool or (trim and not gate)
+                or type(duo) is not bool or (duo and not trim)):
             raise ValueError("試験用パイプは開始時にのみ指定できます。")
         gate_session = gate if initial else self._gate
         trim_session = trim if initial else self._trim
+        duo_session = duo if initial else self._duo
         self._gate = False
         self._trim = False
+        self._duo = False
+        self._second = None
         self._ticket = None
         self._taps = False
-        begin = b"TRIMS\n" if trim else b"GATES\n" if gate else b"TAPS\n" if taps else b"BEGIN\n"
+        begin = b"DUOS\n" if duo else b"TRIMS\n" if trim else b"GATES\n" if gate else b"TAPS\n" if taps else b"BEGIN\n"
         self.process.stdin.write(begin if initial else b"END\n")
         data = self.receive(12)
         fields = {"events","idle_errors","last_us"}
@@ -172,20 +191,31 @@ class Link:
                 or not isinstance(data["events"],list) or len(data["events"])!=(0 if initial else 12)
                 or any(type(data[k]) is not int or data[k]<0 for k in ("last_us","idle_errors"))):
             raise ValueError("Piの試行件数または集計が不正です。")
-        for event in data["events"]:
+        for index,event in enumerate(data["events"],1):
+            if not isinstance(event,dict):
+                raise ValueError("Piの試行形式が不正です。")
+            if "second_read_us" in event or "second_write_us" in event:
+                if (not duo_session or index not in DUO_TWO or "gate_dir" not in event
+                        or any(type(event.get(k)) is not int for k in
+                               ("gate_write_us","second_read_us","second_write_us","trim_stop_us"))
+                        or not event["gate_write_us"]<event["second_read_us"]
+                        <=event["second_write_us"]<event["trim_stop_us"]):
+                    raise ValueError("2件目の書込記録が不正です。")
             if "gate_dir" in event or "trim_stop_us" in event:
                 if (not gate_session or "gate_dir" not in event or
+                        (duo_session and event["gate_dir"]!=DUO_DIR[index-1]) or
                         ("trim_stop_us" in event) != trim_session):
                     raise ValueError("伝達試験と追加補正試験のログが混在しています。")
         self._taps = initial and taps
         self._gate = gate
         self._trim = trim
+        self._duo = duo
         self._attempted.clear()
         return data
 
     def check_held(self, index):
         """Read the state of an existing press. No controller output."""
-        self._ticket = None
+        self._ticket = self._second = None
         if not self._taps or type(index) is not int or not 1 <= index <= 12:
             raise ValueError("押下照合には開始済みの短押し形式と試行番号1〜12が必要です。")
         self.process.stdin.write(b"HELD %d\n" % index)
@@ -210,18 +240,30 @@ class Link:
         return self._forward(index,direction,expiry_us,trim=False)
 
     def trim(self, index, direction, expiry_us):
-        """Request a single fixed trim only in an explicitly armed TRIMS run."""
+        """Request the first trim following a held-button confirmation."""
         return self._forward(index,direction,expiry_us,trim=True)
 
-    def _forward(self,index,direction,expiry_us,*,trim):
-        ticket, self._ticket = self._ticket, None
-        if (not self._gate or trim != self._trim or type(index) is not int or ticket != index
-                or index in self._attempted or type(direction) is not str
-                or direction not in ("R","L") or type(expiry_us) is not int
-                or not 0 < expiry_us < 2**63):
+    def second(self, index, direction, expiry_us):
+        """One optional consecutive report, using the original deadline."""
+        return self._forward(index,direction,expiry_us,trim=True,second=True)
+
+    def _forward(self,index,direction,expiry_us,*,trim,second=False):
+        ticket, grant = self._ticket, self._second
+        self._ticket = self._second = None
+        if (not self._gate or trim != self._trim or type(index) is not int or
+                not 1 <= index <= 12 or type(direction) is not str or
+                direction not in ("R","L") or type(expiry_us) is not int
+                or not 0 < expiry_us < 2**63 or (self._duo and direction!=DUO_DIR[index-1])):
             raise ValueError("試験番号、押下照合、方向または期限が不正です。")
-        self._attempted.add(index)
-        verb = "TRIM" if trim else "GATE"
+        if second:
+            if (not self._duo or index not in DUO_TWO or grant!=(index,direction,expiry_us)):
+                raise ValueError("2件目の試行番号、方向または期限が一致しません。")
+            verb = "SECOND"
+        else:
+            if ticket!=index or index in self._attempted:
+                raise ValueError("押下照合なしまたは重複した試行です。")
+            self._attempted.add(index)
+            verb = "FIRST" if self._duo else "TRIM" if trim else "GATE"
         self.process.stdin.write(f"{verb} {index} {direction} {expiry_us}\n".encode("ascii"))
         data = self.receive(2)
         keys = {"index","queued","read_us","reply_us"}
@@ -236,9 +278,12 @@ class Link:
                 or not 0 < data["read_us"] <= data["reply_us"] < 2**63
                 or (data["queued"] and not 0 < expiry_us-data["read_us"] <= 50000)):
             raise ValueError("試験用パイプの応答が不正です。")
+        if self._duo and not second and index in DUO_TWO and data["queued"]:
+            self._second = (index,direction,expiry_us)
         return data
 
     def probes(self, count=24):
+        self._second = None
         rows = []
         for _ in range(count):
             start = time.monotonic_ns()

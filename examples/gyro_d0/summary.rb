@@ -91,7 +91,8 @@ class GyroD0Summary
     # Ignore button / stick differences from the existing macro pipeline.
     input, output = [raw, out].map { |h| [h[26, 72]].pack("H*").unpack("s<*") }
     corrected = !dy.zero? || !dz.zero?
-    trim = %w[trim_r trim_l].include?(event)
+    second = %w[duo_r duo_l].include?(event)
+    trim = second || %w[trim_r trim_l].include?(event)
     # A successful control packet participates in timing and step counts,
     # but it cannot contribute to the angular correction count.
     # Vertical holds are tagged to validate acceleration, but have no
@@ -124,7 +125,7 @@ class GyroD0Summary
       press[:timeout_write] = write if event == "timeout" && status == "ok"
       if trim || %w[gate_r gate_l].include?(event)
         valid_gate = !pitch && contiguous && !press[:interrupted] &&
-                     press[:check] && press[:stop] == "timeout" && press[:timeout_write] && !press[:gate] &&
+                     press[:check] && press[:stop] == "timeout" && press[:timeout_write] && (!press[:gate] || second) &&
                      press[:count] == GyroD0::Check.limit(press[:check]) &&
                      press[:first_sample] && read >= press[:timeout_write] + 100_000 &&
                      write <= press[:first_sample] + 700_000
@@ -132,9 +133,20 @@ class GyroD0Summary
         if trim
           require_relative "../gyro_d2/gate"
           return invalid unless @presses.size <= 12 && [1, 2, 9, 10, 11, 12].include?(press[:check]) &&
-                                attempts == "1" && dy.zero? && dz == (event == "trim_r" ? -60 : 60) &&
+                                attempts == "1" && dy.zero? && dz == (event.end_with?("_r") ? -60 : 60) &&
                                 write - read <= 10_000 && GyroD2::Gate.stationary?([raw].pack("H*"), dz)
           return invalid if status == "ok" && disposition != "direct"
+          if second
+            edge = @presses.size
+            slot = (edge - 1) % 6
+            return invalid unless GyroD2::Gate::DUO_TWO.include?(edge) &&
+                                  press[:check] == GyroD0::Horizontal::ORDER[slot] &&
+                                  event[-1].upcase == GyroD2::Gate::DUO_DIR[slot] &&
+                                  press[:gate] == "trim_#{event[-1]}" && press[:trim_seq] == seq - 1 &&
+                                  read > press[:trim_write] && write < press[:trim_read] + 50_000
+          elsif status == "ok"
+            press[:trim_seq], press[:trim_read], press[:trim_write] = seq, read, write
+          end
           @counts[event] += 1 if status == "ok"
         else
           return invalid unless status == "ok" && !corrected
@@ -247,11 +259,16 @@ class GyroD0Summary
   private
 
   def trim_report
-    attempts = @events["trim_r"] + @events["trim_l"]
+    attempts = @events.values_at("trim_r", "trim_l", "duo_r", "duo_l").sum
     return if attempts.zero?
-    right, left = @counts.values_at("trim_r", "trim_l")
-    "D2 初回補正書込 #{@counts[:corrected] - right - left}件  微調整書込 右#{right}件 左#{left}件" \
-      "  微調整未成功 #{attempts - right - left}件"
+    first_r, first_l, next_r, next_l = @counts.values_at("trim_r", "trim_l", "duo_r", "duo_l")
+    right, left = first_r + next_r, first_l + next_l
+    text = "D2 初回補正書込 #{@counts[:corrected] - right - left}件  微調整書込 右#{right}件 左#{left}件" \
+           "  微調整未成功 #{attempts - right - left}件"
+    if @events["duo_r"].positive? || @events["duo_l"].positive?
+      text += "\nD2 微調整1件目 右#{first_r}件 左#{first_l}件  2件目 右#{next_r}件 左#{next_l}件"
+    end
+    text
   end
 
   # Return the optional check number, sample step and signed tilt input.

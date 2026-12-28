@@ -62,6 +62,9 @@ case "$1" in
       check) [[ $FAULT != check ]] || exit 75;;
       run)
         [[ $(cat "$HOME/state") != active ]] || exit 92
+        case "$2" in
+          --trim-duo|--trim-test|--gate-test) [[ -p "$3" ]] || exit 98;;
+        esac
         echo 'D0,mock-report' >&2
         [[ $FAULT != interrupt ]] || exit 130
         [[ $FAULT != runtime ]] || exit 76;;
@@ -84,7 +87,7 @@ def exercise(home):
     repo = home / 'repo'
     mock = home / 'bin'
     mock.mkdir()
-    for name in ('dirname', 'cat', 'grep', 'mkdir', 'mktemp'):
+    for name in ('dirname', 'cat', 'grep', 'mkdir', 'mktemp', 'mkfifo', 'rm'):
         (mock / name).symlink_to(shutil.which(name))
     for name, body in STUBS.items():
         cmd = (home if name == RUBY else mock) / name
@@ -133,12 +136,15 @@ def exercise(home):
                 assert 'run' not in calls, detail
             else:
                 assert calls.count('run') == 1, detail
-                assert (home / 'check.args').read_text() == (home / 'run.args').read_text(), detail
+                suffix = {'--trim-duo':'duo','--trim-test':'trim','--gate-test':'gate'}.get(options[0] if options else '')
+                assert (home / 'check.args').read_text().strip() == ' '.join([str(home/'tmp/zl_sneak'), *options]), detail
                 assert (home / 'record.args').read_text().strip() == (options[0] if options else ''), detail
                 args = [str(home / 'tmp/zl_sneak'), *options]
-                assert (home / 'run.args').read_text().strip() == ' '.join(args), detail
                 logs = list((home / 'pbm-gyro-logs').glob('*'))
                 assert len(logs) == 1 and logs[0].stat().st_mode & 0o077 == 0, detail
+                if suffix:
+                    args.append(str(logs[0])+'.'+suffix)
+                assert (home / 'run.args').read_text().strip() == ' '.join(args), detail
                 assert 'D0,mock-report' in logs[0].read_text(), detail
                 assert 'summary' in calls, detail
                 if state == 'active':
@@ -156,6 +162,9 @@ def exercise(home):
         trial(initial, options=['--d0-check'])
         trial(initial, options=['--pitch-ab'])
         trial(initial, options=['--horizontal'])
+        for flag in ('--trim-duo','--trim-test','--gate-test'):
+            trial(initial, options=[flag])
+        trial(initial, 'interrupt', options=['--trim-duo'])
         trial(initial, options=['--low-strength'])
         trial(initial, options=['--threshold'])
         trial(initial, options=['--micro'])

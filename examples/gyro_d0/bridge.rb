@@ -105,9 +105,9 @@ module GyroD0
         end
       rescue IO::WaitWritable, Errno::EAGAIN, Errno::EWOULDBLOCK => e
         @cause = e.class.name
-        # The T1 trim is a one-shot report. Never repeat a correction
+        # Each individual trim is one-shot. Never repeat a correction
         # while the user may already have released the physical button.
-        @disposition = if @result.event == :trim_r || @result.event == :trim_l
+        @disposition = if %i[trim_r trim_l duo_r duo_l].include?(@result.event)
                          :limit
                        else
                          wait_decision(input, output)

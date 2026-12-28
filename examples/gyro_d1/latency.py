@@ -1,4 +1,4 @@
-"""D1 timing and D2 tabletop trials. Only explicit trim modes allow a single extra GZ report."""
+"""D1 timing and D2 tabletop trials. Only explicit trim modes allow extra GZ reports."""
 import argparse
 import csv
 from datetime import datetime
@@ -30,6 +30,7 @@ class Survey:
     """One owner of the SSH stream at a time. No network wait on the capture thread."""
     def __init__(self, link, clock=time.monotonic, gate=None, *, live_guard=None):
         self.live_guard = live_guard
+        self.confirm = None
         self.gate, self.prime, self.forward = gate, {}, {}
         self.clock = clock
         self.requests = queue.Queue(maxsize=1)
@@ -75,6 +76,8 @@ class Survey:
                                                     live_guard=self.live_guard)
                             if msg is not None:
                                 self.forward[key] = msg
+                                if self.confirm is not None:
+                                    self.confirm.follow(index,frame,decision,msg)
                     continue
                 except queue.Empty:
                     pass
@@ -226,6 +229,12 @@ def replay(folder):
                 or data.get("gate_test") != 1 or "shadow_px" not in data):
             raise ValueError("起動時のUSB異常の初回確認と終了集計が一致しません。")
     rows = analyze(groups,size[0],data,cues)
+    if "trim_duo" in data:
+        if "trim_pairs" not in data or "second" not in data:
+            raise ValueError("連続微調整の形式が不正です。")
+    elif "second" in data or any("second_write_us" in e or "second_read_us" in e
+                                for e in data["pi"]["events"]):
+        raise ValueError("専用試験以外で2件目が記録されています。")
     if ("trim_cross" in data or "trim_step_px" in data or "step_checks" in data) and "trim_pairs" not in data:
         raise ValueError("相対目標は比較試験に限定しています。")
     if "trim_pairs" in data and "trim_test" not in data:
@@ -234,6 +243,9 @@ def replay(folder):
         if size != (1920,1080) or data.get("gate_test")!=1 or "targets_px" in data:
             raise ValueError("追加補正の記録形式を確認してください。")
         trim = target_module("trim")
+        if "trim_duo" in data:
+            return target_module("duo").score(rows,data,groups,bounds,target_module("shadow"),
+                    target_module("gate"),trim,target_module("pairs"),target_module("cross"))
         if "trim_cross" in data:
             return target_module("cross").score(rows,data,groups,bounds,target_module("shadow"),
                                                 target_module("gate"),trim,target_module("pairs"))
@@ -271,7 +283,10 @@ def save(folder, data):
         columns, name = STOP_COLUMNS, "stops.csv"
     if "trim_test" in data:
         columns, name = target_module("trim").COLUMNS, "trim.csv"
-        if "trim_cross" in data:
+        if "trim_duo" in data:
+            columns += target_module("duo").EXTRA
+            name = "duo.csv"
+        elif "trim_cross" in data:
             columns += target_module("cross").EXTRA
             name = "cross.csv"
         elif "trim_pairs" in data:
@@ -291,17 +306,20 @@ def save(folder, data):
 
 def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
             taps=False, require_clean=False, targets=False, shadow=False, gate_test=False, trim_test=False,
-            trim_pairs=False, trim_step=False, trim_cross=False):
-    if sum((trim_pairs,trim_test,trim_step,trim_cross))>1:
+            trim_pairs=False, trim_step=False, trim_cross=False, trim_duo=False):
+    if sum((trim_pairs,trim_test,trim_step,trim_cross,trim_duo))>1:
         raise ValueError("微調整と比較試験は同時指定できません。")
     cross = target_module("cross") if trim_cross else None
-    trim_step = trim_step or trim_cross
+    duo = target_module("duo") if trim_duo else None
+    trim_step = trim_step or trim_cross or trim_duo
     trim_pairs = trim_pairs or trim_step
     paired = target_module("pairs") if trim_pairs else None
     enabled = paired.STEP_ACTIVE if trim_step else paired.ACTIVE if paired else ()
     offsets = paired.OFFSETS if trim_step else None
     if cross:
         enabled,offsets=cross.ACTIVE,cross.OFFSETS
+    if duo:
+        enabled,offsets=duo.ACTIVE,duo.OFFSETS
     step_checks = {}
     trim_test = trim_pairs or trim_test
     if trim_test and (gate_test or shadow or targets or taps):
@@ -317,7 +335,9 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
     if targets or shadow:
         require_clean = True
     stops = taps or targets or shadow
-    if trim_test:
+    if trim_duo:
+        first = link.snapshot(True,taps=True,gate=True,trim=True,duo=True)
+    elif trim_test:
         first = link.snapshot(True,taps=True,gate=True,trim=True)
     elif gate_test:
         first = link.snapshot(True,taps=True,gate=True)
@@ -360,6 +380,8 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
         if trim_step:
             distances = paired.REFERENCE
         observer = model.Watch(survey,clock,distances,offsets=offsets) if shadow else None
+        if duo:
+            survey.confirm=duo.Confirm(observer,source,survey)
         class Guard:
             @property
             def dropped(self):
@@ -399,7 +421,8 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
                 msg="\033[1;33m  ■ 離す　そのまま待機\033[0m"
             tell(msg)
         try:
-            collect(Guard(),folder,make_tracker,prompt,clock,IDS,str,lambda *args:None,observe=observer)
+            collect(Guard(),folder,make_tracker,prompt,clock,IDS,str,lambda *args:None,
+                    observe=survey.confirm.observe if duo else observer)
         finally:
             if trim_test:
                 observer.disarm()
@@ -430,6 +453,8 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
                     data.update(trim_step_px=list(offsets),step_checks=step_checks)
                     if trim_cross:
                         data["trim_cross"]=1
+                    if duo:
+                        data.update(trim_duo=list(duo.TWO),second=survey.confirm.sent)
     return save(folder,data)
 
 
@@ -441,6 +466,7 @@ def main():
     mode.add_argument("--replay",type=Path)
     parser.add_argument("--ssh",metavar="USER@HOST")
     style=parser.add_mutually_exclusive_group()
+    style.add_argument("--trim-duo",action="store_true",help="試し撃ち限定。専用Pi版で水平微調整1件と最大2件を比較")
     style.add_argument("--trim-cross",action="store_true",help="試し撃ち限定。12回すべてで順方向または逆方向に1件まで追加を許可")
     style.add_argument("--trim-step",action="store_true",help="試し撃ち限定。初回静止位置から±10pxの対比較、追加はGZ±60の1レポートまで")
     style.add_argument("--trim-pairs",action="store_true",help="試し撃ち限定。6組の対比較、片方で最大1レポートの追加を許可")
@@ -454,6 +480,8 @@ def main():
     args=parser.parse_args()
     if args.require_clean and not args.live:
         parser.error("--require-clean は --live でのみ指定できます。")
+    if args.trim_duo and not args.live:
+        parser.error("--trim-duo は --live でのみ指定できます。")
     if args.trim_cross and not args.live:
         parser.error("--trim-cross は --live でのみ指定できます。")
     if args.trim_step and not args.live:
@@ -479,6 +507,8 @@ def main():
         parser.error("--ssh でいつもの接続先を指定してください。")
     if args.trim_test or args.trim_pairs or args.trim_step or args.trim_cross:
         print("[D2] 試し撃ち・感度＋4専用。水平移動後、十字右を保持中に限りGZ±60を最大1レポート実際に追加します。")
+    if args.trim_duo:
+        print("[D2] 試し撃ち・感度＋4専用。押下中の水平微調整をGZ±60で1件または最大2件追加。")
     if args.gate_test:
         print("[D2] 試し撃ち専用。Piに方向候補と期限を送ります。追加の操作は出しません。")
     print("[D1] SSHで時刻を確認します。Piの時計と設定は変更しません。")
@@ -492,6 +522,8 @@ def main():
         cv2.setNumThreads(2)
         if args.trim_test or args.trim_pairs or args.trim_step or args.trim_cross:
             print("[D2] Piで --trim-test を起動。平置きで「水平6回。次は 1/6」の案内を待ちます。")
+        elif args.trim_duo:
+            print("[D2] Piで専用の --trim-duo を起動。平置きで2秒静置し「次は 1/6」を確認。")
         elif args.gate_test:
             print("[D2] Piで更新版 --gate-test を新規起動。平置きで「水平6回。次は 1/6」が出るまで待ちます。")
         else:
@@ -519,7 +551,7 @@ def main():
         lines=capture(link,folder,LiveCapture(),AdaptiveTracker,lambda s: print(s,flush=True),
                       taps=args.tap,require_clean=args.require_clean,targets=args.targets,shadow=args.shadow,
                       gate_test=args.gate_test,trim_test=args.trim_test,trim_pairs=args.trim_pairs,
-                      trim_step=args.trim_step,trim_cross=args.trim_cross)
+                      trim_step=args.trim_step,trim_cross=args.trim_cross,trim_duo=args.trim_duo)
     print(*lines,sep="\n")
     print("時刻照合終了。十字キーを離してPiでCtrl+C、終了集計を確認してください。")
 

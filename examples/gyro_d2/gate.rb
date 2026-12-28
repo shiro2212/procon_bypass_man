@@ -9,6 +9,10 @@ module GyroD2
     LINE = /\AG1 ([1-9][0-9]{0,18}) ([1-9][0-9]{0,18}) ([RL])\n\z/n.freeze
     TRIM_LINE = /\AT1 ([1-9][0-9]{0,18}) ([1-9][0-9]{0,18}) ([RL])\n\z/n.freeze
     TRIMS = { trim_r: -60, trim_l: 60 }.freeze
+    DUO_FIRST = /\AF1 ([1-9][0-9]{0,18}) ([1-9][0-9]{0,18}) ([RL])\n\z/n.freeze
+    DUO_TWO = [2, 4, 5, 7, 9, 12].freeze
+    DUO_DIR = %w[R L L R R L].freeze
+    SECOND = { duo_r: -60, duo_l: 60 }.freeze
     KEY = "d2_gate"
     FAULT = "d2_gate_fault"
     AGAIN = %w[IO::EAGAINWaitWritable Errno::EAGAIN Errno::EWOULDBLOCK].freeze
@@ -39,10 +43,10 @@ module GyroD2
       :ready
     end
 
-    def self.open(path, trim: false)
+    def self.open(path, trim: false, duo: false)
       uid = ENV.fetch("SUDO_UID", "")
       raise ArgumentError, "試験用FIFOの所有者を確認してください。" unless uid.match?(/\A[1-9][0-9]*\z/)
-      suffix = trim ? "trim" : "gate"
+      suffix = duo ? "duo" : (trim ? "trim" : "gate")
       unless path && path.match?(%r{\A/[^\r\n]*/pbm-gyro-logs/d0-[0-9a-zA-Z]{8}\.#{suffix}\z})
         raise ArgumentError, "試験用FIFOのパスを確認してください。"
       end
@@ -54,20 +58,22 @@ module GyroD2
              stat.nlink == 1 && stat.dev == before.dev && stat.ino == before.ino
         raise ArgumentError, "試験用FIFOの種類・所有者・権限を確認してください。"
       end
-      new(io.binmode, trim: trim)
+      new(io.binmode, trim: trim, duo: duo)
     rescue StandardError
       io&.close
       raise
     end
 
-    def initialize(io, trim: false)
+    def initialize(io, trim: false, duo: false)
       raise ArgumentError unless trim.equal?(true) || trim.equal?(false)
+      raise ArgumentError unless duo.equal?(false) || (duo.equal?(true) && trim)
+      @duo = duo
       @trim = trim
       @io = io
     end
 
-    # One bounded nonblocking read per report. Neither fragments nor extra
-    # lines are queued. The sender uses one atomic write of at most 45 bytes.
+    # Read complete atomic lines only. A duo trial permits an F1 followed
+    # by its matching F2 only, including a coalesced pair from the FIFO.
     def poll(state, raw, result, read_us, clock)
       return if state[FAULT]
       if @trim && GyroD0::Pulse.report?(raw)
@@ -88,20 +94,44 @@ module GyroD2
         state.delete(KEY)
         return
       end
+      if @duo && (press["second"] || line.nil?)
+        state.delete(KEY)
+        return unless press["second"] && result.event == :held && read_us > press["write"] &&
+                      state["seq"] == press["seq"] + 1 && DUO_TWO.include?(state["d2_edges"])
+        return unless press["received"] ? line == :wait_readable : line == press["second"]
+        return [press["second"].end_with?("R\n") ? :duo_r : :duo_l, press["expiry"], press["start"] + 700_000]
+      end
       return unless line.is_a?(String)
       # Even a rejected frame is consumed on this press. No later command
       # can reuse the same press or complete a partial write.
       state.delete(KEY)
       return unless result.event == :held && press["stop"] &&
                     read_us >= press["stop"] + 100_000 && read_us <= press["start"] + 700_000
-      match = (@trim ? TRIM_LINE : LINE).match(line)
+      if @duo
+        edge = state.fetch("d2_edges")
+        slot = (edge - 1) % 6
+        return unless press["trial"] == GyroD0::Horizontal::ORDER[slot]
+        first, extra = line.lines
+        match = DUO_FIRST.match(first)
+        return unless match && match[3] == DUO_DIR[slot]
+        if DUO_TWO.include?(edge)
+          second = first.sub(/\AF1/, "F2")
+          pending = { "start" => press["start"], "second" => second, "received" => !extra.nil?,
+                      "seq" => state.fetch("seq"), "expiry" => match[2].to_i }
+        end
+        return if extra && (!second || line != first + second)
+      else
+        match = (@trim ? TRIM_LINE : LINE).match(line)
+      end
       return unless match && match[1].to_i == press["start"]
       expiry = match[2].to_i
       now = clock.call
       return unless (0..GyroD0::Pulse::MAX_AGE_US).cover?(now - read_us) &&
                     now < expiry && expiry <= read_us + 50_000 && now <= press["start"] + 700_000
       labels = @trim ? [:trim_r, :trim_l] : [:gate_r, :gate_l]
-      [match[3] == "R" ? labels.first : labels.last, expiry, press["start"] + 700_000]
+      result = [match[3] == "R" ? labels.first : labels.last, expiry, press["start"] + 700_000]
+      result << pending if pending
+      result
     rescue StandardError
       state[FAULT] = true
       nil
@@ -118,7 +148,19 @@ module GyroD2
     # preparing the copy and prefer a pending physical report, if any.
     def before_write(state, raw, result, candidate, read_us, clock, input)
       return result unless @trim && candidate && !state[FAULT] && result.event == :held
-      dz = TRIMS.fetch(candidate[0])
+      # A buffered command from a writer that already closed is not live.
+      # F2 can race with the initial read. Accept it once, with the original
+      # deadline. Reject duplicates and keep no pending action on failure.
+      if @duo
+        later = @io.read_nonblock(4096, exception: false)
+        if later != :wait_readable
+          pending = candidate[3]
+          return result unless pending && !pending["received"] && later == pending["second"]
+          pending["received"] = true
+          return result if IO.select([@io], nil, nil, 0)
+        end
+      end
+      dz = TRIMS.fetch(candidate[0]) { SECOND.fetch(candidate[0]) }
       return result unless state["d2_edges"].to_i.between?(1, 12) && state["d2_down"] &&
                            raw.byteslice(13, 36) == result.bytes.byteslice(13, 36) &&
                            Gate.stationary?(raw, dz)
@@ -179,11 +221,16 @@ module GyroD2
           return candidate[0]
         end
         state.delete(KEY) unless press && press["stop"]
-      when :trim_r, :trim_l
+      when :trim_r, :trim_l, :duo_r, :duo_l
         # Preserve the actual event even if the system call completed late.
         state[FAULT] = true unless @trim && candidate && write_us < candidate[1] && write_us <= candidate[2] &&
                                     (0..GyroD0::Pulse::MAX_AGE_US).cover?(write_us - read_us)
         state.delete(KEY)
+        if @duo && !state[FAULT] && ok && status == "ok" && disposition == :direct && candidate[3]
+          # Only this successful first write enables the immediately next
+          # fresh physical report. Poll consumes the token even on a miss.
+          state[KEY] = candidate[3].merge("write" => write_us)
+        end
       else
         state.delete(KEY)
       end

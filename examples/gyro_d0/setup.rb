@@ -13,7 +13,7 @@ module GyroD0
   end
 
   def self.options(args)
-    %w[--gate-test --trim-test].each do |flag|
+    %w[--gate-test --trim-test --trim-duo].each do |flag|
       next unless args.include?(flag)
       raise ArgumentError, "#{flag} は単独で使用してください" unless args == [flag]
       return Plan.new(horizontal: true)

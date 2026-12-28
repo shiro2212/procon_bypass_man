@@ -138,7 +138,10 @@ class TransportTest(unittest.TestCase):
                 with self.subTest(warm=warm,trim=trim):
                     self.run_pipe(warm,trim)
 
-    def run_pipe(self,warm,trim):
+            with self.subTest(warm=warm,duo=True):
+                self.run_pipe(warm,True,duo=True)
+
+    def run_pipe(self,warm,trim,duo=False):
         # Same writer/reader as the two end points of the measurement path.
         # The test starts no PBM service and opens no network or USB device.
         source=r"""
@@ -149,7 +152,7 @@ log=File.open(ARGV[1],"ab")
 state={"current_layer_key"=>"up"}
 now=0
 bridge=GyroD0::Bridge.new(GyroD0::Plan.new(horizontal: true),
-  gate: GyroD2::Gate.new(io,trim: ARGV[3]=="trim"),wait: ->(*) { :timeout },shared: -> {state},clock: -> {now},log: log)
+  gate: GyroD2::Gate.new(io,trim: ARGV[3]!="gate",duo: ARGV[3]=="duo"),wait: ->(*) { :timeout },shared: -> {state},clock: -> {now},log: log)
 STDOUT.sync=true
 puts "ok"
 STDIN.each_line.with_index do |s,i|
@@ -173,10 +176,10 @@ end
         with tempfile.TemporaryDirectory() as d:
             log=Path(d)/"d0-01234567"
             log.touch(mode=0o600)
-            fifo=Path(str(log)+(".trim" if trim else ".gate"))
+            fifo=Path(str(log)+(".duo" if duo else ".trim" if trim else ".gate"))
             os.mkfifo(fifo,0o600)
             with subprocess.Popen(["ruby","-e",source,str(fifo),str(log),"warm" if warm else "clean",
-                                   "trim" if trim else "gate"],text=True,
+                                   "duo" if duo else "trim" if trim else "gate"],text=True,
                                   cwd=Path(__file__).resolve().parents[1],stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE) as proc:
                 self.assertEqual(proc.stdout.readline(),"ok\n")
@@ -189,10 +192,10 @@ end
                     self.assertEqual(proc.stdout.readline(),"ok\n")
                 for _ in range(165 if warm else 1):
                     emit(0)
-                stream,pipe=open_current(Path(d),gate=True,trim=trim)
+                stream,pipe=open_current(Path(d),gate=True,trim=trim,duo=duo)
                 try:
-                    cursor=HeldReader(stream,gate=True,trim=trim)
-                    first=extract(stream,initial=True,stops=True,gate=True,trim=trim,cursor=cursor)
+                    cursor=HeldReader(stream,gate=True,trim=trim,duo=duo)
+                    first=extract(stream,initial=True,stops=True,gate=True,trim=trim,duo=duo,cursor=cursor)
                     self.assertEqual(first["idle_errors"],int(warm))
                     self.assertEqual(first.get("startup_errors",0),int(warm))
                     for i in range(1,13):
@@ -201,11 +204,23 @@ end
                         answer=cursor.check(i,t+2000,lambda:t+2100)
                         self.assertTrue(answer["held"])
                         pipe.observe(answer)
-                        sent=pipe.forward(cursor,i,"R",t+30000,t+2200,lambda:t+2400)
+                        direction=("RLLRRL"*2)[i-1] if duo else "R"
+                        expiry=t+30000
+                        sent=pipe.forward(cursor,i,direction,expiry,t+2200,lambda:t+2400)
                         self.assertTrue(sent["queued"])
-                        emit(4 if i%2 else 0)
+                        if duo:
+                            if i in (2,4,5,7,9,12):
+                                if i<=6:
+                                    emit(4)  # F1 already in log
+                                self.assertTrue(pipe.second(cursor,i,direction,expiry,t+3000,
+                                                            lambda:t+3200)["queued"])
+                                if i>6:
+                                    emit(4)  # coalesced F1 + F2
+                            emit(4)
+                        else:
+                            emit(4 if i%2 else 0)
                         emit(0)
-                    result=extract(stream,stops=True,gate=True,trim=trim,gate_cutoff=cursor.initial_sequence)
+                    result=extract(stream,stops=True,gate=True,trim=trim,duo=duo,gate_cutoff=cursor.initial_sequence)
                     self.assertEqual(result.get("startup_errors",0),int(warm))
                     if warm:
                         root=Path(__file__).resolve().parents[1]/"examples"/"gyro_d0"
@@ -216,12 +231,23 @@ end
                         self.assertIn("書込失敗 1  不正行 0",details.stdout)
                         self.assertIn("復帰後の書込失敗 0 件",details.stdout)
                         copied=Path(d)/"recorder.log"
-                        ui=subprocess.run(["ruby",str(root/"record.rb"),str(copied),"--trim-test" if trim else "--gate-test"],
+                        ui=subprocess.run(["ruby",str(root/"record.rb"),str(copied),"--trim-duo" if duo else "--trim-test" if trim else "--gate-test"],
                                           input=log.read_text(),text=True,capture_output=True,check=True)
                         self.assertLess(ui.stdout.index("復帰確認"),ui.stdout.index("次は 1/6"))
                         self.assertNotIn("受付停止",ui.stdout)
                         self.assertEqual(copied.read_bytes(),log.read_bytes())
                     pipe.verify_markers(result["events"])
+                    if duo:
+                        events=result["events"]
+                        self.assertEqual("".join(e["gate_dir"] for e in events),"RLLRRL"*2)
+                        self.assertEqual([i for i,e in enumerate(events,1) if "second_write_us" in e],
+                                         [2,4,5,7,9,12])
+                        self.assertTrue(all(e["trim_stop_us"]-e.get("second_write_us",e["gate_write_us"])==13000
+                                            for e in events))
+                        if warm:
+                            self.assertIn("初回補正書込 96件  微調整書込 右9件 左9件",details.stdout)
+                            self.assertIn("2件目 右3件 左3件",details.stdout)
+                        return
                     self.assertEqual([j.get("gate_dir") for j in result["events"]],["R",None]*6)
                     if trim:
                         rows=[r.split(",") for r in log.read_text().splitlines()]

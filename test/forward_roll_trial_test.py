@@ -10,6 +10,8 @@ with tempfile.TemporaryDirectory(prefix='test-session-') as d:
     base = pathlib.Path(d)
     app = base / script
     app.parent.mkdir(parents=True)
+    summary = app.with_name('roll_summary.awk')
+    summary.write_bytes((root / 'examples/zl_sneak/roll_summary.awk').read_bytes())
     # A temporary directory can be on a different path from its canonical name.
     app.write_text((root / script).read_text().replace(
         '/home/tommy/.rbenv/versions/3.0.1/bin/ruby', str(base / 'ruby')))
@@ -104,3 +106,52 @@ esac''',
     trial('failed', guarded=True, pattern='layers')
     trial('failed', guarded=True, pattern='methods')
     trial('inactive', pattern=None)
+
+    def report(*args, ok=True):
+        (base / 'priv').write_text('')
+        (base / 'calls').write_text('')
+        proc = subprocess.run(['bash', str(app), 'summary', *args], text=True, capture_output=True,
+                              env=dict(HOME=d, PATH=d + ':/bin:/usr/bin', FAULT='lock'), timeout=10)
+        assert (proc.returncode == 0) == ok, proc
+        assert not (base / 'priv').read_text() and not (base / 'calls').read_text(), proc
+        return proc.stdout
+
+    log = base / 'pbm-roll-logs/roll-GP0-sample'
+    events = """private stderr
+ROLL,100000,8000,short3,0,0,start,2,0,0,0,2500,3600
+ROLL,132000,32000,short3,1,0,play,2,0,0,0,2500,3600
+ROLL,164000,32000,short3,3,0,play,2,0,0,0,2500,3600
+ROLL,196000,32000,short3,5,0,play,2,0,0,0,2500,3600
+ROLL,228000,32000,short3,7,0,play,2,0,0,0,2500,3600
+ROLL,260000,32000,short3,9,0,play,2,0,0,0,2500,3600
+ROLL,292000,32000,short3,11,0,play,2,0,0,0,2500,3600
+ROLL,324000,32000,short3,13,1,play,2,0,0,0,2398,1605
+ROLL,372000,48000,short3,16,0,play,2,0,0,0,3700,2114
+ROLL,388000,16000,short3,-1,0,done,2,0,0,0,3700,2114
+ROLL,500000,112000,instant,0,1,start,2,-170,0,0,1760,2626
+ROLL,516000,16000,instant,0,1,play,2,-170,0,0,1760,2626
+ROLL,540000,24000,instant,2,0,play,2,-170,0,0,600,1850
+ROLL,556000,16000,instant,-1,0,done,2,-170,0,0,600,1850
+ROLL,600000,44000,short,0,0,start,2,0,0,0,2500,3600
+ROLL,616000,16000,short,-1,1,abort,2,0,0,0,3700,2114
+ROLL,624000,8000,short,-1,0,reject,2,0,0,0,3700,2114
+"""
+    log.write_text(events)
+    os.utime(log, (2_000_000_000, 2_000_000_000))
+    out = report()
+    assert 'private' not in out and 'ROLL,' not in out, out
+    assert 'short3 / B開始 224.0ms / B保持 48.0ms / B時 -58.0° / 復帰 288.0ms' in out, out
+    assert 'instant / B開始 0.0ms / B保持 40.0ms / B時 -68.0° / 復帰 56.0ms' in out, out
+    assert 'short / abort / B記録なし' in out and 'short / reject' in out, out
+    assert out.count('[集計]') == 2 and report(str(log)) == out, out
+    live = subprocess.run(['awk', '-v', 'live=1', '-f', str(summary)], input=events, text=True,
+                          capture_output=True, check=True).stdout
+    assert 'private stderr' in live and 'ROLL,' not in live and 'instant / B開始 0.0ms' in live, live
+    log.write_text(events.replace('324000,32000', '324000,8000') + events.splitlines()[1] + '\n')
+    out = report(str(log))
+    assert 'ログ欠落' in out and '末尾未完了' in out and '[集計] short3' not in out, out
+    log.write_text(events * 6)
+    out = report(str(log))
+    assert out.count('再生完了 6件') == 2 and out.count('[ROLL]') == 13, out
+    report(str(base / 'absent'), ok=False)
+    print('PASS live and saved trial summaries')

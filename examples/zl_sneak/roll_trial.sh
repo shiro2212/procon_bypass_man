@@ -6,6 +6,22 @@ ruby=/home/tommy/.rbenv/versions/3.0.1/bin/ruby
 app=examples/zl_sneak/app.rb
 unit=pbm.service
 die() { echo "[ROLL] $*" >&2; exit 1; }
+summary=examples/zl_sneak/roll_summary.awk
+[[ -r $summary ]] || die "roll_summary.awk がありません。"
+# An existing session can be inspected without sudo, Ruby or the deploy lock.
+if [[ ${1:-} == summary ]]; then
+  [[ $# -le 2 ]] || die "usage: bash $0 summary [LOG]"
+  log=${2:-}
+  if [[ -z $log ]]; then
+    for file in "$HOME"/pbm-roll-logs/roll-GP*; do
+      if [[ -f $file && ( -z $log || $file -nt $log ) ]]; then log=$file; fi
+    done
+  fi
+  [[ -f $log && -r $log ]] || die "試験ログが見つかりません。"
+  echo "[ROLL] ${log##*/} / 直近12件と全件集計（PBM出力、ゲーム内の成否は未判定）"
+  LC_ALL=C awk -f "$summary" < "$log"
+  exit
+fi
 [[ $EUID != 0 ]] || die "sudo を付けずに起動してください。"
 [[ -x $ruby ]] || die "Ruby 3.0.1 がありません。"
 [[ $# -le 2 || ( $# == 3 && ${3:-} == --stopped-only ) ]] ||
@@ -56,7 +72,6 @@ trap restore EXIT
 trap 'exit 130' INT TERM HUP
 if [[ $state == active ]]; then sudo systemctl stop "$unit"; fi
 echo "[ROLL] 手動試験を Ctrl+C で終了。ログ $log"
-# The Ruby producer uses nonblocking writes. Only selection changes and other
-# non-sample lines are echoed to the terminal. Preserve unfiltered timestamps.
+# Preserve raw timestamps. Summarize on a separate pipe after the log copy.
 exec 3>&1
-"${priv[@]}" "$ruby" "$app" --run "${options[@]}" --roll-log 2>&1 >&3 | tee "$log" | awk '!/^ROLL,/ { print; fflush() }' >&2
+"${priv[@]}" "$ruby" "$app" --run "${options[@]}" --roll-log 2>&1 >&3 | tee "$log" | LC_ALL=C awk -v live=1 -f "$summary" >&2

@@ -66,6 +66,13 @@ fi
         self.assertNotIn("clone",b.stdout)
         self.assertIn("pbm-zl-sneak --aim-point",b.stdout)
 
+    def test_explicit_precision(self):
+        a=self.play("mac-precision")
+        self.assertEqual(a.returncode,0,a.stderr)
+        self.assertEqual(a.stdout.splitlines()[-7:], ["--live","--ssh","user@local","--pick","--repeat",
+                                                       "--profile","precision"])
+        self.assertIn("pi user@local",a.stdout)
+
     def test_wrong_commit_is_not_reused(self):
         self.env["PIN_TEST"]="unrelated"
         b=self.play("pi")

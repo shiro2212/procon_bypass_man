@@ -2,17 +2,21 @@
 # Run each mode once, in separate foreground terminals on the Mac.
 set -euo pipefail
 
-if [[ $# != 2 || ! $1 =~ ^(mac|pi)$ || ! $2 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
-  echo "使い方  bash repeat.sh mac|pi user@host" >&2
+if [[ $# != 2 || ! $1 =~ ^(mac|mac-precision|pi)$ || ! $2 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+  echo "使い方  bash repeat.sh mac|mac-precision|pi user@host" >&2
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd -P)
 login=$2
-if [[ $1 == mac ]]; then
+if [[ $1 == mac || $1 == mac-precision ]]; then
   python=$HOME/.pyenv/versions/3.10.3/bin/python3
   [[ -x $python ]] || python=python3
   echo "[D2] SSH時刻照合OKの後、Macの別ターミナルで実行してください。"
   printf 'bash %q pi %q\n' "$here/repeat.sh" "$login"
+  if [[ $1 == mac-precision ]]; then
+    echo "[D2] 精度優先の実験。横30〜45pxを12件に分けます。"
+    exec "$python" -Bu "$here/point.py" --live --ssh "$login" --pick --repeat --profile precision
+  fi
   exec "$python" -Bu "$here/point.py" --live --ssh "$login" --pick --repeat
 fi
 

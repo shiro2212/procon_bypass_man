@@ -12,8 +12,13 @@ _UP = {3: 19.33, 6: 38.41}
 _DOWN = {3: 16.50, 6: 33.41}
 
 
-def plan(x, y):
+PROFILES = ("standard", "precision")
+
+
+def plan(x, y, profile="standard"):
     """Return (X report count, raw GZ delta, Y report count, raw GY delta)."""
+    if profile not in PROFILES:
+        raise ValueError("座標試験のモードを確認してください。")
     if type(x) is not int or type(y) is not int:
         raise ValueError("座標の差は整数pxで指定してください。")
     if not x and not y:
@@ -28,6 +33,10 @@ def plan(x, y):
         # Preserve the D2 reference pulses 6x160, 6x240 and 12x160.
         # Use three reports only below the six-report minimum strength.
         nx = 3 if abs(x) < 12 else 6 if abs(x) <= 45 else 12
+        # Precision is an opt-in experiment. Spread the same nominal
+        # impulse over 12 reports in the measured 80..120 count band.
+        if profile == "precision" and 30 <= abs(x) <= 45:
+            nx = 12
         gz = round(-32 * x / nx)
     if y:
         heights = _UP if y < 0 else _DOWN

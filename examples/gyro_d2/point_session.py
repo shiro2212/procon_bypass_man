@@ -4,6 +4,8 @@ import io
 import json
 from statistics import median
 
+from point_diagnostics import diagnose
+
 
 def _save(path, content):
     # Parent directories are private and newly created for this session.
@@ -27,6 +29,19 @@ def result(record):
                 arrival_ms=score.get("arrival_ms"))
 
 
+def _diagnostic_line(item, diagnosis):
+    parts = [f"[D2] 診断専用 #{item['round']}（{item['verdict']}のまま）"]
+    if diagnosis["pre_trim"]:
+        parts.append(f"微調整要求前 {diagnosis['pre_trim']['error']:.2f}px")
+    h = diagnosis["hold"]
+    if h:
+        parts.append(f"保持中 {h['error']:.2f}px　残差 X{h['dx']:+.2f} Y{h['dy']:+.2f}px"
+                     "（目標−移動量、右・下が正）")
+    else:
+        parts.append("保持中は評価不可　" + diagnosis["reason"])
+    return "　".join(parts)
+
+
 def summary(results):
     valid = [r for r in results if r['verdict'] in ("INSIDE","OUTSIDE")]
     hits = sum(r['verdict'] == "INSIDE" for r in valid)
@@ -41,6 +56,15 @@ def summary(results):
             lines.append(f"100ms連続で半径5px以内に入った試行 {len(times)}/{len(valid)}回"
                          f"　初回到達の中央値 {median(times):.1f}ms（Mac受信）")
     lines.append("静止背景からの推定。参考・中断は精度集計から除外。Piの終了集計は別途確認。")
+    # Never merge provisional or interrupted windows into the scored population.
+    observed = [r for r in results if r.get("diagnosis", {}).get("valid")]
+    if any("diagnosis" in r for r in results):
+        lines.append(f"診断専用　700〜950msの保持を確認 {len(observed)}/{len(results)}回"
+                     "（採点・範囲内率は変更なし）")
+        for verdict, name in (("CHECK", "参考"), ("ABORT", "中断")):
+            errors = [r["diagnosis"]["hold"]["error"] for r in observed if r["verdict"] == verdict]
+            if errors:
+                lines.append(f"  {name}のうち保持を確認できた{len(errors)}回の誤差中央値 {median(errors):.2f}px")
     return lines
 
 
@@ -68,11 +92,16 @@ class Session:
 
     def save(self, record, lines):
         _save(self.folder/"point.json", json.dumps(record, allow_nan=False, ensure_ascii=False))
-        _save(self.folder/"summary.txt", "\n".join(lines)+"\n")
         item = result(record)
-        self.results.append(item)
+        diagnosis = diagnose(record)
+        detail = _diagnostic_line(item, diagnosis)
+        _save(self.folder/"summary.txt", "\n".join([*lines, detail])+"\n")
+        self.results.append(dict(item, diagnosis=diagnosis))
         _save(self.root/"trials.csv", _csv(self.results))
         _save(self.root/"summary.txt", "\n".join(summary(self.results))+"\n")
+        _save(self.folder/"hold.json", json.dumps(diagnosis, allow_nan=False, ensure_ascii=False))
+        print(detail, flush=True)
+        # The window and all control code receive the original result alone.
         return item
 
 
@@ -90,7 +119,7 @@ def review(folder, replay):
             if not record.get("score"):
                 raise ValueError("完了試行に採点データがありません。")
             replay(record)
-        results.append(result(record))
+        results.append(dict(result(record), diagnosis=diagnose(record)))
     if not results:
         raise ValueError("再集計できる座標試験がありません。")
     return summary(results)

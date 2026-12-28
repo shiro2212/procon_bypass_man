@@ -188,7 +188,7 @@ class RepeatTest(unittest.TestCase):
                     point.main([*argv,"--repeat"])
             live.assert_not_called()
             point.main(["--live","--ssh","test@pi","--pick","--repeat"])
-            live.assert_called_once_with("test@pi",None,True,repeat=True)
+            live.assert_called_once_with("test@pi",None,True,repeat=True,profile="standard")
 
 
 if __name__ == "__main__":

@@ -44,12 +44,13 @@ def steady(frames, limit):
 
 class Shot:
     """One rising edge. Never infer completion from elapsed Mac time alone."""
-    def __init__(self, target, trial=1):
+    def __init__(self, target, trial=1, profile="standard"):
         if type(trial) is not int or not 1 <= trial <= 9999:
             raise ValueError("試行番号が範囲外です。")
         self.trial = trial
         self.target = target
-        self.command = plan(*target)
+        self.command = plan(*target, profile=profile)
+        self.profile = profile
         self.frames = []
         self.cue = self.origin = self.first = self.stop = None
         self.trim = 0
@@ -138,6 +139,12 @@ class Shot:
                 dx, dy = self.target
                 measured = x-self.origin[0]
                 error = dx-measured
+                # In precision mode, leave an already stable hit alone.
+                # Recheck each frame until the original trim deadline.
+                if self.profile == "precision" and all(
+                        hypot(dx-r.x+self.origin[0], dy-r.y+self.origin[1]) <= RADIUS
+                        for r in recent):
+                    return 'HOLD', 0
                 if (abs(dy-y+self.origin[1]) <= 7 and measured*dx > 0
                         and 3.0 < abs(error) <= 12 and abs(measured) >= .45*abs(dx)):
                     self.trim_request = f.received

@@ -10,7 +10,7 @@ import threading
 import time
 
 from point_control import Sample, Shot
-from point_model import plan, predict
+from point_model import PROFILES, plan, predict
 from point_session import Session, review, summary
 
 CENTER = (960, 540)
@@ -18,18 +18,18 @@ PHRASE = dict(PRESS="\033[1;32m▶ 十字キー右だけを押し続ける\033[0
               RELEASE="\033[1;33m■ 離す\033[0m")
 
 
-def describe(target):
+def describe(target, profile="standard"):
     x,y = target
-    nx,gz,ny,gy = plan(x,y)
+    nx,gz,ny,gy = plan(x,y,profile)
     return (f"目標 ({960+x}, {540+y})  中央から X{x:+d}, Y{y:+d}px（右・下が正）"
-            f"  GZ {gz:+d}×{nx}  GY {gy:+d}×{ny}")
+            f"  GZ {gz:+d}×{nx}  GY {gy:+d}×{ny}  [{profile}]")
 
 
-def report(target, status, score, requested):
+def report(target, status, score, requested, profile="standard"):
     verdict = '範囲内' if score['hit'] else '範囲外'
     arrival = score['arrival_ms']
     timing = 'なし' if arrival is None else f'{arrival:.1f}ms'
-    result = [describe(target),
+    result = [describe(target,profile),
               f"保持中の推定移動 ({score['x']:+.1f}, {score['y']:+.1f})px"
               f"  残り ({score['dx']:+.1f}, {score['dy']:+.1f})px",
               f"誤差 {score['error']:.2f}px　半径5px以内 {score['inside']}/{score['frames']}枚　{verdict}",
@@ -47,7 +47,7 @@ def report(target, status, score, requested):
 def replay(record):
     if record.get('version') != 1 or not record.get('complete'):
         raise ValueError("完了した座標試験を指定してください。")
-    shot = Shot(tuple(record['target']), record.get("trial", 1))
+    shot = Shot(tuple(record['target']), record.get("trial", 1), record.get("profile", "standard"))
     if list(shot.command) != record['command']:
         raise ValueError("座標と指示内容が一致しません。")
     for frame, status, now, label, pulse in record['rows']:
@@ -58,7 +58,7 @@ def replay(record):
     score = shot.score(status)
     if 'score' in record and record['score'] != score:
         raise ValueError("保持中の採点が記録と一致しません。")
-    return report(shot.target,status,score,shot.trim)
+    return report(shot.target,status,score,shot.trim,shot.profile)
 
 
 def packet(image):
@@ -194,7 +194,7 @@ def drive(source, link, shot, tracker_factory, ui, log, clock=time.monotonic, te
         ui.preview = (last_hold,result,shot.target,(score['x'],score['y']))
         log['score'] = score
         log['complete'] = True
-        return report(shot.target,status,score,shot.trim)
+        return report(shot.target,status,score,shot.trim,shot.profile)
 
 
 class Display:
@@ -226,7 +226,7 @@ class Display:
                 self.cancel.set()
 
 
-def select_point(window,source,link):
+def select_point(window,source,link, profile="standard"):
     print("拡大画面で狙いたい点を1回クリックしてください。十字キーにはまだ触れません。")
     start = time.monotonic()
     while time.monotonic()-start < 30:
@@ -239,7 +239,7 @@ def select_point(window,source,link):
         point, window.click = window.click, None
         if point is not None:
             try:
-                print(describe(point))
+                print(describe(point,profile))
                 return point, gray
             except ValueError as exc:
                 print(exc)
@@ -269,7 +269,7 @@ class Startup:
                     print(str(exc).splitlines()[0][:180] if str(exc) else "-",file=out)
 
 
-def live(host,target,show,repeat=False):
+def live(host,target,show,repeat=False, profile="standard"):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"gyro_d1"))
     import cv2
     from adaptive import AdaptiveTracker
@@ -286,10 +286,10 @@ def live(host,target,show,repeat=False):
         print(f"SSH時刻照合OK　最短往復 {link.rtt_ms:.2f}ms")
         input("Piで --aim-point を起動して2秒静置。十字キーに触れずMacでReturnを押してください。")
         with Startup() as startup:
-            run_trial(link, target, show, startup, Window, LiveCapture, AdaptiveTracker, repeat=repeat)
+            run_trial(link, target, show, startup, Window, LiveCapture, AdaptiveTracker, repeat=repeat, profile=profile)
 
 
-def run_trial(link, target, show, startup, window_factory, capture_factory, tracker_factory, *, repeat=False):
+def run_trial(link, target, show, startup, window_factory, capture_factory, tracker_factory, *, repeat=False, profile="standard"):
     folder = startup.folder
     startup.step("プレビューを準備中" if show else "端末表示を準備中")
     with window_factory(show) as window:
@@ -300,14 +300,14 @@ def run_trial(link, target, show, startup, window_factory, capture_factory, trac
         startup.step("BU113の映像を準備中")
         with capture_factory() as source:
             if repeat:
-                return run_series(window, source, link, startup, tracker_factory)
+                return run_series(window, source, link, startup, tracker_factory, profile=profile)
             ui = Display(window)
             if target is None:
                 startup.step("クリック待ち")
-                target, ui.clicked = select_point(window,source,link)
-            shot = Shot(target)
+                target, ui.clicked = select_point(window,source,link,profile)
+            shot = Shot(target,profile=profile)
             startup.step("座標確定・背景を確認中")
-            log = dict(version=1, target=target, command=list(shot.command), rows=[],
+            log = dict(version=1, profile=profile, target=target, command=list(shot.command), rows=[],
                        complete=False, rtt_ms=link.rtt_ms)
             try:
                 lines = ui.run(source,link,shot,log,tracker_factory)
@@ -329,7 +329,7 @@ def run_trial(link, target, show, startup, window_factory, capture_factory, trac
                 window.show()
 
 
-def next_click(window, source, link, clock=time.monotonic):
+def next_click(window, source, link, clock=time.monotonic, profile="standard"):
     """No command while choosing. A stale click never carries to another shot."""
     window.click = None
     while True:
@@ -347,7 +347,7 @@ def next_click(window, source, link, clock=time.monotonic):
             continue
         window.show((gray, 'WAIT', target))
         try:
-            label = describe(target)
+            label = describe(target,profile)
             index = link.begin_trial()
         except ValueError as exc:
             print("[D2]", exc)
@@ -356,13 +356,13 @@ def next_click(window, source, link, clock=time.monotonic):
         return index, target, gray
 
 
-def one_click(session, window, source, link, tracker_factory, index, target, clicked):
+def one_click(session, window, source, link, tracker_factory, index, target, clicked, profile="standard"):
     """Keep an interrupted click for diagnosis, never as an aim measurement."""
     session.begin(index)
-    shot = Shot(target, index)
+    shot = Shot(target,index,profile)
     ui = Display(window)
     ui.clicked = clicked
-    record = dict(version=1, trial=index, target=target, command=list(shot.command),
+    record = dict(version=1, profile=profile, trial=index, target=target, command=list(shot.command),
                   rows=[], complete=False, rtt_ms=link.rtt_ms)
     lines = ["中断。到達は未判定です。"]
     try:
@@ -389,15 +389,15 @@ def one_click(session, window, source, link, tracker_factory, index, target, cli
     return (ui.preview[0] if ui.preview else clicked, "ABORT")
 
 
-def run_series(window, source, link, startup, tracker_factory, *, clock=time.monotonic):
+def run_series(window, source, link, startup, tracker_factory, *, clock=time.monotonic, profile="standard"):
     session = Session(startup.folder)
     startup.step("連続モード。水色の枠内をクリック。緑で十字右を押し続け、黄で離します。Escで終了。")
     try:
         while True:
             window.round_no = len(session.results)+1
-            index, target, gray = next_click(window,source,link,clock)
+            index, target, gray = next_click(window,source,link,clock,profile)
             window.round_no = index
-            preview = one_click(session,window,source,link,tracker_factory,index,target,gray)
+            preview = one_click(session,window,source,link,tracker_factory,index,target,gray,profile)
             window.show(preview)
             end = clock()+.85
             # Drain the camera and status channel during the result display.
@@ -428,25 +428,27 @@ def main(argv=None):
     option.add_argument('--offset',nargs=2,type=int,metavar=('DX','DY'))
     option.add_argument('--pick',action='store_true',help="プレビューをクリックして選択")
     parser.add_argument('--repeat',action='store_true',help="--pick で1回ずつ選び直す。Escで終了")
+    parser.add_argument('--profile', choices=PROFILES, help="precision は実験用。横30〜45pxを12件に分ける")
     parser.add_argument('--ssh')
     parser.add_argument('--no-window',action='store_true')
     args = parser.parse_args(argv)
     if args.repeat and not args.pick:
         parser.error("--repeat は --live --ssh 接続先 --pick と一緒に指定してください。")
     if ((args.live != bool(args.ssh)) or (args.pick and (not args.live or args.no_window))
-            or (args.replay and (args.pixel or args.offset)) or (args.no_window and not args.live)):
+            or (args.replay and (args.pixel or args.offset or args.profile)) or (args.no_window and not args.live)):
         parser.error("実機は --live と --ssh の両方が必要です。--pick には表示も必要です。再集計は --replay DIR のみ。")
     if args.replay:
         print(*review(args.replay,replay),sep='\n')
         return
+    profile = args.profile or "standard"
     if args.pick:
         target = None
     else:
         target = tuple(v-c for v,c in zip(args.pixel,CENTER)) if args.pixel else tuple(args.offset or (30,-19))
-        print(describe(target))
+        print(describe(target,profile))
     if args.live:
-        return live(args.ssh,target,not args.no_window,repeat=args.repeat)
-    print("計画のみ。機器への接続・操作なし。予測値 (%+.2f, %+.2f)px" % predict(*plan(*target)))
+        return live(args.ssh,target,not args.no_window,repeat=args.repeat,profile=profile)
+    print("計画のみ。機器への接続・操作なし。予測値 (%+.2f, %+.2f)px" % predict(*plan(*target,profile=profile)))
 
 
 if __name__ == '__main__':

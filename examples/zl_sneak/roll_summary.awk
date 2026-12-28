@@ -30,6 +30,11 @@ function finish(status,    elapsed,desc) {
     total[name] += delay
 }
 $1 != "ROLL" {
+    if ($0 ~ /^\[ROLL\] mode=[a-zA-Z0-9_-]+ GP[0-9]+$/) mode = $0
+    if (index($0, "[ROLL] 切替未成立 / ") == 1) {
+        missed++
+        if ($0 == "[ROLL] 切替未成立 / マイナス（−）が足りません") no_minus++
+    }
     if (live) {
         print
         fflush()
@@ -46,6 +51,12 @@ $9 !~ /^-?[0-9]+([.][0-9]+)?$/ || $12 !~ /^[0-9]+$/ || $13 !~ /^[0-9]+$/ {
 {
     now = $2 + 0
     event = $7
+    if (!live) {
+        if (!($4 in samples)) names[++patterns] = $4
+        samples[$4]++
+        if (event == "start") started[$4]++
+        if (event == "reject") rejected[$4]++
+    }
     if (event == "start") {
         finish("途中終了")
         active = 1
@@ -71,6 +82,12 @@ $9 !~ /^-?[0-9]+([.][0-9]+)?$/ || $12 !~ /^[0-9]+$/ || $13 !~ /^[0-9]+$/ {
 END {
     if (!live) {
         finish("末尾未完了")
+        if (mode) print mode
+        if (missed) printf "[切替] 組み合わせ不足 %d件（うちマイナスのみ不足 %d件）\n", missed, no_minus
+        for (i = 1; i <= patterns; i++) {
+            id = names[i]
+            printf "[記録] %s / 入力 %d件 / 開始 %d件 / 拒否 %d件\n", id, samples[id], started[id], rejected[id]
+        }
         if (!n) print "[ROLL] 発動・受付拒否の記録がありません。"
         for (i = n > 12 ? n - 12 : 0; i < n; i++) print recent[i % 12]
         for (i = 1; i <= k; i++) {

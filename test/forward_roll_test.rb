@@ -313,6 +313,29 @@ class RollReplay
       end
     end
 
+    # The physical L shoulder is not the minus modifier. Keep all original
+    # button reports, warn once, and accept the correct chord thereafter.
+    PBM::Procon.reset!
+    @console.lines.clear
+    packet(0, radius: 0)
+    wrong = [:zr, :zl, :l, :down]
+    [8_000, 16_000].each do |us|
+      check("incomplete chord passthrough", packet(us, *wrong, radius: 0).first == wrong.sort)
+    end
+    check("L chord stays up", @shared["current_layer_key"] == "up" && last[3] == "short3")
+    check("single missing minus hint", @console.lines.count { |line| line.include?("マイナス（−）が足りません") } == 1)
+    packet(24_000, radius: 0)
+    packet(32_000, :zr, :zl, :minus, radius: 0)
+    packet(40_000, :zr, :zl, :minus, :down, radius: 0)
+    packet(48_000, :down, radius: 0)
+    check("new selection announced", @console.lines.include?("[ROLL] 下 / instant\n") && last[3] == "instant")
+    check("no release warning", @console.lines.count { |line| line.include?("切替未成立") } == 1)
+    packet(56_000, radius: 0)
+    # Fill the stick history before L to avoid deliberately starting dacan.
+    (64_000..120_000).step(8_000) { |us| packet(us) }
+    (128_000..1_120_000).step(8_000) { |us| packet(us, :l) }
+    check("corrected chord instant", packet(1_128_000, :l, :y).first == [:b, :l] && last[3..6] == %w[instant 0 1 start])
+
     # Switch from short3 to instant while Y remains down.
     PBM::Procon.reset!
     begin_roll

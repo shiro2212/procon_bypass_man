@@ -127,9 +127,10 @@ class ZlForwardRoll
     enabled = !switching && (layered? ? @layer_patterns.key?(layer) : layer == :up)
     if layered?
       s.name = @layer_patterns[layer] || "off"
+      log_layer_chord(op, state, prefix, switching) if @log
       if state["layer"] != layer.to_s
         state.delete("straight")
-        message("[ROLL] #{LAYER_LABELS[layer]} / #{s.name}\n") if @log && state["layer"]
+        message("[ROLL] #{LAYER_LABELS[layer]} / #{s.name}\n") if @log
         state["layer"] = layer.to_s
       end
     end
@@ -176,6 +177,20 @@ class ZlForwardRoll
     controller.recent_left_stick_hypotenuses.clear
     data["zl_sneak"] = {}
     play(controller, state, s)
+  end
+
+  # Report a missing modifier once per D-pad press, never on release.
+  # PBM's LayerChanger remains the sole owner of layer switching.
+  def log_layer_chord(op, state, prefix, switching)
+    # The low four bits of HID byte 5 are down, up, right and left.
+    pad = op.binary.raw.getbyte(5) & 0x0f
+    return if state["log_pad"] == pad
+    state["log_pad"] = pad
+    return if pad.zero? || switching
+    missing = prefix.reject { |key| op.pressing_button?(key) }
+    return if missing.empty? || missing.size == prefix.size
+    labels = missing.map { |key| key == :minus ? "マイナス（−）" : key.to_s.upcase }
+    message("[ROLL] 切替未成立 / #{labels.join('＋')}が足りません\n")
   end
 
   # Infer a straight swim only from physical reports. No game-state feedback:

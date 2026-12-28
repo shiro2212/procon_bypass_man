@@ -140,6 +140,7 @@ ROLL,624000,8000,short,-1,0,reject,2,0,0,0,3700,2114
     os.utime(log, (2_000_000_000, 2_000_000_000))
     out = report()
     assert 'private' not in out and 'ROLL,' not in out, out
+    assert '[記録] short / 入力 3件 / 開始 1件 / 拒否 1件' in out, out
     assert 'short3 / B開始 224.0ms / B保持 48.0ms / B時 -58.0° / 復帰 288.0ms' in out, out
     assert 'instant / B開始 0.0ms / B保持 40.0ms / B時 -68.0° / 復帰 56.0ms' in out, out
     assert 'short / abort / B記録なし' in out and 'short / reject' in out, out
@@ -153,5 +154,11 @@ ROLL,624000,8000,short,-1,0,reject,2,0,0,0,3700,2114
     log.write_text(events * 6)
     out = report(str(log))
     assert out.count('再生完了 6件') == 2 and out.count('[ROLL]') == 13, out
+    log.write_text('[ROLL] mode=layers GP0\n[ROLL] 切替未成立 / マイナス（−）が足りません\n'
+                   'ROLL,10000,8000,short3,-1,0,idle,2,0,0,0,0,0\n'
+                   'ROLL,18000,8000,instant,-1,0,idle,2,0,0,0,0,0\n')
+    out = report(str(log))
+    assert '[ROLL] mode=layers GP0' in out and 'マイナスのみ不足 1件' in out, out
+    assert '[記録] instant / 入力 1件 / 開始 0件 / 拒否 0件' in out and '[集計]' not in out, out
     report(str(base / 'absent'), ok=False)
     print('PASS live and saved trial summaries')

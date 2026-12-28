@@ -141,6 +141,8 @@ if roll_name
   end
   ZlForwardRoll.current = roll
   ProconBypassMan::Processor.prepend(ZlForwardRoll::Processor)
+  # The trial log captures stderr only. Record the actual runtime preset.
+  warn "[ROLL] mode=#{roll.name} GP#{roll.gp}" if roll_log && !check_only
   if roll.layered?
     labels = roll.layer_patterns.map { |layer, id| "#{ZlForwardRoll::LAYER_LABELS.fetch(layer)}=#{id}" }
     puts "[ROLL] ZR＋ZL＋マイナス＋十字キー / #{labels.join(' ')} 右=補助なし"

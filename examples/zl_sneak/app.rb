@@ -3,6 +3,8 @@
 # Run the local checkout with a separate configuration, PID and log.
 require "optparse"
 trace = false
+tansan = true
+tansan_frames = nil
 roll_name = roll_gp = roll_reject = nil
 roll_log = roll_lab = false
 ENV["PBM_ZL_SNEAK_FIXED"] = "0"
@@ -20,6 +22,11 @@ parser = OptionParser.new do |o|
   o.on("--tune-fine", "Include the 8 intermediate directions") { actions << :fine }
   o.on("--fixed") { ENV["PBM_ZL_SNEAK_FIXED"] = "1" }
   o.on("--trace") { trace = true }
+  o.on("--no-tansan", "Disable physical ZR right-stick shake and B pulses") { tansan = false }
+  o.on("--tansan-frames N", "Shake duration in 60 Hz frames (1..120, default 36)") do |n|
+    abort "自動振りは1〜120Fで指定してください。" unless /\A[0-9]+\z/.match?(n) && (1..120).cover?(n.to_i)
+    tansan_frames = n.to_i
+  end
   o.on("--roll NAME", "Forward roll on Y with L or ZL (layers, methods, narrow, aimstop, powerstop, auto or pattern ID)") { |v| roll_name = v }
   o.on("--roll-gp GP", "Swim Speed Up GP for speed estimation (default 0)") do |v|
     abort "GP は整数で指定してください。" unless /\A[0-9]+\z/.match?(v)
@@ -68,6 +75,8 @@ check_only = actions.first == :check
 calibrate = actions.first == :calibrate
 tuning = { tune: 8, fine: 16 }[actions.first]
 manual = ENV["PBM_ZL_SNEAK_FIXED"] == "1" || ENV["PBM_ZL_FULL_AT"]
+tansan = false if calibrate || tuning
+abort "--tansan-frames は自動振り有効時のみ指定できます。" if !tansan && tansan_frames
 roll_name ||= "common" if roll_lab
 if roll_name
   abort "--roll は --run か --check で使用し、--trace、--fixed、--full-at とは併用できません。" if calibrate || tuning || trace || manual
@@ -177,6 +186,15 @@ if tuning
   warn "[SPEED] LかZLを押したまま A 飛沫なし / B 飛沫あり / X 直前の判定を取り消す"
   warn "[SPEED] #{speed.progress(speed.initial)}" if speed.initial
 end
+if tansan
+  require_relative "tansan"
+  tansan_frames ||= ZlTansan::DEFAULT_FRAMES
+  ZlTansan.current = ZlTansan.new(frames: tansan_frames)
+  ProconBypassMan::Procon.prepend(ZlTansan::Controller)
+  puts "[TANSAN] 物理ZR / 右スティック上下＋B / 1F後から最大#{tansan_frames}F / --no-tansan で無効"
+else
+  puts "[TANSAN] OFF"
+end
 if trace
   require_relative "trace"
   ProconBypassMan::Procon.prepend(ZlSneakTrace)
@@ -204,6 +222,7 @@ if check_only
   puts "dacan OK threshold=1100 ZR=20ms ZR+ZL=250ms / ZR+L=250ms"
   require_relative "check_reports"
   ZlSneakReports.check!(config.neutral_position, filter)
+  ZlSneakReports.check_tansan!(config.neutral_position, tansan_frames) if tansan
   if roll_name
     ZlSneakReports.check_roll!(config.neutral_position, **roll_options)
     puts "Forward roll OK #{roll.name} / Y with L, ZL / virtual clock"

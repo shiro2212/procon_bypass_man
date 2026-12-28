@@ -53,7 +53,7 @@ esac''',
         p.chmod(0o755)
 
     def trial(state, fault='none', *, guarded=False, pattern='short3', blocked=False,
-              reject=None, reverse=False, **extra):
+              reject=None, reverse=False, tansan=None, **extra):
         (base / 'state').write_text(state)
         (base / 'calls').write_text('')
         (base / 'priv').write_text('')
@@ -61,6 +61,8 @@ esac''',
         flags = ['--stopped-only'] if guarded else []
         if reject is not None:
             flags.append('--reject' if reject else '--no-reject')
+        if tansan:
+            flags.append(tansan)
         if reverse:
             flags.reverse()
         args = ([] if pattern is None else [pattern, '0']) + flags
@@ -82,6 +84,8 @@ esac''',
             opts += ' --roll-lab'
         if reject is not None:
             opts += ' --roll-reject' if reject else ' --roll-no-reject'
+        if tansan:
+            opts += ' ' + tansan
         prefix = 'sudo ' + ('-n ' if guarded else '') + f'{base}/ruby examples/zl_sneak/app.rb '
         expected = [] if fault == 'lock' else [prefix + '--check ' + opts]
         if change:
@@ -120,6 +124,8 @@ esac''',
     trial('failed', guarded=True, pattern='brake')
     trial('failed', guarded=True, pattern='line')
     trial('inactive', pattern=None)
+    trial('active', pattern=None, tansan='--no-tansan')
+    trial('failed', pattern='powerstop', tansan='--tansan-frames=30', reject=True, reverse=True)
     for reject in (True, False):
         trial('inactive', pattern=None, reject=reject)
         trial('active', pattern='hardbrake', reject=reject)
@@ -127,7 +133,9 @@ esac''',
             trial('failed', guarded=True, pattern='powerstop', reject=reject, reverse=reverse)
             trial('active', guarded=True, pattern='powerstop', reject=reject, reverse=reverse, blocked=True)
 
-    for args in (['--no-rejec'], ['powerstop', '--no-reject', '0'], ['powerstop', 'not-gp'],
+    for args in (['--tansan-frames=0'], ['--tansan-frames=121'], ['--tansan-frames=x'],
+                 ['--no-tansan', '--tansan-frames=30'], ['--no-tansan', '--no-tansan'],
+                 ['--no-rejec'], ['powerstop', '--no-reject', '0'], ['powerstop', 'not-gp'],
                  ['powerstop', '0', '--no-reject', '--stopped-onl'],
                  ['powerstop', '0', '--no-reject', '--no-reject'],
                  ['powerstop', '0', '--reject', '--reject'],

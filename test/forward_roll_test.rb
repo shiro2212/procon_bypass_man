@@ -650,4 +650,4 @@ class RollReplay
   end
 end
 
-Dir.mktmpdir { |dir| RollReplay.new(dir).run }
+Dir.mktmpdir { |dir| RollReplay.new(dir).run } if $PROGRAM_NAME == __FILE__

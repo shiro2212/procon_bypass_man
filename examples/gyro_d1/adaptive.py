@@ -56,6 +56,15 @@ class AdaptiveTracker:
             self.direct_dx, self.direct_dy = float(x), float(y)
         return x, y, q
 
+    def audit_reference(self, gray):
+        """Log an optional fixed-reference candidate on the frame just measured."""
+        # A failed probe (quality zero) already counts. Do not retry it or
+        # use this diagnostic to change tracking decisions on later frames.
+        if (self.usable and self.reason == "ok" and self.method in ("local", "advance")
+                and self.local_quality is not None and self.local_quality >= .5
+                and self.direct_quality is None):
+            self._probe(gray)
+
     def _direct(self, gray, reason):
         # This result is independent of the keyframes. It can fill a gap,
         # but it cannot overwrite the last confirmed registration.

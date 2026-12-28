@@ -4,6 +4,7 @@ import sys
 import tempfile
 from time import perf_counter_ns
 import unittest
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -25,6 +26,51 @@ def series():
 
 
 class AdaptiveTest(unittest.TestCase):
+    def test_reference_audit_only_records_one_candidate_per_frame(self):
+        bg = background(19)
+        tracker = AdaptiveTracker(bg)
+        anchor = tracker.anchor
+        link = np.eye(3)
+        link[:2, 2] = (1., -2.)
+        anchor.estimate = lambda _: (link, .5, "ok")
+        tracker.fixed.measure = Mock(side_effect=[(-4., 8., .9), (0., 0., 0.)])
+        for count, expected in enumerate([(-4., 8., .9), (None, None, 0.)], 1):
+            self.assertEqual(tracker.measure(bg), (1., -2., .5))
+            self.assertIsNone(tracker.direct_quality)
+            # Even a severe mismatch is diagnostic only; a failed match
+            # must not cause another probe of the same frame either.
+            for _ in range(2):
+                self.assertIsNone(tracker.audit_reference(bg))
+            self.assertEqual(tracker.fixed.measure.call_count, count)
+            self.assertEqual((tracker.direct_dx, tracker.direct_dy, tracker.direct_quality), expected)
+            self.assertEqual((tracker.local_dx, tracker.local_dy, tracker.local_quality), (1., -2., .5))
+            self.assertEqual((tracker.count, tracker.method, tracker.reason), (count, "local", "ok"))
+            self.assertEqual((tracker.steps, tracker._conflicts, tracker.check_px), (0, 0, None))
+            self.assertIs(tracker.anchor, anchor)
+            np.testing.assert_array_equal(tracker.to_anchor, np.eye(3))
+        self.assertEqual(tracker.measure(bg), (1., -2., .5))
+        self.assertIsNone(tracker.direct_quality)
+        self.assertEqual(tracker.fixed.measure.call_count, 2)
+
+    def test_reference_audit_skips_ineligible_or_already_checked_frames(self):
+        bg = background(19)
+        tracker = AdaptiveTracker(bg)
+        tracker.fixed.measure = Mock(return_value=(2., 3., .9))
+        for usable, method, reason, quality, direct in [
+            (False, "local", "ok", .9, None), (True, "fixed", "ok", .9, None),
+            (True, "lost", "ok", .9, None), (True, "local", "split", .9, None),
+            (True, "local", "ok", None, None), (True, "local", "ok", .49, None),
+            (True, "advance", "ok", .9, .95), (True, "local", "ok", .9, 0.),
+        ]:
+            tracker.usable, tracker.method, tracker.reason = usable, method, reason
+            tracker.local_quality, tracker.direct_quality = quality, direct
+            tracker.audit_reference(bg)
+            self.assertEqual(tracker.direct_quality, direct)
+        tracker.fixed.measure.assert_not_called()
+        tracker.method, tracker.direct_quality = "advance", None
+        tracker.audit_reference(bg)
+        tracker.fixed.measure.assert_called_once_with(bg)
+
     def test_signed_candidates_survive_disagreement_and_reset_each_frame(self):
         bg = background(19)
         tracker = AdaptiveTracker(bg)

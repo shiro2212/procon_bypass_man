@@ -17,7 +17,7 @@ LIMITS = (3,3,3,3,6,6,3,6,6,3,3,3)
 COMMAND = dict(zip(IDS,ORDER))
 LIMIT = dict(zip(IDS,LIMITS))
 FIELDS = ("id","command","planned","reports","gyro_ms","hold_ms",
-          "height","late","cross","spread","reason")
+          "height","late","cross","spread","reason","hold_gap","late_gap")
 
 
 def label(key):
@@ -26,9 +26,43 @@ def label(key):
     return f"{key} {direction} {LIMIT[key]}件"
 
 
+def reference_gaps(frames):
+    """Audit the vertical displacement with simultaneous initial-frame fits.
+
+    Both fits have their own zero point. Compare only frames observed by
+    both methods, with enough independent timestamps in each window.
+    """
+    def window(lo, hi):
+        pairs = []
+        for frame in frames:
+            if not lo <= frame.t <= hi or frame.quality < .5 or frame.reason != "ok":
+                continue
+            _, local_y, lq, _, fixed_y, fq = frame.candidates
+            if any(x is None or not np.isfinite(x) for x in (local_y, lq, fixed_y, fq)):
+                continue
+            if .5 <= lq <= 1 and .5 <= fq <= 1 and frame.method in ("local", "advance"):
+                pairs.append((frame.t, local_y-fixed_y))
+        if len(pairs) < 3 or pairs[-1][0]-pairs[0][0] < .20:
+            return None
+        return [d for _,d in pairs]
+
+    pre = window(-.85, -.03)
+    if pre is None:
+        return None, None
+    offset = median(pre)
+
+    def gap(start, stop):
+        values = window(start, stop)
+        if values is None:
+            return None
+        return float(median(abs(v-offset) for v in values))
+    return gap(.90, 1.35), gap(3.40, 4.10)
+
+
 def sample(key, frames, width):
     row = dict(id=key,command=COMMAND[key],planned=LIMIT[key],reports=None,
                gyro_ms=None,hold_ms=None,height=None,late=None,cross=None,spread=None,trace=[],reason="")
+    row["hold_gap"], row["late_gap"] = reference_gaps(frames)
     def reject(message):
         return dict(row,reason=message)
 
@@ -112,6 +146,12 @@ def matched(rows,line):
             for r,(_,n,ms,hold,flag) in zip(rows,checks)]
 
 
+def checked(row, phase, width):
+    gap = row[phase+"_gap"]
+    limit = 1. if phase=="late" else 3.
+    return gap is not None and gap <= limit*width/1920.
+
+
 def summarize(rows,width,paired):
     if (tuple(r["id"] for r in rows)!=IDS or
             any((COMMAND[r["id"]],LIMIT[r["id"]])!=(r["command"],r["planned"]) for r in rows)):
@@ -131,6 +171,8 @@ def summarize(rows,width,paired):
         lines.append("対照の不足または揺れのため方向の判定は保留。")
     else:
         lines.append(f"縦の判定幅 ±{bound:.2f}px。各方向を正として集計。")
+    if paired and all("中断" in r["reason"] for r in rows):
+        lines.append("全試行が中断扱いです。Piの十字右の回数と試験書込なしの回数を先に確認してください。")
     for limit in (3,6):
         for sign,name in ((1,"上"),(-1,"下")):
             g=[r for r in active if r["command"]*sign>0 and r["planned"]==limit]
@@ -143,8 +185,12 @@ def summarize(rows,width,paired):
             if g:
                 a=median(sign*r["height"] for r in g)
                 b=median(sign*r["late"] for r in g)
-                desc+=f"　保持 {a:+.2f}px　終盤 {b:+.2f}px"
+                hold_note = "" if all(checked(r,"hold",width) for r in g) else "（参考）"
+                tail = (f"{b:+.2f}px" if all(checked(r,"late",width) for r in g)
+                        else "保留")
+                desc+=f"　保持 {a:+.2f}px{hold_note}　終盤 {tail}"
             lines.append(desc)
+    lines.append("固定した初期画像との照合不足や推定のずれがある場合、保持量は参考、終盤の残りは保留。")
     if len(active)!=12:
         lines.append("除外　"+"　".join(r["id"]+" "+r["reason"] for r in rows if r["reason"]))
     lines.append("保持と終盤はMacの押す合図から0.90〜1.35秒と3.40秒以降の中央値。実際の押下・解除の時刻は未同期。終盤も動いている可能性があります。入力遅延は未計測。")
@@ -167,12 +213,19 @@ def save(folder,rows,size,paired=False):
           '<section><h2>試行ごとの記録</h2>',
           f'<p>上を正、下を負とした縦変位。軌跡は共通の±{extent:.1f}px。縦線は押す合図。</p>',
           '<p>角速度区間と加速度のみの保持区間はPi受信時刻から集計。対照は加算なし。</p>',
-          '<div class="scroll"><table><thead><tr><th>指令</th><th>保持 px</th><th>終盤 px</th><th>角速度区間 ms</th><th>保持区間 ms</th><th>軌跡</th><th>採否</th></tr></thead><tbody>']
+          '<p>保持と終盤の数値は追跡の推定値。「差」は初期画像との直接照合と追跡のずれの中央値。'
+          '参考・保留の数値は確定値に使わない。採否は試行全体の基本判定。</p>',
+          '<div class="scroll"><table><thead><tr><th>指令</th><th>保持 px</th><th>終盤 px</th><th>角速度区間 ms</th><th>保持区間 ms</th><th>保持の差 px</th><th>終盤の差 px</th><th>軌跡</th><th>採否</th></tr></thead><tbody>']
     for r in rows:
         values=[]
         for key in ("height","late","gyro_ms","hold_ms"):
             v=r[key]
             values.append("—" if v is None else f"{v:+.2f}" if key in ("height","late") else str(v))
+        for i,phase in enumerate(("hold","late")):
+            gap = r[phase+"_gap"]
+            values.append("—" if gap is None else f"{gap:.2f}")
+            if values[i] != "—" and not checked(r,phase,size[0]):
+                values[i] += " 参考" if phase=="hold" else " 保留"
         html.append(f'<tr><th>{escape(label(r["id"]))}</th>'+''.join(f'<td>{s}</td>' for s in values)
                     +f'<td>{_trace(r["trace"],extent)}</td><td>{escape(r["reason"] or "有効")}</td></tr>')
     html.append("</tbody></table></div></section></main></body></html>")
@@ -184,10 +237,9 @@ def save(folder,rows,size,paired=False):
 def run_vertical(collect,source,folder,tracker_factory,tell,clock):
     rows=[]
     def complete(key,frames,width):
-        r=sample(key,frames,width)
-        rows.append(r)
-        status=r["reason"] or f'保持 {r["height"]:+.2f}px　終盤 {r["late"]:+.2f}px'
-        tell(f"     {key} {status}")
+        # Keep the release instruction visible until the next actual cue.
+        # Extra lines before the cue can prompt a premature press.
+        rows.append(sample(key,frames,width))
     _,(h,w),_,_=collect(source,folder,tracker_factory,tell,clock,IDS,label,complete,vertical=True)
     return save(folder,rows,(w,h))
 

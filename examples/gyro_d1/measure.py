@@ -213,7 +213,9 @@ def collect(source, folder, tracker_factory, tell, clock, order, label, complete
                          "relative_pts_s", "background_dx_px", "background_dy_px", "quality", "drops",
                          "method", "reason", "anchor_count", "direct_error_px", *CANDIDATES])
         for number, trial in enumerate(order, 1):
-            tell(f"[D1] {number}/{len(order)}  {label(trial)}  待機")
+            # Do not print a second, number-bearing cue just before a V press.
+            if not vertical:
+                tell(f"[D1] {number}/{len(order)}  {label(trial)}  待機")
             # Each trial has its own independent starting frame to avoid drift across
             # trials. Discard no frames between this reference and the tail.
             start, received, image = checked_frame(source, last, shape)
@@ -224,10 +226,20 @@ def collect(source, folder, tracker_factory, tell, clock, order, label, complete
             frames = [Frame(start, received, 0, 0, 1, source.dropped)]
             cue_pts = None
             released = False
+            audit = getattr(tracker, "audit_reference", None) if vertical else None
+            last_probe = -float("inf")
             while cue_pts is None or last - cue_pts < post:
                 pts, received, image = checked_frame(source, last, shape)
                 last = pts
                 dx, dy, q = tracker.measure(image)
+                # Log extra direct-reference estimates only during stable parts
+                # of the vertical experiment. Never replace a tracking result.
+                if audit is not None and pts - last_probe >= .12:
+                    rel = pts - cue_pts if cue_pts is not None else None
+                    if (rel is None and pts-start <= .70 or
+                            rel is not None and (.90 <= rel <= 1.35 or rel >= 3.40)):
+                        audit(image)
+                        last_probe = pts
                 frames.append(Frame(pts, received, dx, dy, q, source.dropped,
                                     method=getattr(tracker, "method", "fixed"),
                                     reason=getattr(tracker, "reason", "ok" if q >= .5 else "fixed"),
@@ -241,11 +253,11 @@ def collect(source, folder, tracker_factory, tell, clock, order, label, complete
                         raise RuntimeError("映像の処理が追いつきません。ほかの録画アプリを終了してください。")
                     cue_pts = pts
                     cue_mono = clock()
-                    instruction = "十字キー右を押し続ける" if vertical else "十字キー右を1回、約0.4秒で離す"
+                    instruction = f"十字キー右を押し続ける　{label(trial)}" if vertical else "十字キー右を1回、約0.4秒で離す"
                     tell(f"\033[1;32m  ▶ 押す  {number}/{len(order)}　{instruction}\033[0m")
                 elif cue_pts is not None and not released and last - cue_pts >= release_at:
                     if vertical:
-                        tell("\033[1;33m  ■ 離す　十字キー右を離して待機\033[0m")
+                        tell("\033[1;33m  ■ 離す　次の緑の合図まで待機\033[0m")
                         if clock() - received > .20 or last - cue_pts > release_at + .15:
                             raise RuntimeError("離す合図が遅れました。")
                     else:
@@ -324,6 +336,7 @@ def main():
         from vertical import run_vertical
         print("縦12回。Piの --vertical を起動し、2秒静置後のV01の案内を待ってください。")
         print("緑の「押す」で十字キー右を押し続け、黄色の「離す」で離します。補正なしでも同じ操作です。")
+        print("緑1回につき押下は1回。早く離しても押し直さず次の緑を待ちます。")
         print("合図が止まったらすぐに離し、両方でCtrl+C。")
     elif screening:
         from low_strength import run_low

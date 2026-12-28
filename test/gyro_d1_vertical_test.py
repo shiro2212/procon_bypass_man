@@ -33,9 +33,11 @@ class Source:
         self.n = self.dropped = self.amplitude = 0
         self.cue = -500
         self.holds = []
+        self.messages = []
         self.order = iter(zip(v.ORDER, v.LIMITS))
 
     def tell(self, msg):
+        self.messages.append(msg)
         if "▶" in msg:
             c, limit = next(self.order)
             self.cue = self.n
@@ -117,6 +119,13 @@ class VerticalTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             lines = v.run_vertical(collect,source,path,tracker,source.tell,source.clock)
+            # Nothing new is printed between release and the real green cue.
+            cues = source.messages[2:]
+            self.assertEqual(len(cues), 24)
+            for j, key in enumerate(v.IDS):
+                self.assertIn("▶ 押す",cues[2*j])
+                self.assertIn(key,cues[2*j])
+                self.assertIn("■ 離す",cues[2*j+1])
             self.assertEqual(len(source.holds),12)
             self.assertTrue(all(1.55<=t<1.57 for t in source.holds))
             self.assertIn("Pi未照合",lines[0])
@@ -124,12 +133,49 @@ class VerticalTest(unittest.TestCase):
             result = v.save(path,rows,size,True)
             self.assertIn("有効 12/12",result[0],str(result))
             self.assertEqual(sum("指定方向 2/2" in s for s in result),4)
-            self.assertIn("V12", (path/"matched.html").read_text())
+            html = (path/"matched.html").read_text()
+            self.assertIn("V12",html)
+            self.assertIn("<th>角速度区間 ms</th><th>保持区間 ms</th><th>保持の差 px</th>",html)
+            self.assertIn("<td>42</td><td>1400</td>",html)
             with self.assertRaises(FileExistsError):
                 v.save(path,rows,size,True)
             for r in rows:
+                if tracker is not SyntheticTracker:
+                    self.assertTrue(v.checked(r,"hold",size[0]),r["id"])
+                    self.assertTrue(v.checked(r,"late",size[0]),r["id"])
                 self.assertAlmostEqual(r["height"],np.sign(r["command"])*4*r["planned"],delta=.3)
                 self.assertAlmostEqual(r["late"],0,delta=.3)
+
+    def test_reference_gap_and_global_abort(self):
+        def audited(drift):
+            frames = view(20, 1.)
+            for f in frames:
+                # Each method has an independent origin. Only a change
+                # relative to its own baseline must affect the check.
+                fixed = f.y+3-(drift if f.t>=3.4 else 0)
+                f.method = "local"
+                f.candidates = (0.,f.y,.95,0.,fixed,.80)
+            return frames
+
+        for delta in (0, 1., 1.4):
+            r = v.sample("V02",audited(delta),1920)
+            self.assertAlmostEqual(r["hold_gap"],0)
+            self.assertAlmostEqual(r["late_gap"],delta)
+            self.assertEqual(v.checked(r,"late",1920),delta <= 1)
+            self.assertEqual(r["height"],20)
+            self.assertEqual(r["late"],1.)
+            self.assertFalse(r["reason"])
+        sparse = audited(0)
+        for f in sparse:
+            if f.t>3.50:
+                f.candidates = (0.,f.y,.95,None,None,0)
+        self.assertEqual(v.reference_gaps(sparse),(0.,None))
+        raw = [v.sample(k,view(c/10),1920) for k,c in v.COMMAND.items()]
+        line = "D1縦 " + " ".join(x+"中断" for x in LINE.split()[1:])
+        flags = v.matched(raw,line)
+        self.assertTrue(all(r["reason"] for r in flags))
+        self.assertIn("十字右","".join(v.summarize(flags,1920,True)))
+        self.assertEqual(sum("終盤 保留" in msg for msg in v.summarize(raw,1920,False)),4)
 
     def test_collection(self):
         self.exercise(Source(),SyntheticTracker)

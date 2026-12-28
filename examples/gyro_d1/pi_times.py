@@ -1,4 +1,4 @@
-"""Read-only, stdlib-only timestamp extraction for an active D0 horizontal log."""
+"""Read D0 timestamps. Only GATES can publish to a pinned diagnostic FIFO."""
 import os
 from pathlib import Path
 import re
@@ -18,7 +18,7 @@ def _need(ok, message=_BAD):
         raise ValueError(message)
 
 
-def open_current(root=None):
+def open_current(root=None, *, gate=False):
     """Select once, never follow a new path midway through a measurement."""
     root = Path.home() / "pbm-gyro-logs" if root is None else Path(root)
     try:
@@ -38,14 +38,104 @@ def open_current(root=None):
             try:
                 actual = os.fstat(fd)
                 _need(stat.S_ISREG(actual.st_mode) and os.path.samestat(chosen, actual))
-                return os.fdopen(fd, "rb")
+                stream = os.fdopen(fd, "rb")
             except BaseException:
                 os.close(fd)
+                raise
+            if not gate:
+                return stream
+            try:
+                return stream, GatePipe(directory, name, stream)
+            except BaseException:
+                stream.close()
                 raise
         finally:
             os.close(directory)
     except OSError:
         raise ValueError("Piの水平試験ログを開けません。") from None
+
+
+class GatePipe:
+    """A pinned, measurement-only FIFO. Never open a file for writing.
+
+    The directory, log and FIFO must still designate the same sibling pair
+    when a one-shot request arrives. The downstream process rechecks both
+    release and expiry on an actual controller report.
+    """
+    def __init__(self, directory, name, stream):
+        self.name, self.stream = name, stream
+        self.directory = os.dup(directory)
+        self.fd = None
+        self.attempted = set()
+        self.queued = {}
+        self.ticket = None
+        try:
+            chosen = self._fifo()
+            self.fd = os.open(name+".gate", os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
+                              dir_fd=self.directory)
+            self._verify(chosen)
+        except (OSError, ValueError):
+            self.close()
+            raise ValueError("Piの試験用パイプを確認できません。専用の測定モードを起動してください。") from None
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+        if self.directory is not None:
+            os.close(self.directory)
+            self.directory = None
+
+    def _fifo(self):
+        entry = os.stat(self.name+".gate", dir_fd=self.directory, follow_symlinks=False)
+        _need(stat.S_ISFIFO(entry.st_mode) and stat.S_IMODE(entry.st_mode)==0o600
+              and entry.st_uid==os.geteuid() and entry.st_nlink==1)
+        return entry
+
+    def _verify(self, chosen):
+        f = os.fstat(self.fd)
+        _need(stat.S_ISFIFO(f.st_mode) and stat.S_IMODE(f.st_mode)==0o600
+              and f.st_uid==os.geteuid() and f.st_nlink==1 and os.path.samestat(chosen, f))
+        log = os.stat(self.name, dir_fd=self.directory, follow_symlinks=False)
+        _need(stat.S_ISREG(log.st_mode) and log.st_uid==os.geteuid() and
+              os.path.samestat(os.fstat(self.stream.fileno()), log))
+
+    def observe(self, result):
+        self.ticket = result.copy() if result["held"] else None
+
+    def forward(self, cursor, index, direction, expiry_us, read_us, clock):
+        previous, self.ticket = self.ticket, None
+        queued = False
+        if (cursor.gate and cursor.stream is self.stream and previous and
+                previous["index"]==index and index not in self.attempted and
+                type(index) is int and direction in ("R","L") and type(expiry_us) is int):
+            self.attempted.add(index)
+            if (previous["stop_us"]+100000 <= previous["reply_us"] <= read_us
+                    < expiry_us <= previous["reply_us"]+50000):
+                check = cursor.check(index, read_us, clock)
+                if (check["held"] and check["stop_us"]==previous["stop_us"]
+                        and "gate_dir" not in cursor.events[-1]):
+                    start = cursor.events[-1]["read_us"]
+                    message = f"G1 {start} {expiry_us} {direction}\n".encode("ascii")
+                    try:
+                        self._verify(self._fifo())
+                        if (self.stream.seek(0, os.SEEK_END)==cursor.offset
+                                and check["reply_us"] <= clock() < min(expiry_us, start+700000)):
+                            queued = os.write(self.fd, message)==len(message)
+                            if queued:
+                                self.queued[index] = direction, read_us, expiry_us
+                    except (OSError, ValueError):
+                        # Missing reader, backpressure, or a replaced path. No retry.
+                        queued = False
+        return dict(index=index,queued=queued,read_us=read_us,reply_us=clock())
+
+    def verify_markers(self, events):
+        for index, event in enumerate(events, 1):
+            if "gate_dir" in event:
+                _need(index in self.queued, _PRESS)
+                direction, read_us, expiry_us = self.queued[index]
+                _need(event["gate_dir"]==direction and
+                      read_us <= event["gate_write_us"] < expiry_us, _PRESS)
 
 
 def _snapshot(stream, offset=0, budget=512*1024):
@@ -104,8 +194,9 @@ class HeldReader:
     END independently replays the entire session. Never cache a positive
     answer across a release, short read, stale sample or parsing failure.
     """
-    def __init__(self, stream):
+    def __init__(self, stream, *, gate=False):
         self.stream = stream
+        self.gate = gate
         self.events = []
         self.session = None
         self.seq = self.offset = self.last_read = self.last_write = self.idle_errors = 0
@@ -139,7 +230,7 @@ class HeldReader:
                     read_us=read_us, reply_us=reply_us)
 
 
-def extract(stream, *, initial=False, stops=False, cursor=None):
+def extract(stream, *, initial=False, stops=False, cursor=None, gate=False):
     """Export successful USB timestamps only. No raw input leaves the Pi.
 
     A stop can precede physical release. In stops mode, record both USB
@@ -148,9 +239,10 @@ def extract(stream, *, initial=False, stops=False, cursor=None):
     times of the same first report with the physical button up.
     The top-level last_us always denotes the latest controller read.
     """
+    _need(not gate or stops)
     if cursor is not None:
-        _need(initial and stops and stream is cursor.stream and not cursor.offset)
-    state = cursor if cursor is not None else HeldReader(stream)
+        _need(initial and stops and stream is cursor.stream and not cursor.offset and cursor.gate==gate)
+    state = cursor if cursor is not None else HeldReader(stream,gate=gate)
     _scan(state, initial=initial, stops=stops)
     _need(state.idle_seen and state.last_read and state.phase == "idle" and
           len(state.events) == (0 if initial else len(_ORDER)), _PRESS)
@@ -232,7 +324,14 @@ def _scan(state, *, initial, stops, budget=512*1024):
                         e.update(release_read_us=read, release_us=write)
                 phase = "held" if down else "idle"
             elif phase == "held":
-                _need(event == ("held" if down else "idle"), _PRESS)
+                if state.gate and event in ("gate_r","gate_l"):
+                    _need(stops and down and state.eligible and _tabletop(raw,output) and
+                          e["count"]==limit and "gate_dir" not in e and
+                          not idle_errors and e["stop_us"]+100000 <= read <= write <= e["read_us"]+700000
+                          and write-read <= 10000, _PRESS)
+                    e.update(gate_dir=event[-1].upper(),gate_read_us=read,gate_write_us=write)
+                else:
+                    _need(event == ("held" if down else "idle"), _PRESS)
                 if not down:
                     if stops:
                         e.update(release_read_us=read, release_us=write)

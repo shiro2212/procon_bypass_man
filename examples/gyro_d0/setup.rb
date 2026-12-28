@@ -13,6 +13,10 @@ module GyroD0
   end
 
   def self.options(args)
+    if args.include?("--gate-test")
+      raise ArgumentError, "--gate-test は単独で使用してください" unless args == ["--gate-test"]
+      return Plan.new(horizontal: true)
+    end
     (SERIES_BY_FLAG.keys + %w[--horizontal --d0-check --pitch-ab]).each do |flag|
       next unless args.include?(flag)
       raise ArgumentError, "#{flag} は単独で使用してください" unless args.size == 1

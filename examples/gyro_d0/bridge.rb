@@ -59,7 +59,9 @@ module GyroD0
 
     def initialize(plan, shared: -> { BlueGreenProcess::SharedVariable.instance.data },
                    clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :microsecond) },
-                   log: STDERR, wait: Bridge.method(:wait_for_port))
+                   log: STDERR, wait: Bridge.method(:wait_for_port), gate: nil)
+      raise ArgumentError, "D2試験は水平試験のみです。" if gate && !plan.horizontal
+      @gate = gate
       @pulse = Pulse.new(plan)
       @plan, @wait = plan, wait
       @clock, @shared, @log = clock, shared, log
@@ -69,6 +71,7 @@ module GyroD0
     def receive(raw)
       @read_us = @clock.call
       @raw = raw.dup.freeze
+      @candidate = nil
       @result = @written = @ended = @wait_deadline = nil
       @attempts, @cause, @disposition = 0, "-", :no_write
       data = @shared.call
@@ -87,6 +90,7 @@ module GyroD0
       return @written if @result
       @result = transform(base)
       packet = @result.bytes
+      @candidate = @gate.poll(@state, @raw, @result, @read_us, @clock) if @gate
       begin
         @attempts += 1
         @written = yield packet
@@ -118,6 +122,7 @@ module GyroD0
         @result = Pulse::Result.new(@raw, :no_write, 0, 0)
       end
       unless Pulse.report?(@raw)
+        @state.delete("d2_gate") if @gate
         if @raw.getbyte(0) == 0x30 && !@format_warning
           @format_warning = true
           @log.write_nonblock("[D0] 未対応の0x30長 #{@raw.bytesize} バイト。補正なし。\n", exception: false)
@@ -132,8 +137,12 @@ module GyroD0
                  "short"
                end
       dropped = @state["dropped"].to_i
+      event = @result.event
+      if @gate
+        event = @gate.record(@state, @result, @read_us, @ended, status == "ok", @candidate)
+      end
       fields = ["D0", @session, @seq, @read_us, @ended || @clock.call, @written || -1,
-              status, @result.event, @result.dy, @result.dz, @raw.unpack1("H*"),
+              status, event, @result.dy, @result.dz, @raw.unpack1("H*"),
               @result.bytes.unpack1("H*"), dropped, @attempts, @cause, @disposition]
       fields << @result.pitch if @result.pitch
       line = fields.join(",") << "\n"

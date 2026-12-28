@@ -12,7 +12,8 @@ end
 
 # A separate unprivileged consumer. Never persist unrelated PBM messages.
 STDOUT.sync = true
-horizontal = ARGV[1] == "--horizontal"
+gate = ARGV[1] == "--gate-test"
+horizontal = gate || ARGV[1] == "--horizontal"
 series = GyroD0::SERIES_BY_FLAG[ARGV[1]]
 vertical = series == GyroD0::Vertical
 File.open(ARGV.fetch(0), "ab") do |log|
@@ -61,7 +62,9 @@ File.open(ARGV.fetch(0), "ab") do |log|
         prompt = vertical ? series::PROMPT : "毎回Macの合図を待ち、十字キー右だけを約0.4秒押して離します。"
         puts "[D1] #{series::TITLE}#{series::ORDER.size}回。次は #{series.label(1)}。#{prompt}"
       elsif horizontal
-        puts "[D0] 水平6回。次は #{check_name(1, true)}。毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"
+        prompt = gate ? "Macの緑で十字キー右を押し、黄色で離します。追加補正は記録のみ。" :
+          "毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"
+        puts "[D0] 水平6回。次は #{check_name(1, true)}。#{prompt}"
       elsif ARGV[1] == "--d0-check"
         puts "[D0] 次は #{check_name(1)}。十字キー右を約1.5秒押して離す。次まで2秒待ちます。"
       else
@@ -173,6 +176,8 @@ File.open(ARGV.fetch(0), "ab") do |log|
     state = "#{label} #{state}" if pitch
     if edge || (success && event == "start")
       puts "[D0] ##{seq} #{edge ? '十字右 ' : ''}#{state}  GY=#{dy} GZ=#{dz}  USB=#{usb}#{detail}"
+    elsif gate && success && %w[gate_r gate_l].include?(event)
+      puts "[D2] ##{seq} 追加候補 #{event == 'gate_r' ? '右' : '左'} を受理。記録のみ。"
     elsif (series || horizontal) && success && event == "timeout"
       next # The pulse normally ends while the operator is still holding right.
     elsif !success || %w[imu stale gap fault retry].include?(event) ||

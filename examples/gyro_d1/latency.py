@@ -1,4 +1,4 @@
-"""Read-only D1 clock alignment and first-motion latency, for standalone tabletop runs."""
+"""D1 timing and D2 tabletop trials. Only --gate-test sends diagnostic labels."""
 import argparse
 import csv
 from datetime import datetime
@@ -28,7 +28,8 @@ COLUMNS = ("id", "trial", "count", "pi_ms", "usb_to_capture_ms", "read_to_captur
 
 class Survey:
     """One owner of the SSH stream at a time. No network wait on the capture thread."""
-    def __init__(self, link, clock=time.monotonic):
+    def __init__(self, link, clock=time.monotonic, gate=None):
+        self.gate, self.prime, self.forward = gate, {}, {}
         self.clock = clock
         self.requests = queue.Queue(maxsize=1)
         self.acks = {}
@@ -38,9 +39,16 @@ class Survey:
         self.middle = []
         self.worker = threading.Thread(target=self._run, daemon=True)
 
-    def request(self, index, frame):
+    def prepare(self, index):
+        if self.gate and index in self.gate.PRIME:
+            try:
+                self.requests.put_nowait((index,None,None))
+            except queue.Full:
+                raise RuntimeError("事前通信が遅れています。") from None
+
+    def request(self, index, frame, decision=None):
         try:
-            self.requests.put_nowait((index,frame))
+            self.requests.put_nowait((index,frame,decision))
         except queue.Full:
             raise RuntimeError("押下状態の照会が遅れています。") from None
 
@@ -52,11 +60,19 @@ class Survey:
                     job = self.requests.get(timeout=max(0., next_probe-time.monotonic()))
                     if job is None:
                         return
-                    index, frame = job
+                    index, frame, decision = job
+                    key = IDS[index-1]
+                    if frame is None:
+                        self.prime[key] = self.link.probes(1)[0]
+                        continue
                     sent = self.clock()
                     if 0 <= sent-frame <= .030:
                         ack = self.link.check_held(index)
-                        self.acks[IDS[index-1]] = dict(ack,send=sent,back=self.clock())
+                        self.acks[key] = dict(ack,send=sent,back=self.clock())
+                        if self.gate:
+                            msg = self.gate.forward(self.link,self.clock,index,frame,decision,self.acks[key])
+                            if msg is not None:
+                                self.forward[key] = msg
                     continue
                 except queue.Empty:
                     pass
@@ -205,7 +221,11 @@ def replay(folder):
     if "shadow_px" in data:
         if size != (1920,1080):
             raise ValueError("D2の判定には1920×1080が必要です。")
-        return rows,target_module("shadow").describe(rows,data,groups,bounds)
+        valid = set()
+        lines = target_module("shadow").describe(rows,data,groups,bounds,valid)
+        if "gate_test" in data:
+            lines.extend(target_module("gate").describe(data,bounds,valid))
+        return rows,lines
     if "targets_px" in data:
         if size != (1920,1080):
             raise ValueError("D2の距離比較には1920×1080が必要です。")
@@ -234,7 +254,9 @@ def save(folder, data):
 
 
 def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
-            taps=False, require_clean=False, targets=False, shadow=False):
+            taps=False, require_clean=False, targets=False, shadow=False, gate_test=False):
+    gate = target_module("gate") if gate_test else None
+    shadow = shadow or gate_test
     if sum((taps,targets,shadow))>1:
         raise ValueError("短押しと距離比較は同時に使用できません。")
     plan = target_module() if targets or shadow else None
@@ -242,7 +264,10 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
     if targets or shadow:
         require_clean = True
     stops = taps or targets or shadow
-    first = link.snapshot(True,taps=True) if stops else link.snapshot(True)
+    if gate_test:
+        first = link.snapshot(True,taps=True,gate=True)
+    else:
+        first = link.snapshot(True,taps=True) if stops else link.snapshot(True)
     if first["idle_errors"]:
         warning = f'Piの開始前にUSB書込失敗が{first["idle_errors"]}件。セッション全体は保留。'
         if require_clean:
@@ -253,7 +278,7 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
     preflight(before)
     if first["last_us"]*1000 >= before[0][1]:
         raise ValueError("Piのログ時刻が時計照合より新しくなっています。")
-    with Survey(link,clock) as survey, camera as source:
+    with Survey(link,clock,gate) as survey, camera as source:
         observer = model.Watch(survey,clock) if shadow else None
         class Guard:
             @property
@@ -281,6 +306,8 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
                     distances = model.PLAN if shadow else plan.PLAN
                     action += "　目標 " + plan.label(distances[cue_index])
                     cue_index += 1
+                    if gate_test:
+                        survey.prepare(cue_index)
                 msg=msg.replace("十字キー右を1回、約0.4秒で離す", action)
             elif msg.strip()=="離して待機":
                 if taps:
@@ -300,6 +327,8 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
         data["targets_px"] = list(plan.PLAN)
     if shadow:
         data.update(shadow_px=list(model.PLAN),observations=observer.decisions,acks=survey.acks)
+    if gate_test:
+        data.update(gate_test=1,prime=survey.prime,forward=survey.forward)
     return save(folder,data)
 
 
@@ -311,6 +340,7 @@ def main():
     mode.add_argument("--replay",type=Path)
     parser.add_argument("--ssh",metavar="USER@HOST")
     style=parser.add_mutually_exclusive_group()
+    style.add_argument("--gate-test",action="store_true",help="D2 判定をPiに渡して受理を記録。追加操作なし")
     style.add_argument("--shadow",action="store_true",help="D2 補正要否と押下を照合、追加操作なし")
     style.add_argument("--targets",action="store_true",help="D2 水平の単発距離比較、開始時USB失敗で中止")
     style.add_argument("--tap",action="store_true",help="短く押して離す試験。解除と時間上限を別集計")
@@ -319,6 +349,8 @@ def main():
     args=parser.parse_args()
     if args.require_clean and not args.live:
         parser.error("--require-clean は --live でのみ指定できます。")
+    if args.gate_test and not args.live:
+        parser.error("--gate-test は --live でのみ指定できます。")
     if args.shadow and not args.live:
         parser.error("--shadow は --live でのみ指定できます。")
     if args.targets and not args.live:
@@ -332,6 +364,8 @@ def main():
         return
     if not args.ssh:
         parser.error("--ssh でいつもの接続先を指定してください。")
+    if args.gate_test:
+        print("[D2] 試し撃ち専用。Piに方向候補と期限を送ります。追加の操作は出しません。")
     print("[D1] SSHで時刻を確認します。Piの時計と設定は変更しません。")
     with Link(command(args.ssh)) as link:
         print(f"[D1] SSH時刻照合OK　最短往復 {preflight(link.probes()):.2f}ms")
@@ -341,7 +375,10 @@ def main():
         from adaptive import AdaptiveTracker
         from capture import LiveCapture
         cv2.setNumThreads(2)
-        print("Piで --horizontal を新規起動。2秒静置し「水平6回。次は 1/6」を待ちます。")
+        if args.gate_test:
+            print("[D2] Piで --gate-test を新規起動。2秒間静置し初回の案内を待ちます。")
+        else:
+            print("Piで --horizontal を新規起動。2秒静置し「水平6回。次は 1/6」を待ちます。")
         if args.shadow:
             print("[D2] 感度＋4、1920×1080。2周目は判定用の目標だけ変更。追加補正は出しません。")
         if args.targets:
@@ -357,7 +394,7 @@ def main():
         folder=Path(tempfile.mkdtemp(prefix=datetime.now().strftime("d1-latency-%Y%m%d-%H%M%S-"),dir=root))
         print("[D1] 数値の保存先",folder)
         lines=capture(link,folder,LiveCapture(),AdaptiveTracker,lambda s: print(s,flush=True),
-                      taps=args.tap,require_clean=args.require_clean,targets=args.targets,shadow=args.shadow)
+                      taps=args.tap,require_clean=args.require_clean,targets=args.targets,shadow=args.shadow,gate_test=args.gate_test)
     print(*lines,sep="\n")
     print("時刻照合終了。十字キーを離してPiでCtrl+C、終了集計を確認してください。")
 

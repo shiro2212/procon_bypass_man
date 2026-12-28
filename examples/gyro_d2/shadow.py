@@ -1,5 +1,5 @@
-"""D2 shadow feedback. The network carries only an index and timing checks.
-No commands, files, HID or PBM control on the Pi.
+"""D2 shadow feedback. Default: index and timing checks only.
+The optional gate records a direction on the Pi, with no extra HID output.
 """
 from math import isfinite
 from statistics import mean, median
@@ -108,7 +108,7 @@ class Watch:
         result["at"] = self.clock()
         self.decisions[key] = result
         if 0 <= result["at"]-result["frame"] <= .025:
-            self.survey.request(KEYS.index(key)+1, result["frame"])
+            self.survey.request(KEYS.index(key)+1, result["frame"], result["decision"])
 
 
 def check(record, ack, event, stop, start, release, index):
@@ -130,7 +130,7 @@ def check(record, ack, event, stop, start, release, index):
     return ""
 
 
-def describe(rows, data, groups, bounds):
+def describe(rows, data, groups, bounds, valid=None):
     if (tuple(data["shadow_px"])!=PLAN or data["version"]!=2 or "targets_px" in data
             or tuple(groups)!=KEYS or len(rows)!=12):
         raise ValueError("D2の判定試験の形式が不正です。")
@@ -138,6 +138,8 @@ def describe(rows, data, groups, bounds):
     if not set(observations) <= set(KEYS) or not set(acks) <= set(observations):
         raise ValueError("試行番号が不正です。")
     lines=["D2 追加補正の要否　試験番号だけをPiへ照会。追加出力なし。"]
+    if "gate_test" in data:
+        lines=["D2 追加補正の要否　方向候補の伝達と受理を検査。追加出力なし。"]
     errors, agree, trips, ages = [],0,[],[]
     for index,(key,target,row,event) in enumerate(zip(KEYS,PLAN,rows,data["pi"]["events"]),1):
         guess = observations.get(key)
@@ -171,6 +173,8 @@ def describe(rows, data, groups, bounds):
         end = row["endpoint_px"]*(1 if target>0 else -1)
         actual = classify(target-end)
         agree += actual == guess["decision"]
+        if valid is not None and actual == guess["decision"]:
+            valid.add(key)
         errors.append(abs(guess["x"]-end))
         trips.append(1000*(ack["back"]-ack["send"]))
         ages.append(1000*(ack["back"]-guess["frame"]))

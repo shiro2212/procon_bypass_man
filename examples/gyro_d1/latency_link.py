@@ -18,7 +18,10 @@ import time
 
 def snapshot(log, initial):
     t = time.monotonic_ns()//1000
-    result = extract(log, initial=initial, stops=stops, cursor=cursor if initial else None)
+    result = extract(log, initial=initial, stops=stops, cursor=cursor if initial else None,
+                     gate=pipe is not None)
+    if not initial and pipe is not None:
+        pipe.verify_markers(result["events"])
     if not t-300000 <= result["last_us"] <= time.monotonic_ns()//1000:
         raise ValueError("Piのログが古いか更新停止中です。水平試験を先に起動してください。")
     return result
@@ -28,6 +31,7 @@ def send(value):
 
 stream = None
 cursor = None
+pipe = None
 stops = False
 send({"ready":1})
 for prompt in sys.stdin.buffer:
@@ -35,14 +39,24 @@ for prompt in sys.stdin.buffer:
     try:
         if prompt == b"CLOCK\n":
             send([received, time.monotonic_ns()])
-        elif prompt in (b"BEGIN\n",b"TAPS\n") and stream is None:
-            stops = prompt == b"TAPS\n"
-            stream = open_current()
+        elif prompt in (b"BEGIN\n",b"TAPS\n",b"GATES\n") and stream is None:
+            stops = prompt != b"BEGIN\n"
+            if prompt == b"GATES\n":
+                stream, pipe = open_current(gate=True)
+            else:
+                stream = open_current()
             if stops:
-                cursor = HeldReader(stream)
+                cursor = HeldReader(stream,gate=pipe is not None)
             send(snapshot(stream, True))
         elif cursor is not None and re.fullmatch(rb"HELD ([1-9]|1[0-2])\n", prompt):
-            send(cursor.check(int(prompt[5:]), received//1000, lambda: time.monotonic_ns()//1000))
+            result = cursor.check(int(prompt[5:]), received//1000, lambda: time.monotonic_ns()//1000)
+            if pipe is not None:
+                pipe.observe(result)
+            send(result)
+        elif pipe is not None and re.fullmatch(rb"GATE ([1-9]|1[0-2]) [RL] [1-9][0-9]{0,18}\n", prompt):
+            _, index, direction, expiry = prompt.split()
+            send(pipe.forward(cursor,int(index),direction.decode("ascii"),int(expiry),
+                              received//1000,lambda: time.monotonic_ns()//1000))
         elif prompt == b"END\n" and stream is not None:
             send(snapshot(stream, False))
             break
@@ -51,6 +65,8 @@ for prompt in sys.stdin.buffer:
     except (ValueError, OSError) as exc:
         send({"error": str(exc) if type(exc) is ValueError else "Piのログを読み取れません。"})
         break
+if pipe is not None:
+    pipe.close()
 if stream is not None:
     stream.close()
 """
@@ -74,6 +90,9 @@ class Link:
     def __init__(self, argv):
         self.argv = argv
         self._taps = False
+        self._gate = False
+        self._ticket = None
+        self._attempted = set()
 
     def __enter__(self):
         self.process = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
@@ -119,9 +138,13 @@ class Link:
             raise ValueError("Pi側の検査で停止。"+str(value["error"])[:180])
         return value
 
-    def snapshot(self, initial, *, taps=False):
+    def snapshot(self, initial, *, taps=False, gate=False):
+        if type(gate) is not bool or (gate and (initial is not True or taps is not True)):
+            raise ValueError("試験用パイプは開始時にのみ指定できます。")
+        self._gate = False
+        self._ticket = None
         self._taps = False
-        begin = b"TAPS\n" if taps else b"BEGIN\n"
+        begin = b"GATES\n" if gate else b"TAPS\n" if taps else b"BEGIN\n"
         self.process.stdin.write(begin if initial else b"END\n")
         data = self.receive(12)
         if (not isinstance(data,dict) or set(data)!={"events","idle_errors","last_us"}
@@ -129,10 +152,13 @@ class Link:
                 or any(type(data[k]) is not int or data[k]<0 for k in ("last_us","idle_errors"))):
             raise ValueError("Piの試行件数または集計が不正です。")
         self._taps = initial and taps
+        self._gate = gate
+        self._attempted.clear()
         return data
 
     def check_held(self, index):
         """Read the state of an existing press. No controller output."""
+        self._ticket = None
         if not self._taps or type(index) is not int or not 1 <= index <= 12:
             raise ValueError("押下照合には開始済みの短押し形式と試行番号1〜12が必要です。")
         self.process.stdin.write(b"HELD %d\n" % index)
@@ -148,6 +174,28 @@ class Link:
                     (not 0 < data["stop_us"] <= data["seen_us"] <= data["reply_us"]
                      or data["reply_us"] - data["seen_us"] > 40000))):
             raise ValueError("Piの押下照合の応答が不正です。")
+        if self._gate and data["held"]:
+            self._ticket = index
+        return data
+
+    def gate(self, index, direction, expiry_us):
+        """One non-retried dry-run marker following an affirmative HELD."""
+        ticket, self._ticket = self._ticket, None
+        if (not self._gate or type(index) is not int or ticket != index
+                or index in self._attempted or type(direction) is not str
+                or direction not in ("R","L") or type(expiry_us) is not int
+                or not 0 < expiry_us < 2**63):
+            raise ValueError("試験番号、押下照合、方向または期限が不正です。")
+        self._attempted.add(index)
+        self.process.stdin.write(f"GATE {index} {direction} {expiry_us}\n".encode("ascii"))
+        data = self.receive(2)
+        if (not isinstance(data,dict) or set(data)!={"index","queued","read_us","reply_us"}
+                or type(data["index"]) is not int or data["index"]!=index
+                or type(data["queued"]) is not bool
+                or any(type(data[k]) is not int for k in ("read_us","reply_us"))
+                or not 0 < data["read_us"] <= data["reply_us"] < 2**63
+                or (data["queued"] and not 0 < expiry_us-data["read_us"] <= 50000)):
+            raise ValueError("試験用パイプの応答が不正です。")
         return data
 
     def probes(self, count=24):

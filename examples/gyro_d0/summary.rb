@@ -115,6 +115,15 @@ class GyroD0Summary
         @presses << @current[session]
       end
       press = @current[session]
+      press[:timeout_write] = write if event == "timeout" && status == "ok"
+      if %w[gate_r gate_l].include?(event)
+        valid_gate = status == "ok" && !corrected && !pitch && contiguous && !press[:interrupted] &&
+                     press[:check] && press[:stop] == "timeout" && press[:timeout_write] && !press[:gate] &&
+                     press[:count] == GyroD0::Check.limit(press[:check]) &&
+                     read >= press[:timeout_write] + 100_000 && write <= press[:first_sample] + 700_000
+        return invalid unless valid_gate
+        press[:gate] = event
+      end
       press[:count] += 1 if corrected && status == "ok"
       if index
         key = low ? :low : :check
@@ -157,6 +166,7 @@ class GyroD0Summary
         press[:last_hold] = read
       end
     else
+      return invalid if %w[gate_r gate_l].include?(event)
       finished = @current.delete(session)
       # A zero control ends its tagged window on timeout, then remains
       # unmodified until physical release. Measure that press independently.
@@ -199,6 +209,8 @@ class GyroD0Summary
       press_report,
       pitch_report,
       check_report,
+      ("D2 追加候補の受理  右#{@events['gate_r']}件  左#{@events['gate_l']}件（記録のみ）" if
+        @events['gate_r'].positive? || @events['gate_l'].positive?),
       low_report,
       "再試行成功 #{@dispositions['recovered']}  新入力優先で未送信 #{c['superseded']}  " + totals(@causes),
       ("書込異常の例  " + @failures.join(" / ") unless @failures.empty?),

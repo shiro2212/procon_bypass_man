@@ -50,10 +50,14 @@ elif ! stopped; then
 fi
 mkdir -p "$HOME/pbm-gyro-logs"
 log=$(mktemp "$HOME/pbm-gyro-logs/d0-XXXXXXXX")
+gate=""
 finish() {
   local rc=$?
   trap - EXIT
   trap '' INT TERM HUP
+  if [[ -n $gate && -p $gate && ! -L $gate ]]; then
+    rm -f -- "$gate" || { echo "[D2] 試験用FIFOを削除できません。" >&2; rc=1; }
+  fi
   if [[ $restart == 1 ]]; then
     if sudo systemctl start "$unit" && systemctl is-active --quiet "$unit"; then
       echo "[D0] pbm.service を再開しました。"
@@ -73,6 +77,12 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+if [[ ${1:-} == --gate-test && $# == 1 ]]; then
+  # Only the unprivileged owner creates or removes the sibling FIFO.
+  mkfifo -m 600 "$log.gate" || die "試験用FIFOを作成できません。"
+  gate=$log.gate
+  set -- --gate-test "$gate"
+fi
 if [[ $restart == 1 ]]; then
   sudo systemctl stop "$unit"
   query

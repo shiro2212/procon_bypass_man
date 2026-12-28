@@ -18,26 +18,33 @@ class ProconBypassMan::Procon
   require "procon_bypass_man/procon/layer_changer"
   require "procon_bypass_man/procon/button_collection"
   require "procon_bypass_man/procon/user_operation"
+  require "procon_bypass_man/procon/zl_swim"
+  require "procon_bypass_man/procon/zl_sneak"
   require "procon_bypass_man/procon/flip_cache"
   require "procon_bypass_man/procon/press_button_aware"
   require "procon_bypass_man/procon/suppress_rumble"
   require "procon_bypass_man/procon/rumbler"
 
-  attr_accessor :user_operation
+  attr_accessor :user_operation, :raw_input_binary
 
   def self.reset!
     @@status = {
       ongoing_macro: MacroRegistry.load(:null),
       ongoing_mode: ModeRegistry.load(:manual), # 削除予定
+      macro_cooldowns: Hash.new(0),
     }
     BlueGreenProcess::SharedVariable.instance.data["buttons"] = {}
     BlueGreenProcess::SharedVariable.instance.data["current_layer_key"] = :up
     BlueGreenProcess::SharedVariable.instance.data["recent_left_stick_hypotenuses"] = []
+    BlueGreenProcess::SharedVariable.instance.data["zl_swim"] = {}
+    BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] = {}
+    BlueGreenProcess::SharedVariable.instance.data["zl_sneak_calibration"] = {}
   end
   reset!
 
   # @param [string] binary
   def initialize(binary)
+    self.raw_input_binary = binary.dup
     self.user_operation = ProconBypassMan::Procon::UserOperation.new(
       binary.dup
     )
@@ -57,6 +64,7 @@ class ProconBypassMan::Procon
     BlueGreenProcess::SharedVariable.instance.data["current_layer_key"] = layer
   end
 
+  DYNAMIC_IKAROLE_MACRO_COOLDOWN_FRAMES = 10
   RECENT_LEFT_STICK_POSITIONS_LIMIT = 5
   # @param [Float] left_stick_hypotenuses
   # @return [void]
@@ -73,16 +81,43 @@ class ProconBypassMan::Procon
 
   def ongoing_macro; @@status[:ongoing_macro]; end
   def ongoing_mode; @@status[:ongoing_mode]; end
+  def macro_cooldowns; @@status[:macro_cooldowns]; end
 
   def current_layer
     ProconBypassMan::ButtonsSettingConfiguration.instance.layers[current_layer_key]
+  end
+
+  def tick_macro_cooldowns!
+    macro_cooldowns.each_key do |macro_name|
+      macro_cooldowns[macro_name] -= 1 if macro_cooldowns[macro_name].positive?
+    end
+  end
+
+  def macro_cooling_down?(macro_name)
+    macro_cooldowns[macro_name].positive?
+  end
+
+  def start_macro!(macro_name, force_neutral_buttons:, context: {})
+    @@status[:ongoing_macro] = MacroRegistry.load(macro_name, force_neutral_buttons: force_neutral_buttons, context: context)
+    if MacroRegistry.dynamic_ikarole?(macro_name)
+      macro_cooldowns[macro_name] = DYNAMIC_IKAROLE_MACRO_COOLDOWN_FRAMES
+    end
   end
 
   # 内部ステータスを書き換えるフェーズ
   def apply!
     layer_changer = ProconBypassMan::Procon::LayerChanger.new(binary: user_operation.binary)
     if layer_changer.change_layer?
+      BlueGreenProcess::SharedVariable.instance.data["zl_swim"] = {}
+      previous_sneak = BlueGreenProcess::SharedVariable.instance.data["zl_sneak"]
+      recent_left_stick_hypotenuses.clear if previous_sneak && previous_sneak["locked"]
+      BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] = {}
+      @zl_swim_filter = nil
       if layer_changer.pressed_next_layer?
+        # A fresh layer must not interpret a prior layer's turn as a new flick.
+        if ProconBypassMan::ButtonsSettingConfiguration.instance.layers.values.any?(&:zl_sneak_filter)
+          recent_left_stick_hypotenuses.clear
+        end
         self.current_layer_key = layer_changer.next_layer_key
         ProconBypassMan::Procon::Rumbler.rumble!
       end
@@ -90,9 +125,24 @@ class ProconBypassMan::Procon
       return
     end
 
-    analog_stick = ProconBypassMan::Procon::AnalogStick.new(binary: user_operation.binary.raw)
-    add_recent_left_stick_hypotenuses(analog_stick.relative_hypotenuse)
+    analog_stick = ProconBypassMan::Procon::AnalogStick.new(binary: raw_input_binary)
+    @zl_swim_filter = current_layer.zl_swim_filter
+    @left_stick_radius = analog_stick.relative_hypotenuse
+    analog_stick_context = {
+      left_stick_degree: @left_stick_tilting_angle.getDegree(
+        current_position_x: analog_stick.relative_x,
+        current_position_y: analog_stick.relative_y
+      ),
+      left_stick_x: analog_stick.relative_x,
+      left_stick_y: analog_stick.relative_y,
+    }
+    # Decide before macro selection. The original tilt history always uses raw input.
+    sneak = current_layer.zl_sneak_filter
+    sneaking = sneak && apply_zl_sneak(sneak, analog_stick)
+    add_recent_left_stick_hypotenuses(@left_stick_radius)
     dumped_tilting_power = @left_stick_tilting_power_scaler.calculate(recent_left_stick_hypotenuses)
+
+    tick_macro_cooldowns!
 
     enable_all_macro = true
     enable_macro_map = Hash.new {|h,k| h[k] = true }
@@ -108,7 +158,9 @@ class ProconBypassMan::Procon
 
     if ongoing_macro.finished? && enable_all_macro
       current_layer.macros.each do |macro_name, options|
+        next if sneaking && sneak.cancel_macro?(macro_name)
         next unless enable_macro_map[macro_name]
+        next if macro_cooling_down?(macro_name)
 
         if(if_tilted_left_stick_value = options[:if_tilted_left_stick])
           threshold = (if_tilted_left_stick_value.is_a?(Hash) && if_tilted_left_stick_value[:threshold])
@@ -124,7 +176,7 @@ class ProconBypassMan::Procon
           end
           isPressButton = user_operation.pressing_all_buttons?(options[:if_pressed])
           if isTilt && isPressButton && isAngleRange
-            @@status[:ongoing_macro] = MacroRegistry.load(macro_name)
+            start_macro!(macro_name, force_neutral_buttons: options[:force_neutral], context: analog_stick_context)
             break
           end
 
@@ -132,7 +184,7 @@ class ProconBypassMan::Procon
         end
 
         if user_operation.pressing_all_buttons?(options[:if_pressed])
-          @@status[:ongoing_macro] = MacroRegistry.load(macro_name, force_neutral_buttons: options[:force_neutral])
+          start_macro!(macro_name, force_neutral_buttons: options[:force_neutral], context: analog_stick_context)
           break
         end
       end
@@ -201,6 +253,46 @@ class ProconBypassMan::Procon
   # @param [ProconBypassMan::ExternalInput::ExternalData, NilClass] external_input_data
   # @return [String]
   def to_binary(external_input_data: nil)
+    return build_binary(external_input_data: external_input_data) unless @zl_swim_filter
+
+    # Capture macro ownership before next_step consumes the last step.
+    busy = ongoing_macro.ongoing? || ongoing_mode.name != :manual
+    build_binary(external_input_data: external_input_data)
+    @zl_swim_filter.apply!(
+      state: BlueGreenProcess::SharedVariable.instance.data["zl_swim"] ||= {},
+      physical: ProconBypassMan::PressButtonAware.new(raw_input_binary),
+      output: user_operation, radius: @left_stick_radius,
+      busy: busy || !external_input_data.nil?,
+      now_ms: Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
+    )
+    user_operation.binary.raw
+  end
+
+  private
+
+  def apply_zl_sneak(filter, stick)
+    state = BlueGreenProcess::SharedVariable.instance.data["zl_sneak"] ||= {}
+    held = filter.held?(user_operation)
+    was_locked = state["locked"]
+    # Use the physical stick even while the outgoing radius is locked.
+    @zl_sneak_full_at = filter.full_at_for(stick)
+    locked = filter.update!(state: state, held: held, radius: @left_stick_radius,
+                            full_at: @zl_sneak_full_at,
+                            cancel_active: ongoing_macro.ongoing? && filter.cancel_macro?(ongoing_macro.name),
+                            now_ms: Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond))
+    # On either exit, forget changes that occurred while sneaking. The caller
+    # adds this unmodified report as the baseline for the next normal turn.
+    recent_left_stick_hypotenuses.clear if was_locked && !locked
+    return false unless locked
+
+    # Rewrite only the physical left stick. Other macros, remaps and external
+    # inputs retain their normal precedence. The raw report stays untouched.
+    bytes = ButtonCollection::LEFT_ANALOG_STICK.fetch(:byte_position)
+    user_operation.binary.raw[bytes] = filter.position(stick, @left_stick_radius).to_binary
+    true
+  end
+
+  def build_binary(external_input_data: nil)
     if ongoing_mode.name != :manual
       return user_operation.binary.raw
     end

@@ -16,9 +16,10 @@ _LEFT = _CENTERS[:,None]-_RADIUS
 _RIGHT = _CENTERS[:,None]+_RADIUS
 
 
-def _marks(a):
+def _marks(a, central=False):
     # Keep native vertical resolution to separate the thinnest stripes.
-    g = cv.resize(cv.extractChannel(a[48:1032,96:1824],1),(864,984),
+    x0,y0,x1,y1 = (704,340,1216,740) if central else (96,48,1824,1032)
+    g = cv.resize(cv.extractChannel(a[y0:y1,x0:x1],1),((x1-x0)//2,y1-y0),
                   interpolation=cv.INTER_LINEAR)
     dark = cv.morphologyEx(g, cv.MORPH_BLACKHAT, _BRIDGE)
     m = cv.bitwise_and(cv.inRange(dark, 30, 255), cv.inRange(g, 0, 85))
@@ -29,7 +30,7 @@ def _marks(a):
         w *= 2
         if (6 <= w <= 165 and 2 <= h <= 32 and 1.18*h <= w <= 11*h
                 and cv.contourArea(c) >= .102*w*h):
-            marks.append((96+2*x+w/2-2, 48+y+h/2-1, w, h))
+            marks.append((x0+2*x+w/2-2, y0+y+h/2-1, w, h))
     return marks
 
 
@@ -127,7 +128,7 @@ def _body(a,group,refine=False):
     if score < .80:
         return
     if refine:
-        # Only for offline comparison. Average nearby peaks to reduce
+        # Average nearby peaks to reduce
         # jumps between neighboring pixels when the fit is nearly flat.
         start,end = max(0,loc-4),loc+5
         weight = np.maximum(fits[start:end]-fit+.14,0.)
@@ -136,14 +137,14 @@ def _body(a,group,refine=False):
     return Detection(round(bx,2), round(by,2), round(.69*h,2), round(h,2),round(score,3))
 
 
-def detect(frame, *, refine=False):
+def detect(frame, *, refine=False, central=False):
     if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3
             or frame.shape[2] != 3 or frame.shape[0] < 540 or frame.shape[1]*9 != frame.shape[0]*16):
         raise ValueError("16:9、540p以上のBGRカラー映像が必要です。")
     scale = frame.shape[0]/1080
     a = frame if scale == 1 else cv.resize(frame,(1920,1080))
     boxes = []
-    for group in _groups(_marks(a)):
+    for group in _groups(_marks(a, central)):
         d = _body(a,group,refine)
         if d and 192 <= d.x <= 1728 and 108 <= d.y <= 972 and 60 <= d.h <= 330:
             boxes.append(d)

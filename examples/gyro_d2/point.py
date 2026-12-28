@@ -171,6 +171,13 @@ def drive(source, link, shot, tracker_factory, ui, log, clock=time.monotonic, te
             # Keep the rejected status separate from accepted decision rows.
             log["pi_abort"] = status.copy()
         label, pulse = shot.update(f, status, now)
+        # The optional D3 verifier can veto this observation. It cannot
+        # create or alter a permit. Keep the original age checks below.
+        verify = getattr(ui, "verify", None)
+        if verify is not None and not shot.done:
+            verify(f, shot.position(f), label, pulse)
+            if not 0 <= clock()-received <= .025:
+                raise ValueError("対象の確認中に映像の期限を超えました。")
         log['rows'].append((list(vars(f).values()),status,now,label,pulse))
         _check_drops(source, baseline, capture)
         if pulse is not None:
@@ -202,6 +209,7 @@ class Display:
     def __init__(self, window):
         self.window = window
         self.clicked = self.preview = None
+        self.verify = None
         self.cancel = threading.Event()
         self.tick = time.monotonic()
 
@@ -356,12 +364,13 @@ def next_click(window, source, link, clock=time.monotonic, profile="standard"):
         return index, target, gray
 
 
-def one_click(session, window, source, link, tracker_factory, index, target, clicked, profile="standard"):
+def one_click(session, window, source, link, tracker_factory, index, target, clicked, profile="standard", *, verify=None):
     """Keep an interrupted click for diagnosis, never as an aim measurement."""
     session.begin(index)
     shot = Shot(target,index,profile)
     ui = Display(window)
     ui.clicked = clicked
+    ui.verify = verify
     record = dict(version=1, profile=profile, trial=index, target=target, command=list(shot.command),
                   rows=[], complete=False, rtt_ms=link.rtt_ms)
     lines = ["中断。到達は未判定です。"]
@@ -384,7 +393,8 @@ def one_click(session, window, source, link, tracker_factory, index, target, cli
     finally:
         window.result = session.save(record, lines)
     if record["complete"]:
-        print(*lines[1:5], sep="\n")
+        if verify is None:
+            print(*lines[1:5], sep="\n")
         return ui.preview
     return (ui.preview[0] if ui.preview else clicked, "ABORT")
 

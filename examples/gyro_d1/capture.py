@@ -53,8 +53,38 @@ def _formats(cv):
             cv.kCVPixelFormatType_32BGRA)
 
 
-def _gray(cv, image):
-    """Copy the Y plane before unlocking. Respect row padding and packed 4:2:2."""
+def _chroma(cv, image, h, w):
+    """Copy the interleaved CbCr plane of an NV12 buffer while locked."""
+    if (h % 2 or w % 2 or cv.CVPixelBufferGetPlaneCount(image) != 2
+            or cv.CVPixelBufferGetWidthOfPlane(image, 1) != w//2
+            or cv.CVPixelBufferGetHeightOfPlane(image, 1) != h//2):
+        raise ValueError
+    stride = cv.CVPixelBufferGetBytesPerRowOfPlane(image, 1)
+    if stride < w:
+        raise ValueError
+    base = cv.CVPixelBufferGetBaseAddressOfPlane(image, 1)
+    rows = np.frombuffer(base.as_buffer(stride * (h//2)), np.uint8).reshape(h//2, stride)
+    return rows[:, :w].copy().reshape(h//2, w//2, 2)
+
+
+def _bgr(gray, storage):
+    """Decode a private copy only when the D3 picker or verifier needs it."""
+    import cv2
+    kind, data = storage
+    if kind in ("nv12", "full"):
+        if kind == "full":
+            # OpenCV's NV12 conversion expects video-range Y and CbCr.
+            # Keep the original gray plane unchanged for D2 tracking.
+            gray = cv2.convertScaleAbs(gray, alpha=219/255, beta=16)
+            data = cv2.convertScaleAbs(data, alpha=224/255, beta=128*(1-224/255))
+        return cv2.cvtColorTwoPlane(gray, data, cv2.COLOR_YUV2BGR_NV12)
+    code = {"uyvy": cv2.COLOR_YUV2BGR_UYVY, "yuyv": cv2.COLOR_YUV2BGR_YUY2,
+            "bgra": cv2.COLOR_BGRA2BGR}[kind]
+    return cv2.cvtColor(data, code)
+
+
+def _gray(cv, image, *, color=False):
+    """Copy luma and optionally the matching color data before unlocking."""
     flag = cv.kCVPixelBufferLock_ReadOnly
     if image is None or cv.CVPixelBufferLockBaseAddress(image, flag) != 0:
         raise ValueError
@@ -81,8 +111,18 @@ def _gray(cv, image):
         if fmt == bgra:
             # Color conversion only. All device access is through AVFoundation.
             import cv2
-            return cv2.cvtColor(rows[:, :4 * w].reshape(h, w, 4), cv2.COLOR_BGRA2GRAY)
-        return rows[:, (1 if fmt == uyvy else 0):w * step:step].copy()
+            pixels = rows[:, :4 * w].reshape(h, w, 4)
+            gray = cv2.cvtColor(pixels, cv2.COLOR_BGRA2GRAY)
+            return (gray, ("bgra", pixels.copy())) if color else gray
+        gray = rows[:, (1 if fmt == uyvy else 0):w * step:step].copy()
+        if not color:
+            return gray
+        if fmt in (nv12, full):
+            return gray, ("full" if fmt == full else "nv12", _chroma(cv, image, h, w))
+        if w % 2:
+            raise ValueError
+        packed = rows[:, :2 * w].copy().reshape(h, w, 2)
+        return gray, ("uyvy" if fmt == uyvy else "yuyv", packed)
     finally:
         cv.CVPixelBufferUnlockBaseAddress(image, flag)
 
@@ -128,9 +168,15 @@ def _delegate_class():
 
 
 class LiveCapture:
-    """read() returns (sample PTS in seconds, monotonic receive time, gray uint8 HxW)."""
+    """One consumer. read() always returns (PTS, monotonic receive time, gray).
 
-    def __init__(self):
+    Opt in with color=True for read_color() or bgr_for(received). The queue
+    keeps the two planes together, including when the picker skips old frames.
+    """
+
+    def __init__(self, *, color=False):
+        self._color = color
+        self._current = None
         self._frames = queue.Queue(maxsize=QUEUE_SIZE)
         self._session = self._output = self._delegate = self._queue = None
         self._accepting = self._failed = False
@@ -192,7 +238,8 @@ class LiveCapture:
             pts = self._cm.CMTimeGetSeconds(self._cm.CMSampleBufferGetPresentationTimeStamp(sample))
             if not math.isfinite(pts):
                 raise ValueError
-            frame = pts, received, _gray(self._cv, self._cm.CMSampleBufferGetImageBuffer(sample))
+            frame = pts, received, _gray(self._cv, self._cm.CMSampleBufferGetImageBuffer(sample),
+                                         color=self._color)
             self._latest = (pts, received)
         except Exception:
             self._accepting, self._failed, frame = False, True, None
@@ -220,6 +267,7 @@ class LiveCapture:
         return frame <= received <= now <= received+.025 and 0 <= received-pts <= .025
 
     def read(self, timeout=2.0, *, latest=False):
+        self._current = None
         if not self._accepting and not self._failed:
             raise _CaptureError("映像取得が開始されていません。")
         if not self._failed:
@@ -238,11 +286,29 @@ class LiveCapture:
                     except queue.Empty:
                         break
             if frame is not None and not self._failed:
+                if self._color:
+                    pts, received, (gray, storage) = frame
+                    self._current = received, gray, storage
+                    return pts, received, gray
                 return frame
         raise _CaptureError("BU113の映像または表示時刻を取得できません。")
 
+    def bgr_for(self, received):
+        """Return BGR for the most recent read, never for an unrelated sample."""
+        if (not self._accepting or self._failed or self._current is None
+                or self._current[0] != received):
+            raise ValueError("同じ受信時刻のカラー映像を確認できません。")
+        return _bgr(self._current[1], self._current[2])
+
+    def read_color(self, timeout=2.0, *, latest=False):
+        if not self._color:
+            raise ValueError("カラー取得を有効にしてください。")
+        pts, received, gray = self.read(timeout, latest=latest)
+        return pts, received, gray, self.bgr_for(received)
+
     def close(self):
         self._accepting = False
+        self._current = self._latest = None
         if self._output is not None and self._delegate is not None:
             try:
                 self._output.setSampleBufferDelegate_queue_(None, None)

@@ -26,6 +26,44 @@ def series():
 
 
 class AdaptiveTest(unittest.TestCase):
+    def test_deferred_anchor_matches_immediate_on_every_frame(self):
+        bg = background(2026)
+        ref = overlays(bg.copy())
+        immediate, later = AdaptiveTracker(ref), AdaptiveTracker(ref)
+        self.assertFalse(immediate.defer_anchor)
+        later.defer_anchor = True
+        for i in range(30):
+            k = min(i, 6)
+            frame = overlays(rotate_view(bg, 90, -32*k/6, 29*k/6), moved=k > 0)
+            before = later.steps
+            self.assertEqual(immediate.measure(frame), later.measure(frame))
+            self.assertEqual(later.steps, before)
+            self.assertEqual((immediate.reason, immediate.check_px), (later.reason, later.check_px))
+            later.finish_frame()
+            later.finish_frame()  # one promotion per frame at most
+            self.assertEqual((immediate.steps, immediate.level, immediate.method),
+                             (later.steps, later.level, later.method))
+            np.testing.assert_array_equal(immediate.to_anchor, later.to_anchor)
+            np.testing.assert_array_equal(immediate.origin, later.origin)
+        self.assertGreater(later.steps, 1)
+
+    def test_deferred_anchor_still_checks_the_reference_before_returning(self):
+        bg = background(44)
+        tracker = AdaptiveTracker(bg)
+        tracker.defer_anchor = True
+        frame = shift(bg, 14, 0)
+        tracker.fixed.measure = lambda _: (-14., 0., .9)
+        self.assertEqual(tracker.measure(frame)[2], 0.)
+        self.assertEqual(tracker.reason, "disagreement")
+        tracker.finish_frame()
+        self.assertEqual(tracker.steps, 0)
+        tracker.fixed.measure = lambda _: (14., 0., .9)
+        self.assertGreaterEqual(tracker.measure(frame)[2], .5)
+        with self.assertRaises(RuntimeError):
+            tracker.measure(frame)
+        tracker.finish_frame()
+        self.assertEqual(tracker.steps, 1)
+
     def test_reference_audit_only_records_one_candidate_per_frame(self):
         bg = background(19)
         tracker = AdaptiveTracker(bg)
@@ -225,8 +263,40 @@ def benchmark():
         print(f"{label} n={len(data)} p50/p95/max ms", np.round(np.percentile(data, [50,95,100]), 3))
 
 
+def benchmark_deferred():
+    """Alternate both paths on equal 1080p inputs. No hardware or SSH."""
+    bg = background(2026)
+    ref = overlays(bg.copy())
+    times = {False: [], True: []}
+    for x, y in ((32,-29), (-32,29), (60,0), (-60,0), (0,28), (0,-38)):
+        frames = [overlays(rotate_view(bg, 90, x*i/8, y*i/8), moved=True)
+                  for i in range(1, 9)]
+        for rep in range(6):
+            pair = [AdaptiveTracker(ref), AdaptiveTracker(ref)]
+            pair[1].defer_anchor = True
+            for i, frame in enumerate(frames):
+                results = []
+                for tracker in pair[::1 if (i+rep) % 2 else -1]:
+                    start = perf_counter_ns()
+                    result = tracker.measure(frame)
+                    ready = perf_counter_ns()
+                    if tracker.defer_anchor:
+                        tracker.finish_frame()
+                    end = perf_counter_ns()
+                    results.append((result, tracker.method, tracker.check_px, tracker.reason))
+                    if tracker.method == "advance":
+                        times[tracker.defer_anchor].append(((ready-start)/1e6, (end-start)/1e6))
+                if results[0] != results[1]:
+                    raise AssertionError((x, y, rep, i, results))
+    for deferred, values in times.items():
+        print(f"defer_anchor={deferred} advances={len(values)} p50/p95/max ms (decision, total)")
+        print(np.round(np.percentile(values, [50,95,100], axis=0), 3))
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--benchmark"]:
         benchmark()
+    elif sys.argv[1:] == ["--benchmark-deferred"]:
+        benchmark_deferred()
     else:
         unittest.main()

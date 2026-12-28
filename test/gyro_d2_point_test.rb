@@ -15,6 +15,7 @@ class PointTest < D0Test
     reject { GyroD0.options(%w[--aim-point --aim-point]) }
     reject { GyroD0::Bridge.new(Plan.new, point: Point.new(nil)) }
     axes
+    repeated_points
     interruptions
     permits
     renewals
@@ -78,6 +79,78 @@ class PointTest < D0Test
     s = GyroD0Summary.new
     lines.each { |l| s.add(l) }
     s
+  end
+
+  def begin_point(id, spec)
+    @index, @spec = id, spec
+    check(step(false) == "idle")
+    nx, gz, ny, gy = spec.split.map(&:to_i)
+    [nx, ny].max.times do |i|
+      check(step == (i.zero? ? "start" : "active"))
+      check(@fields[16] == "A#{id}.#{i + 1}.#{nx}.#{gz}.#{ny}.#{gy}")
+      check(@fields[8, 2].map(&:to_i) == [i < ny ? gy : 0, i < nx ? gz : 0])
+    end
+  end
+
+  def repeated_points
+    # One FIFO, one bridge and one log. Each new target must have independent
+    # step counts, axis signs, settlement time and trim allowance.
+    session do
+      12.times do |i|
+        6.times { check(step(false, permit: false) == "idle") }
+        spec = ["6 -171 6 -121", "3 120 0 0", "0 0 6 134"][i % 3]
+        begin_point(i + 1, spec)
+        13.times { check(step == "point_hold") }
+        if i % 3 == 2
+          check(step == "point_hold")
+        else
+          delta = i % 3 == 0 ? -60 : 60
+          check(step(trim: delta) == (delta.negative? ? "point_r" : "point_l"))
+          check(step(trim: delta) == "point_hold")
+        end
+        check(step(false, permit: false) == "release")
+        @data = JSON.parse(JSON.generate(@data))
+      end
+      totals = summary
+      check(totals.clean?)
+      check(totals.report.include?("開始 12 回"))
+      check(totals.report.include?("A10=6/6件 微調整右1  A11=3/3件 微調整左1  A12=6/6件 微調整0"))
+      duplicate = @log.lines.map { |line| line.sub(",A12.", ",A11.") }
+      check(!summary(duplicate).clean?)
+    end
+
+    # Replay the observed six writes and five holds before a simulated
+    # authorization gap. A later success cannot clear the interrupted trial.
+    session do
+      begin_point(1, "6 -171 6 -121")
+      2.times { check(step == "point_hold") }
+      3.times { check(step(permit: false) == "point_hold") }
+      check(step == "point_stop")
+      4.times { check(step == "held") }
+      check(step(false, permit: false) == "idle")
+      check(step(false) == "idle")
+      check(step == "point_stop") # A1 stays consumed after a new physical edge
+      check(step(false, permit: false) == "idle")
+      begin_point(2, "3 120 0 0")
+      check(step == "point_hold")
+      check(step(false) == "release")
+      totals = summary
+      check(!totals.clean?)
+      check(totals.report.include?("A1=6/6件 微調整0 中断  A2=3/3件 微調整0"))
+      check(totals.report.include?("不正行 0") && totals.report.include?("IMU不一致 0"))
+    end
+
+    session do
+      begin_point(1, "3 -160 0 0")
+      @index = 2
+      check(step == "point_stop") # a new ID cannot redirect a held press
+      3.times { check(step == "held") }
+      check(step(false, permit: false) == "idle")
+      begin_point(3, "0 0 3 -125")
+      check(step == "point_hold")
+      check(step(false) == "release")
+      check(!summary.clean?)
+    end
   end
 
   def axes

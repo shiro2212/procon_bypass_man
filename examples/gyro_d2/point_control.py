@@ -44,7 +44,10 @@ def steady(frames, limit):
 
 class Shot:
     """One rising edge. Never infer completion from elapsed Mac time alone."""
-    def __init__(self, target):
+    def __init__(self, target, trial=1):
+        if type(trial) is not int or not 1 <= trial <= 9999:
+            raise ValueError("試行番号が範囲外です。")
+        self.trial = trial
         self.target = target
         self.command = plan(*target)
         self.frames = []
@@ -73,7 +76,8 @@ class Shot:
                              f"初回書込 横{status.get('x',0)}件 縦{status.get('y',0)}件。到達は未判定です。")
         if not -.005 <= status["age"] <= .100:
             raise ValueError("Piの押下状態の時刻が範囲外です。")
-        if state not in ('idle','active','hold','release') or status['id'] != (0 if state == 'idle' else 1):
+        if (state not in ('idle','active','hold','release') or type(status['id']) is not int
+                or status['id'] != (0 if state == 'idle' else self.trial)):
             raise ValueError("Piの試行番号または状態が不正です。")
         if state == 'idle' and self.first is not None:
             raise ValueError("Piの試行が変わりました。")
@@ -145,7 +149,7 @@ class Shot:
         return f.x-ox, f.y-oy
 
     def score(self, status):
-        if not self.done or status['state'] != 'release' or status['id'] != 1:
+        if not self.done or status['state'] != 'release' or status['id'] != self.trial:
             raise ValueError("解除を確認できません。")
         if status['trim'] and (not self.trim_request or not status['trim_time']
                 or not -.005 <= status['trim_time']-self.trim_request <= .055):

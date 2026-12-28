@@ -34,6 +34,8 @@ class AdaptiveTracker:
         self.reason = "ok"
         self._clear_candidates()
         self._conflicts = 0
+        self.defer_anchor = False
+        self._pending_anchor = None
 
     def _clear_candidates(self):
         # None means no observation. A successful zero displacement is data.
@@ -74,6 +76,8 @@ class AdaptiveTracker:
         return x, y, q
 
     def measure(self, gray):
+        if self._pending_anchor is not None:
+            raise RuntimeError("前の映像の追跡基準が未更新です。")
         self.count += 1
         self._clear_candidates()
         if not self.usable:
@@ -117,12 +121,24 @@ class AdaptiveTracker:
                 self._conflicts = 0
 
         if promote:
-            candidate = Relative(gray)
-            if candidate.ready:
-                self.anchor = candidate
-                self.to_anchor = cumulative / cumulative[2, 2]
-                self.origin = xy
-                self.level = min(self.level, q)
-                self.steps += 1
-                self.method = "advance"
+            # The current measurement has passed all its checks. Only the
+            # construction of features for *future* frames can be deferred.
+            self._pending_anchor = gray, cumulative, xy, q
+            if not self.defer_anchor:
+                self.finish_frame()
         return float(xy[0]), float(xy[1]), float(min(self.level, q))
+
+    def finish_frame(self):
+        """D2 may finish after sending a permit, before reusing the image."""
+        if self._pending_anchor is None:
+            return
+        gray, cumulative, xy, q = self._pending_anchor
+        self._pending_anchor = None
+        candidate = Relative(gray)
+        if candidate.ready:
+            self.anchor = candidate
+            self.to_anchor = cumulative / cumulative[2, 2]
+            self.origin = xy
+            self.level = min(self.level, q)
+            self.steps += 1
+            self.method = "advance"

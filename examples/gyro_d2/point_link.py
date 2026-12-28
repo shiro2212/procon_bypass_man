@@ -1,4 +1,4 @@
-"""D2 one-target link. A frame grants at most 50ms. Silence never renews it."""
+"""D2 point trials. A frame grants at most 50ms. Silence never renews it."""
 import inspect
 import json
 import math
@@ -59,6 +59,13 @@ class _Reader:
         initial = pi.extract(stream, initial=True, stops=True, gate=True, trim=True, cursor=c)
         pi._need(initial["idle_errors"] == c.startup_errors,
                  "起動時のUSB書込異常の復帰が未確認です。")
+        self.index = 0
+        self.idle = c.seq
+        self.reset()
+
+    def reset(self):
+        # Do not rewind the log cursor, input generation, or trial number.
+        c = self.cursor
         self.s = dict(id=0, state="idle", startup=c.startup_errors, x=0, y=0, trim=0,
                       first=None, stop=None, last=None, release=None, trim_time=None, seen=c.last_write)
         self.step = 0
@@ -66,12 +73,30 @@ class _Reader:
         self.grants = []
         self.trim = 0
 
+    def ready_mark(self):
+        # Also covers an abandoned cue with no press: a real button-up read
+        # must postdate every outstanding grant, not just the Mac timeout.
+        if (self.s["state"] in ("active", "hold") or
+                (self.s["state"] == "aborted" and self.s["abort_event"] != "point_stop") or
+                (self.grants and self.cursor.last_read <= self.grants[-1][1])):
+            return 0
+        return self.idle
+
+    def begin(self, index, mark):
+        pi._need(1 <= index <= 9999 and index == self.index+1 and mark > 0)
+        if mark != self.ready_mark():
+            return 0
+        self.index = index
+        self.reset()
+        return index
+
     def permit(self, packet, pipe, clock):
         # Everything received from the peer is data, never a file name or code.
         i, expiry, nx, gz, ny, gy, trim = map(int, packet.split()[1:])
         pi._need(packet == f"P1 {i} {expiry} {nx} {gz} {ny} {gy} {trim}\n".encode("ascii"))
         plan = i, nx, gz, ny, gy
-        pi._need(_valid(*plan, trim) and (not self.plan or self.plan == plan))
+        pi._need(_valid(*plan, trim) and i == (self.index or 1)
+                 and (not self.plan or self.plan == plan))
         if self.s["state"] in ("release", "aborted"):
             return
         pipe._verify(pipe._fifo())
@@ -83,7 +108,7 @@ class _Reader:
             pi._need(not self.trim and self.s["state"] == "hold" and now-self.s["stop"] >= 150000,
                      "微調整の重複、または待機時間が不足しています。")
             self.trim = trim
-        self.plan = plan
+        self.index, self.plan = i, plan
         pi._need(os.write(pipe.fd, packet) == len(packet))
         self.grants.append((now, expiry, trim))
         self.grants = self.grants[-16:]
@@ -100,12 +125,24 @@ class _Reader:
                      and row[5] == str(len(raw)) and
                      (row[13:16] == ["1", "-", "direct"] or
                       (row[15] == "recovered" and row[14] in pi._AGAIN and 2 <= int(row[13]) <= 6)))
+            # The first sequence number of a continuous run of idle reads.
+            # A press and release between two polls invalidates the old mark.
+            if len(row) == 16 and row[7] == "idle" and not raw[5] & 4:
+                self.idle = self.idle or c.seq+1
+            else:
+                self.idle = 0
             if len(row) == 17:
                 self._pressed(row, read, write, raw, out)
             else:
                 pi._need(row[8:10] == ["0", "0"] and pi._imu(raw, out, 0))
                 s = self.s
-                if s["state"] != "aborted":
+                if s["state"] in ("aborted", "release"):
+                    # A premature press while picking must not overwrite a
+                    # terminal result or hide a later fault in the same log.
+                    pi._need((row[7] == "idle" and not raw[5] & 4)
+                             or (row[7] in ("held", "point_stop") and raw[5] & 4),
+                             "試行間にPiの入力異常を検出しました。")
+                else:
                     if row[7] == "release" and not raw[5] & 4 and s["state"] in ("active", "hold"):
                         s.update(state="release", release=write)
                     elif row[7] != "idle" or raw[5] & 4 or s["state"] in ("active", "hold"):
@@ -191,7 +228,7 @@ def _serve(root=None):
             pi._need(0 <= now()-reader.cursor.last_read <= 50000, "Piの入力更新が停止しています。")
             # Timestamp the response on the Pi. This is a clock bound only,
             # never a new controller sample or permission to send a command.
-            reply(dict(reader.s, reply_ns=time.monotonic_ns()))
+            reply(dict(reader.s, idle_mark=reader.ready_mark(), reply_ns=time.monotonic_ns()))
             if not select.select([0], [], [], .020)[0]:
                 continue
             part = os.read(0, 1024)
@@ -200,8 +237,20 @@ def _serve(root=None):
             buf += part
             while b"\n" in buf:
                 packet, buf = buf.split(b"\n", 1)
+                received = time.monotonic_ns()
                 pi._need(len(packet) < 80)
                 reader.scan()
+                pi._need(0 <= now()-reader.cursor.last_read <= 50000, "Piの入力更新が停止しています。")
+                if packet == b"CLOCK":
+                    reply({"sync": [received, time.monotonic_ns()]})
+                    continue
+                if packet.startswith(b"BEGIN "):
+                    index, mark = map(int, packet.split()[1:])
+                    pi._need(packet == f"BEGIN {index} {mark}".encode("ascii"))
+                    began = reader.begin(index, mark)
+                    reply(dict(reader.s, began=began, idle_mark=reader.ready_mark(),
+                               reply_ns=time.monotonic_ns()))
+                    continue
                 reader.permit(packet+b"\n", pipe, now)
             pi._need(len(buf) < 80)
     except (OSError, ValueError, TypeError) as exc:
@@ -262,6 +311,8 @@ class PointLink:
         self.lease_probe = None
         self.buf = b""
         self.trim = self.last_frame = 0
+        self.index = self.idle_mark = 0
+        self.selection = self.pending = self.answer = None
 
     def __enter__(self):
         try:
@@ -281,10 +332,7 @@ class PointLink:
             if self.probe is not None or not self.opened:
                 raise PointError("接続状態を確認してください。")
             rows = self.link.probes(12)
-            self.rtt_ms = clock_bounds.preflight(rows)
-            self.lease_probe = self.probe = min(rows, key=lambda r: r[3]-r[0])
-            a,b,c,d = self.probe
-            self.offset = (a-b+d-c)/2e9
+            self._calibrate(rows)
             p = self.link.process
             p.stdin.write(b"ATTACH\n")
             os.set_blocking(p.stdin.fileno(), False)
@@ -300,6 +348,77 @@ class PointLink:
         except Exception as exc:
             self.close()
             raise PointError(str(exc)) from exc
+
+    def _calibrate(self, rows):
+        self.rtt_ms = clock_bounds.preflight(rows)
+        if self.probe is not None:
+            clock_bounds.preflight([self.probe, *rows])
+        self.lease_probe = self.probe = min(rows, key=lambda r: r[3]-r[0])
+        a,b,c,d = self.probe
+        self.offset = (a-b+d-c)/2e9
+
+    def _request(self, packet, expected):
+        # Replies share one pipe with the continuous event stream. Never
+        # discard controller updates while waiting for a handshake.
+        p = self.link.process
+        self.pending, self.answer = expected, None
+        start = time.monotonic()
+        if os.write(p.stdin.fileno(),packet) != len(packet):
+            raise PointError("Piへの要求を書き込めません。")
+        while self.answer is None:
+            left = 1 - (time.monotonic()-start)
+            if left <= 0 or not select.select([p.stdout], [], [], left)[0]:
+                raise PointError("Piの試行準備がタイムアウトしました。")
+            self._pump()
+        return self.answer
+
+    def _resync(self):
+        rows = []
+        for _ in range(8):
+            sent = round(time.monotonic()*1e9)
+            rows.append((sent, *self._request(b"CLOCK\n", "clock")))
+        self._calibrate(rows)
+
+    def ready(self):
+        """Poll between trials. No more output until a new explicit BEGIN."""
+        try:
+            self.selection = 0
+            report = self.status()
+            if report["state"] == "aborted" and report["abort_event"] != "point_stop":
+                raise PointError(f"Piの入力に異常があります（{report['abort_event']}）。")
+            if not self.idle_mark:
+                return False
+            if time.monotonic()-self.probe[3]/1e9 >= 40:
+                self._resync()
+                self.status()
+            self.selection = self.idle_mark
+            return bool(self.selection)
+        except Exception as exc:
+            self.close()
+            raise PointError(str(exc)) from exc
+
+    def begin_trial(self):
+        """Consume one click. A stale click cannot arm a new physical press."""
+        if self.selection is None:
+            self.ready()
+        mark, self.selection = self.selection, 0
+        try:
+            index = self.index+1
+            if index > 9999:
+                raise PointError("試行番号の上限です。")
+            if mark:
+                self.status()
+                self._resync()
+                self.status()
+                if mark == self.idle_mark:
+                    packet = f"BEGIN {index} {mark}\n".encode("ascii")
+                    if self._request(packet, index):
+                        self.selection = None
+                        return index
+        except Exception as exc:
+            self.close()
+            raise PointError(str(exc)) from exc
+        raise ValueError("クリック前後に入力が変わりました。十字右を離してもう一度選択してください。")
 
     def _pump(self):
         if not self.opened or self.probe is None:
@@ -318,9 +437,32 @@ class PointLink:
                 msg = json.loads(packet)
                 if isinstance(msg, dict) and "error" in msg:
                     raise PointError(str(msg["error"])[:160])
+                if isinstance(msg, dict) and set(msg) == {"sync"}:
+                    sync = msg["sync"]
+                    if self.pending != "clock" or not isinstance(sync,list) or len(sync) != 2:
+                        raise PointError("Piの時計応答が不正です。")
+                    self.pending, self.answer = None, (*sync, mac_ns)
+                    continue
                 if isinstance(msg, dict) and "reply_ns" in msg:
                     self.lease_probe = _lease_probe(self.probe, self.lease_probe,
                                                     msg.pop("reply_ns"), mac_ns)
+                if isinstance(msg, dict) and "began" in msg:
+                    began = msg.pop("began")
+                    if (type(self.pending) is not int or type(began) is not int
+                            or began not in (0, self.pending)):
+                        raise PointError("Piの試行開始応答が不正です。")
+                    self.pending, self.answer = None, began
+                    if began:
+                        if (msg.get("state") != "idle" or msg.get("id") != 0 or
+                                msg.get("startup") != self.latest["startup"] or
+                                msg.get("seen",0) < self.latest["seen"]):
+                            raise PointError("Piの試行開始時に待機状態を確認できません。")
+                        self.index, self.trim = began, 0
+                        self.plan = self.latest = None
+                        self.last_frame = mac_ns / 1e9
+                self.idle_mark = msg.pop("idle_mark", 0) if isinstance(msg,dict) else 0
+                if type(self.idle_mark) is not int or self.idle_mark < 0:
+                    raise PointError("Piの解放確認が不正です。")
                 times = ("first", "last", "stop", "release", "trim_time", "seen")
                 keys = {"id","state","startup","x","y","trim",*times}
                 if isinstance(msg, dict) and msg.get("state") == "aborted":
@@ -379,7 +521,8 @@ class PointLink:
         """
         s = self.status()
         plan = index, nx, gz, ny, gy
-        if (not _valid(*plan, trim) or (self.plan and self.plan != plan)
+        if (self.selection is not None or index != (self.index or 1)
+                or not _valid(*plan, trim) or (self.plan and self.plan != plan)
                 or type(received) not in (float, int) or not math.isfinite(received)):
             self.close()
             raise PointError("同一押下の指定座標・補正・時刻を確認してください。")
@@ -401,7 +544,7 @@ class PointLink:
         except (OSError, PointError) as exc:
             self.close()
             raise PointError("SSHの書込が停止しました。") from exc
-        self.plan = plan
+        self.index, self.plan = index, plan
         self.trim = self.trim or trim
         return True
 

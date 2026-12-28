@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -122,6 +123,93 @@ class PointLinkTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     r.scan()
 
+    def test_click_interlock_and_consumed_ids(self):
+        log = io.BytesIO(logrow(1))
+        r = pl._Reader(log)
+        mark = r.ready_mark()
+        log.write(logrow(2,"point_stop",4)+logrow(3,"held",4)+logrow(4))
+        r.scan()
+        self.assertFalse(r.begin(1,mark))
+        self.assertEqual(r.s["state"],"aborted")
+        self.assertEqual(r.begin(1,r.ready_mark()),1)
+        r.grants.append((1051000,1065000,0))
+        self.assertFalse(r.ready_mark())
+        log.write(logrow(5))
+        r.scan()
+        self.assertFalse(r.ready_mark())  # read exactly at previous expiry
+        log.write(logrow(6))
+        r.scan()
+        self.assertEqual(r.begin(2,r.ready_mark()),2)
+        self.assertEqual((r.s["id"],r.s["state"],r.grants),(0,"idle",[]))
+        with self.assertRaises(ValueError):
+            r.begin(2,r.ready_mark())
+        with self.assertRaises(ValueError):
+            r.permit(b"P1 1 1100000 3 66 0 0 0\n",None,lambda:1079000)
+        log.write(logrow(7,"point_stop",4)+logrow(8,"fault",4)+logrow(9))
+        with self.assertRaisesRegex(ValueError, "入力異常"):
+            r.scan()
+
+    def test_selection_reprobes_without_extending_stale_session(self):
+        link = pl.PointLink("test@pi")
+        link._pump = Mock()
+        link.probe = (0,0,0,10)
+        link.latest = dict(id=0,state="idle",startup=0,x=0,y=0,trim=0,first=None,stop=None,
+                           last=None,release=None,trim_time=None,seen=41_000_000)
+        link.idle_mark, link.offset = 1, 0.
+        def fresh():
+            link.probe = (41_000_000_000,)*4
+        link._resync = Mock(side_effect=fresh)
+        with patch.object(pl.time, "monotonic",return_value=41):
+            self.assertTrue(link.ready())
+        link._resync.assert_called_once()
+        with patch.object(pl.time,"monotonic",return_value=102):
+            with self.assertRaisesRegex(pl.PointError,"期限切れ"):
+                link.begin_trial()
+        link._resync.assert_called_once()
+
+    def test_real_clock_while_status_updates_continue(self):
+        # Same stdin/stdout protocol as SSH, pinned local pipe, real clocks.
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp)/"d0-00000000"
+            log.touch(mode=0o600)
+            fifo = log.with_suffix(".point")
+            os.mkfifo(fifo,0o600)
+            fd = os.open(fifo,os.O_RDONLY|os.O_NONBLOCK)
+            stop = threading.Event()
+            def idle():
+                i = 0
+                with log.open("ab",buffering=0) as out:
+                    while not stop.is_set():
+                        i += 1
+                        row = logrow(i).split(b",")
+                        row[3] = row[4] = str(time.monotonic_ns()//1000).encode()
+                        out.write(b",".join(row))
+                        stop.wait(.010)
+            thread = threading.Thread(target=idle)
+            thread.start()
+            try:
+                link = pl.PointLink("test@pi")
+                link.link.argv = [sys.executable,"-I","-B","-u","-c",
+                                  pl._source()+"\n_serve(Path(sys.argv[1]))",tmp]
+                with link:
+                    link.attach()
+                    for i in range(1,5):
+                        before = link.probe
+                        self.assertTrue(link.ready())
+                        self.assertEqual(link.begin_trial(),i)
+                        self.assertGreater(link.probe[0],before[3])
+                        self.assertEqual(link.status()["id"],0)
+                        self.assertFalse(link.send(link.last_frame,i,3,80,0,0))
+                    with self.assertRaises(BlockingIOError):
+                        os.read(fd, 100)
+                    with self.assertRaises(pl.PointError):
+                        link.send(time.monotonic(),3,3,80,0,0)
+                    self.assertFalse(link.opened)
+            finally:
+                stop.set()
+                thread.join()
+                os.close(fd)
+
     def test_fifo_replacement(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)/"d0-abcdefgh"
@@ -150,6 +238,7 @@ class PointLinkTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ruby"), "Ruby interop")
     def test_worker_and_ruby(self):
         for warm, plan, mode in [(False, (6,-160,3,-157), "point"),
+                                 (False, (6,-171,6,-121), "multi"),
                                  (True, (6,-160,3,-130), "trim"),
                                  (False, (3,155,6,160), "early"),
                                  (False, (12,160,0,0), "expiry"),
@@ -204,6 +293,65 @@ _serve(log.parent)
 
         with patch.object(pl, "time", clock), link:
             self.assertEqual(link.attach()["startup"], int(warm))
+            if mode == "multi":
+                # Synthetic time is frozen between HID reports. The separate
+                # real-clock test exercises CLOCK on the same control channel.
+                link._resync = lambda: link._calibrate(probes(12))
+                for i,(trial,finish) in enumerate([
+                        (plan,"hold"), ((0,0,6,134),"early"), ((12,160,0,0),"expiry"),
+                        ((3,-123,3,68),"no_press"), ((3,111,6,-122),"hold")],1):
+                    emit(0)
+                    wait()
+                    self.assertTrue(link.ready())
+                    self.assertEqual(link.begin_trial(),i)
+                    self.assertEqual(link.status()["state"],"idle")
+                    emit(0)
+                    wait()
+                    for step in range(12):
+                        authorize = finish != "expiry" or step < 4
+                        if authorize:
+                            self.assertTrue(link.send(clock.monotonic()-.0004,i,*trial))
+                        emit(4 if step and finish != "no_press" else 0,authorize)
+                        s = wait()
+                        if step == 0 or finish == "no_press":
+                            self.assertEqual(s["id"],0)
+                        else:
+                            self.assertEqual(s["id"],i)
+                        if finish == "early" and step == 1:
+                            break
+                    if finish == "expiry":
+                        self.assertEqual((s["state"],s["abort_event"]),("aborted","point_stop"))
+                        self.assertFalse(link.ready())
+                        with self.assertRaises(ValueError):
+                            link.begin_trial()
+                        emit(4)
+                        wait()
+                        self.assertFalse(link.ready())
+                    elif finish == "hold":
+                        self.assertEqual((s["state"],s["x"],s["y"]),("hold",trial[0],trial[2]))
+                    else:
+                        self.assertEqual(s["state"],"idle" if finish=="no_press" else "active")
+                    emit(0)
+                    s = wait()
+                    if finish in ("early","hold"):
+                        self.assertEqual((s["state"],s["id"]),("release",i))
+                    if finish != "expiry":
+                        self.assertFalse(link.ready())
+                    for _ in range(4):
+                        emit(0)
+                    wait()
+                    self.assertTrue(link.ready())
+                    if i == 1:
+                        # A complete extra press between selection and BEGIN
+                        # invalidates that click, even though D-right is up.
+                        emit(4)
+                        emit(0)
+                        wait()
+                        with self.assertRaisesRegex(ValueError,"クリック"):
+                            link.begin_trial()
+                        self.assertTrue(link.opened)
+                        self.assertEqual(link.index,i)
+                return
             if mode == "point":
                 # Complete single shot with 60 Hz frames, independent controller
                 # cadence, lagged XY motion and one actual FIFO trim. No device.

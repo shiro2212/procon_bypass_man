@@ -1,5 +1,6 @@
 """Read-only enlarged BU113 preview. No frame is saved or sent to the Pi."""
 from functools import lru_cache
+from math import ceil
 import sys
 import time
 import cv2
@@ -59,7 +60,7 @@ def _zones():
     return mask, contours
 
 
-def render(gray, label, target=None, pos=(0., 0.), *, round_no=1, result=None, hover=None):
+def render(gray, label, target=None, pos=(0., 0.), hold_left=None, *, round_no=1, result=None, hover=None):
     body = gray[540-H//2:540+H//2, 960-W//2:960+W//2]
     image = np.empty((TOP+H*K+55, W*K, 3), dtype=np.uint8)
     image[:TOP] = image[TOP+H*K:] = INK
@@ -89,10 +90,23 @@ def render(gray, label, target=None, pos=(0., 0.), *, round_no=1, result=None, h
     def text(value, at, c=TEXT, size=.63, thick=1):
         cv2.putText(image, value, at, cv2.FONT_HERSHEY_DUPLEX, size, c, thick, cv2.LINE_AA)
 
-    text('D2   /   %02d' % round_no, (20,39), TEXT, .68)
-    title_width = cv2.getTextSize(title, cv2.FONT_HERSHEY_DUPLEX, .84, 2)[0][0]
-    text(title, (CX-title_width//2,40), color, .84, 2)
-    text('4x   /   ESC quit', (658,38), MUTED, .53)
+    left_color, right_color, title_color, size = TEXT, MUTED, color, .84
+    if hold_left is not None and label == 'HOLD':
+        # Only existing control decisions can change HOLD into RELEASE.
+        # Round up and never show zero during a hold, even on a late frame.
+        title = 'HOLD    %.1f s' % (max(1,ceil(10*hold_left))/10)
+        bar = image[TOP-8:TOP]
+        bar[:] = MUTED
+        filled = int((1.-min(1.,max(0.,hold_left)))*bar.shape[1])
+        bar[:filled] = BLUE
+    elif hold_left is not None and label == 'RELEASE':
+        image[:TOP] = AMBER
+        left_color = right_color = title_color = INK
+        size = 1.08
+    text('D2   /   %02d' % round_no, (20,39), left_color, .68)
+    title_width = cv2.getTextSize(title, cv2.FONT_HERSHEY_DUPLEX, size, 2)[0][0]
+    text(title, (CX-title_width//2,40), title_color, size, 2)
+    text('4x   /   ESC quit', (658,38), right_color, .53)
     foot = TOP+H*K+35
     if target is not None:
         x, y = target

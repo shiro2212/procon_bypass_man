@@ -75,17 +75,28 @@ def point_lines(root):
     return lines
 
 
-def score_views(source, label_path):
+def score_views(source, label_path, *, compare=False):
     """Use identical frames, labels, matching gates and scales across methods."""
     labels = read_labels(label_path)
     variants = {"基本": [], "中心補正": [], "中心補正＋横向き": []}
+    if compare:
+        from geometry import align, bounded
+        from shape_probe import shape_candidates
+        variants.update({"輪郭・上限4px": [], "両側の輪郭": [], "輪郭＋横向き": [], "輪郭＋横向き＋形状": []})
     for index, image in frames(source, labels):
         if image.shape[:2] != (1080,1920):
             image = cv.resize(image, (1920,1080))
         peak, refined = ([b for b in detect(image,refine=flag) if b.score >= .70]
                          for flag in (False, True))
         extra = list(side_candidates(image, refined))
-        for out, boxes in zip(variants.values(), (peak, refined, refined+extra)):
+        cases = [peak, refined, refined+extra]
+        if compare:
+            # Keep the supplementary detections fixed across center estimators.
+            aligned = [align(image,b) for b in refined]
+            more = list(shape_candidates(image, refined+extra))
+            limited = [d for b,q in zip(refined,aligned) if (d := bounded(b,q)) is not None]
+            cases.extend([limited, aligned, aligned+extra, aligned+extra+more])
+        for out, boxes in zip(variants.values(), cases):
             truth = labels[index]
             errors = match(truth, [(b.x,b.y,b.h) for b in boxes])
             out.append(FrameScore(index, errors, len(boxes)-len(errors), len(truth)-len(errors)))
@@ -100,9 +111,10 @@ def score_lines(variants):
         negative = [r for r in rows if not r.errors and not r.fn]
         n = len(errors)+fn
         inside = f"{sum(e<=5 for e in errors)}/{n}" if n else "対象なし"
+        mid = f"{median(errors):.2f}px" if errors else "—"
         p95 = f"{np.percentile(errors,95):.2f}px" if errors else "—"
         lines.append(f"  {name} {len(rows)}枚　TP={len(errors)} FP={fp} FN={fn}　"
-                     f"5px以内 {inside}　中心誤差p95 {p95}　"
+                     f"5px以内 {inside}　中心誤差中央値 {mid}　p95 {p95}　"
                      f"負例 {len(negative)}枚中 誤検出あり {sum(r.fp>0 for r in negative)}枚")
     return lines
 
@@ -233,8 +245,11 @@ def main(argv=None):
     p.add_argument("--examples", type=int, default=3, help="仮想移動を比較する先頭の候補数（0〜10）")
     p.add_argument("--source", type=Path, help="正解付きの画像ディレクトリまたはZIP")
     p.add_argument("--labels", type=Path, help="開発用の目視正解JSON")
+    p.add_argument("--compare", action="store_true", help="正解付き画像で輪郭補正と形状候補も比較")
     p.add_argument("--logs", type=Path, default=Path.home()/"pbm-gyro-logs")
     args = p.parse_args(argv)
+    if args.compare and not args.labels:
+        p.error("--compare には --source と --labels が必要です。")
     if bool(args.source) != bool(args.labels):
         p.error("--source と --labels は組み合わせて指定してください。")
     if args.start_frame<0 or not 1<=args.windows<=1800 or not 0<=args.examples<=10:
@@ -248,7 +263,7 @@ def main(argv=None):
         errors += 1
     if args.source:
         try:
-            rows = score_views(args.source.expanduser(), args.labels.expanduser())
+            rows = score_views(args.source.expanduser(), args.labels.expanduser(), compare=args.compare)
             print(*score_lines(rows), sep="\n")
         except (ValueError, OSError, RuntimeError, EOFError, cv.error, zipfile.BadZipFile):
             print("D3 正解付き画像を採点できません。画像と正解JSONの対応を確認してください。")

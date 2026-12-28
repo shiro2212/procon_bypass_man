@@ -3,11 +3,13 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from math import hypot, isfinite
 from statistics import median
+from typing import Optional
 
 import cv2 as cv
 import numpy as np
 
 from balloon import detect
+from geometry import align, bounded
 from selection import Detection, Selector
 from click_plan import click_target, center_score
 from point_control import EVAL_START, EVAL_END, RADIUS
@@ -18,6 +20,17 @@ class Candidate:
     box: Detection
     state: str
     command_target: tuple = ()
+    original: Optional[Detection] = None
+
+
+def same_axes(first, second):
+    """Never add a new axis or reverse the input based on the edge fit."""
+    return bool(first and second and len(first)==len(second)==2
+                and all(a == b == 0 or a*b > 0 for a,b in zip(first,second)))
+
+
+def _fit(image, box):
+    return bounded(box, align(image, box))
 
 
 def find(frame):
@@ -32,7 +45,8 @@ def around(anchor, boxes):
 
 class History:
     """Independently confirm every displayed box, without a nearest-box default."""
-    def __init__(self):
+    def __init__(self, *, edges=False):
+        self.edges = edges
         self.items = deque(maxlen=5)
         self.sample = None
         self.repeat = 0
@@ -46,16 +60,24 @@ class History:
                 (self.items and not .009 <= pts-self.items[-1][0] <= .026)):
             self.items.clear()
             return []
-        self.items.append((pts,boxes))
+        # The base detector alone decides identity. Only fit near the
+        # selectable region. A missing frame never counts as a confirmation.
+        fits = {b:_fit(image,b) for b in boxes if self.edges
+                and abs(b.x-960)<=72 and abs(b.y-540)<=50}
+        self.items.append((pts,boxes,fits))
         return [self._classify(b) for b in boxes]
 
     def _classify(self, b):
         check = Selector()
-        for pts, boxes in self.items:
+        edge = Selector() if self.edges else None
+        for pts, boxes, fits in self.items:
             matches = around(b,boxes)
             if len(matches)!=1:
                 return Candidate(b,"WAIT")
             result = check.update(pts,matches)
+            if edge:
+                fit = fits.get(matches[0])
+                verified = edge.update(pts,[fit] if fit else [])
         if result.state != "locked":
             return Candidate(b,"WAIT")
         center = result.target
@@ -65,17 +87,33 @@ class History:
             return Candidate(center,"RANGE")
         if not target:
             return Candidate(center,"CENTER")
-        return Candidate(center,"PICK",target)
+        if not edge:
+            return Candidate(center,"PICK",target)
+        if verified.state != "locked":
+            return Candidate(center,"WAIT")
+        q = verified.target
+        if hypot(q.x-center.x,q.y-center.y)>4.000001:
+            return Candidate(center,"WAIT")
+        try:
+            adjusted = click_target(q.x-960,q.y-540)
+        except ValueError:
+            return Candidate(center,"RANGE")
+        if not same_axes(target,adjusted):
+            return Candidate(center,"RANGE")
+        return Candidate(q,"PICK",adjusted,center)
 
 
 def choose(candidates, mouse):
     if mouse is None:
         return None
     x,y = mouse
-    inside = [c for c in candidates
-              if abs(x-c.box.x)<=c.box.w/2 and abs(y-c.box.y)<=c.box.h/2]
-    if len(inside)==1 and inside[0].state=="PICK":
-        return inside[0]
+    def hit(b):
+        return abs(x-b.x)<=b.w/2 and abs(y-b.y)<=b.h/2
+    inside = [c for c in candidates if hit(c.box) or hit(c.original or c.box)]
+    if len(inside)==1:
+        c = inside[0]
+        if c.state=="PICK" and hit(c.box) and hit(c.original or c.box):
+            return c
 
 
 def _patch(frame, x, y, rx, ry):
@@ -151,6 +189,12 @@ class Lock:
         if (candidate.state!="PICK" or not candidate.command_target or
                 candidate.command_target!=click_target(a.x-960,a.y-540)):
             raise ValueError("未確定のバルーンです。")
+        self.raw = candidate.original
+        if self.raw:
+            base = click_target(self.raw.x-960,self.raw.y-540)
+            if (not same_axes(base,candidate.command_target)
+                    or hypot(a.x-self.raw.x,a.y-self.raw.y)>4.000001):
+                raise ValueError("輪郭の中心と元の候補が一致しません。")
         self.source = source
         self.rim = Rim(reference,a)
         self.samples = []
@@ -195,7 +239,12 @@ class Lock:
         # Reproject using the current measurement relative to the clicked
         # scene. No issued delta is subtracted a second time.
         x,y = a.x-pos[0],a.y-pos[1]
-        matches = around(Detection(x,y,a.w,a.h,a.score),find(image))
+        raw = self.raw or a
+        ux,uy = raw.x-pos[0],raw.y-pos[1]
+        boxes = find(image)
+        matches = around(Detection(ux,uy,a.w,a.h,a.score),boxes)
+        if self.raw and matches != around(Detection(x,y,a.w,a.h,a.score),boxes):
+            raise ValueError("輪郭補正前後で候補が変わりました。")
         if len(matches)>1:
             raise ValueError("選択したバルーンの候補が重なりました。")
         if not matches:
@@ -205,12 +254,26 @@ class Lock:
             raise ValueError("選択したバルーンを見失いました。")
         b = matches[0]
         limit = 2.5 if label in ("WAIT","PRESS") else 5.
-        if (hypot(x-b.x,y-b.y)>limit or not .8<=b.h/a.h<=1.25 or not .8<=b.w/a.w<=1.25):
+        if (hypot(ux-b.x,uy-b.y)>limit or not .8<=b.h/a.h<=1.25 or not .8<=b.w/a.w<=1.25):
             raise ValueError("バルーンの位置・大きさが背景移動と一致しません。")
+        if self.raw:
+            b = _fit(image,b)
+            if b is None:
+                # A reticle can obscure one flank. Never use a missing fit
+                # for a new pulse, a direct sighting, or a scoring upgrade.
+                if not pulse and label in ("HOLD","RELEASE") and self._visible(image,x,y):
+                    self.samples.append((frame.received,None,None))
+                    return
+                raise ValueError("輪郭が不明瞭、または元の中心とのずれが大きすぎます。")
+            if hypot(x-b.x,y-b.y)>limit:
+                raise ValueError("輪郭の中心が背景移動と一致しません。")
         self.samples.append((frame.received,b.x-960,b.y-540))
 
     def export(self):
-        return dict(mouse=self.click,box=asdict(self.anchor),observations=self.samples)
+        info = dict(mouse=self.click,box=asdict(self.anchor),observations=self.samples)
+        if self.raw:
+            info.update(estimator="bounded_edges",original=asdict(self.raw))
+        return info
 
 
 def assess(record, observation):

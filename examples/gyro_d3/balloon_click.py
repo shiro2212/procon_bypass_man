@@ -111,15 +111,15 @@ class Window(view.Window):
         return self.click
 
 
-def select(window,source,link,clock=time.monotonic):
-    history = History()
+def select(window,source,link,clock=time.monotonic,*,edges=False):
+    history = History(edges=edges)
     dropped = source.dropped
     while True:
         pts,received,gray,bgr = source.read_color(latest=True,timeout=.5)
         ready = link.ready() if link else True
         if (not ready or dropped!=source.dropped or not 0<=received-pts<=.025
                 or not 0<=clock()-received<=.025):
-            history = History()
+            history = History(edges=edges)
             dropped = source.dropped
             window.picker(bgr,[],False,link is None)
             continue
@@ -128,7 +128,7 @@ def select(window,source,link,clock=time.monotonic):
         if not pick:
             continue
         item,mouse = pick
-        history = History()
+        history = History(edges=edges)
         if (not 0<=clock()-received<=.025 or not source.trim_ready(
                 received,clock(),dropped_at_start=dropped) or choose(candidates,mouse)!=item):
             print("[D3] クリック時の映像が古いため選び直してください。")
@@ -203,11 +203,11 @@ class TrialLog(Session):
         self.lock = None
 
 
-def series(window,source,link,tracker,session,clock=time.monotonic):
+def series(window,source,link,tracker,session,clock=time.monotonic,*,edges=False):
     try:
         while len(session.scores)<9999:
             window.round_no = len(session.scores)+1
-            index,lock,gray = select(window,source,link,clock)
+            index,lock,gray = select(window,source,link,clock,edges=edges)
             window.round_no = index
             session.lock = lock
             preview = point.one_click(session,window,source,link,tracker,index,
@@ -228,7 +228,7 @@ def series(window,source,link,tracker,session,clock=time.monotonic):
         print(session.totals(),flush=True)
 
 
-def live(host):
+def live(host, *, edges=False):
     from adaptive import AdaptiveTracker
     from capture import LiveCapture
     from point_link import PointLink
@@ -246,12 +246,13 @@ def live(host):
             if link.attach()["startup"]:
                 print("[D3] 起動時USB異常から復帰。今回は参考値です。")
             with LiveCapture(color=True) as source:
-                series(window,source,link,AdaptiveTracker,TrialLog(folder))
+                series(window,source,link,AdaptiveTracker,TrialLog(folder),edges=edges)
 
 
 def main(argv=None):
     cmd = argparse.ArgumentParser(description="試し撃ちの静止バルーンを1クリックずつ確認します。",allow_abbrev=False)
     cmd.add_argument("--live",action="store_true",required=True,help="BU113を使用")
+    cmd.add_argument("--edges",action="store_true",help="正面の左右の輪郭で中心を最大4px補正する試験")
     mode = cmd.add_mutually_exclusive_group(required=True)
     mode.add_argument("--preview",action="store_true",help="BU113で認識だけを確認。Pi接続なし")
     mode.add_argument("--ssh",help="試し撃ち専用。Pi・十字右の押下が必要")
@@ -259,13 +260,15 @@ def main(argv=None):
     if not (args.preview or args.ssh):
         cmd.error("接続先が空です。")
     cv.setNumThreads(2)
+    if args.edges:
+        print("[D3] 正面の輪郭補正あり。元の検出から最大4px。")
     if args.ssh:
-        live(args.ssh)
+        live(args.ssh, edges=args.edges)
     else:
         from capture import LiveCapture
         print("[D3] 認識確認のみ。クリックで中心を表示。Escで終了。")
         with Window() as window, LiveCapture(color=True) as source:
-            select(window,source,None)
+            select(window,source,None,edges=args.edges)
 
 
 if __name__=="__main__":

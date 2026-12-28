@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 
-from point_control import Sample, Shot
+from point_control import LIFT, Sample, Shot
 from point_model import PROFILES, plan, predict
 from point_session import Session, review, summary
 
@@ -191,7 +191,12 @@ def drive(source, link, shot, tracker_factory, ui, log, clock=time.monotonic, te
             tell(PHRASE[label])
         last_label = label
         if not shot.done:
-            ui.preview = (gray,label,shot.target,shot.position(f))
+            preview = (gray,label,shot.target,shot.position(f))
+            if verify is not None and label in ("HOLD", "RELEASE"):
+                # D3 only. Publish the countdown and frame atomically. Never
+                # infer a release in the UI or extend a video permit.
+                preview += (max(0., LIFT-(received-shot.first)),)
+            ui.preview = preview
             if label == 'HOLD' and .78 <= received-shot.first <= .95:
                 last_hold = gray
             continue

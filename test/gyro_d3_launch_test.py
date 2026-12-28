@@ -34,6 +34,17 @@ class Launch(unittest.TestCase):
             self.assertEqual(call.stdout.splitlines()[2:],[str(SH.parent/script),*params])
             self.assertNotIn("--ssh",call.stdout)
 
+    def test_opt_in_edges(self):
+        preview = self.run_mode("preview-edges")
+        self.assertEqual(preview.returncode,0,preview.stderr)
+        self.assertEqual(preview.stdout.splitlines()[-3:],["--live","--preview","--edges"])
+        self.assertNotIn("--ssh",preview.stdout)
+        mac = self.run_mode("mac-edges","user@host.local")
+        self.assertEqual(mac.returncode,0,mac.stderr)
+        self.assertEqual(mac.stdout.splitlines()[-4:],["--live","--ssh","user@host.local","--edges"])
+        self.assertIn(" pi user@host.local",mac.stdout)
+        self.assertEqual(self.run_mode("mac-edges","--help").returncode,2)
+
     def test_live_and_pi(self):
         mac = self.run_mode("mac","user@host.local")
         self.assertEqual(mac.returncode,0,mac.stderr)

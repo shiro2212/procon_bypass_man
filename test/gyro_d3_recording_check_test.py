@@ -53,6 +53,11 @@ class RecordingCheckTest(unittest.TestCase):
             self.assertTrue(cv.imwrite(str(root/"b.jpg"),np.zeros((1080,1920,3),np.uint8)))
             rows = check.score_views(root, labels)
             self.assertEqual(len(rows),3)
+            more = check.score_views(root, labels, compare=True)
+            self.assertEqual(len(more),7)
+            self.assertEqual({name:more[name] for name in rows},rows)
+            self.assertIn("輪郭・上限4px",more)
+            self.assertEqual([r.index for r in more["輪郭＋横向き＋形状"]],[0,1])
             for line in check.score_lines(rows)[1:]:
                 self.assertIn("TP=1 FP=0 FN=1",line)
                 self.assertIn("5px以内 1/2",line)

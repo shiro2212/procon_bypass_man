@@ -247,14 +247,14 @@ class Sim(Rig):
                     age=self.clock()-seen,startup=0,release=seen if state=="release" else None,
                     seen=seen,last=last,trim=self.trim,trim_time=self.trim_time)
 
-    def experiment(self,folder):
+    def experiment(self,folder,*,edges=False):
         def play(display,source,link,shot,log,factory):
             self.shot = shot
             return point.drive(source,link,shot,factory,display,log,self.clock,lambda msg:None)
         session = click.TrialLog(folder)
         with patch.object(point.Display,"run",play),patch.object(point.Display,"check",lambda ui:None), \
                 redirect_stdout(io.StringIO()):
-            click.series(self,self,self,AdaptiveTracker,session,clock=self.clock)
+            click.series(self,self,self,AdaptiveTracker,session,clock=self.clock,edges=edges)
         return session.scores
 
 
@@ -267,6 +267,24 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(rig.begins,2)
             self.assertEqual([s["state"] for s in outcomes],["INSIDE","INSIDE"])
             self.assertEqual(json.loads((Path(tmp)/"0002"/"balloon.json").read_text())["trial"],2)
+
+    def test_edges_end_to_end(self):
+        cv.setNumThreads(2)
+        for case, verdict in (("ok","INSIDE"),("loss","ABORT"),("stale",None)):
+            with self.subTest(case=case),tempfile.TemporaryDirectory() as tmp:
+                rig = Sim(case)
+                trials = rig.experiment(Path(tmp),edges=True)
+                self.assertTrue(rig.closed)
+                if not verdict:
+                    self.assertEqual((rig.begins,trials,rig.calls),(0,[],[]))
+                    continue
+                self.assertEqual(rig.begins,1)
+                self.assertEqual([s["state"] for s in trials],[verdict],trials)
+                data = json.loads((Path(tmp)/"0001"/"balloon.json").read_text())
+                self.assertEqual(data["estimator"],"bounded_edges")
+                self.assertIn("original",data)
+                if case=="loss":
+                    self.assertLess(rig.calls[-1][0],rig.miss)
 
     def test_full_click_to_hold_and_abort(self):
         cv.setNumThreads(2)

@@ -100,9 +100,11 @@ class Rehearsal(unittest.TestCase):
             start.assert_not_called()
         with TemporaryDirectory() as d:
             source = Path(d)/"fixture.avi"
-            writer = cv.VideoWriter(str(source), cv.VideoWriter_fourcc(*"FFV1"),60.,(1920,1080))
+            # macOS OpenCV 4.6 can return zero PTS for FFV1 after seeking.
+            # Use a timestamped MJPEG fixture and keep the real PTS checks.
+            writer = cv.VideoWriter(str(source), cv.VideoWriter_fourcc(*"MJPG"),60.,(1920,1080))
             if not writer.isOpened():
-                self.skipTest("FFV1 unavailable")
+                self.skipTest("MJPG unavailable")
             try:
                 a = r.chart(44,20)
                 for i in range(7):

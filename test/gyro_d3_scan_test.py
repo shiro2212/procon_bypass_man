@@ -39,9 +39,11 @@ class ScanTest(unittest.TestCase):
     def test_fixed_windows_after_early_stop(self):
         with TemporaryDirectory() as d:
             source = Path(d)/"chart.avi"
-            writer = cv.VideoWriter(str(source),cv.VideoWriter_fourcc(*"FFV1"),60.,(1920,1080))
+            # macOS OpenCV 4.6 can return zero PTS for FFV1 after seeking.
+            # Use a timestamped MJPEG fixture and keep the real PTS checks.
+            writer = cv.VideoWriter(str(source),cv.VideoWriter_fourcc(*"MJPG"),60.,(1920,1080))
             if not writer.isOpened():
-                self.skipTest("No FFV1")
+                self.skipTest("No MJPG")
             try:
                 held = chart(20,0)
                 for i in range(24):

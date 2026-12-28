@@ -129,13 +129,14 @@ class FrameScore:
     fn: int
 
 
-def evaluate(source, label_path):
+def evaluate(source, label_path, *, refine=False):
     labels = read_labels(label_path)
     rows = []
     for index, frame in frames(source, labels):
         scale = 1080 / frame.shape[0]
         predicted = []
-        for d in detect(frame):
+        boxes = detect(frame,refine=True) if refine else detect(frame)
+        for d in boxes:
             if not (0 <= d.score <= 1 and 0 <= d.x < frame.shape[1]
                     and 0 <= d.y < frame.shape[0] and 0 < d.h <= frame.shape[0]):
                 raise EvaluationError(f"#{index} 検出結果の値が不正です。")
@@ -171,13 +172,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="ローカル静止画でD3の検出結果を採点します。")
     parser.add_argument("source", type=Path, help="ZIPか画像ディレクトリ。階層込みの .jpg 名で辞書順")
     parser.add_argument("--labels", required=True, type=Path, help="0始まりの番号と正解リストのJSON")
+    parser.add_argument("--refine",action="store_true",help="横中心の候補を近傍加重平均で評価")
     args = parser.parse_args(argv)
     try:
-        rows = evaluate(args.source, args.labels)
+        rows = evaluate(args.source, args.labels,refine=args.refine)
     except EvaluationError as exc:
         parser.error(str(exc))
     except (OSError, ValueError, EOFError, RuntimeError, zipfile.BadZipFile, cv.error):
         parser.error("採点できません。画像と正解JSONを確認してください。")
+    if args.refine:
+        print("D3 横中心の近傍加重平均（比較用）")
     print(report(rows))
 
 

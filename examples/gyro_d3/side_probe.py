@@ -19,12 +19,34 @@ _COLOR = np.array([[-1,1.65,-.65]],np.float32)
 _JOIN = np.ones((7,3),np.uint8)
 
 
+def _seam(patch, mask):
+    """Look for a persistent light or dark ridge flanked by yellow material.
+
+    A single gradient can be the outer contour. Test both flanks on each
+    row, keep polarity consistent and allow a small slant across the crown.
+    """
+    green = patch[21:45,:,1].astype(np.int16)
+    yellow = mask[21:45] > 0
+    mid = green[:,38:63]
+    left, right = green[:,33:58], green[:,43:68]
+    inside = yellow[:,33:58] & yellow[:,43:68]
+    for polarity in (1,-1):
+        contrast = np.minimum(polarity*(mid-left),polarity*(mid-right))
+        aligned = cv.dilate(np.uint8(inside & (contrast >= 22)),np.ones((1,7),np.uint8))
+        # Require evidence in both halves. Two short disconnected specks
+        # near the tip alone should not count as a continuous seam.
+        if np.any((aligned.sum(axis=0) >= 15) & (aligned[:12].sum(axis=0) >= 6)
+                  & (aligned[12:].sum(axis=0) >= 6)):
+            return True
+    return False
+
+
 def side_candidates(a, front):
     """Provisional extra boxes in 1080p coordinates. No confidence calibration."""
-    if a.shape != (1080,1920,3) or a.dtype != np.uint8:
+    if not isinstance(a,np.ndarray) or a.shape != (1080,1920,3) or a.dtype != np.uint8:
         raise ValueError("1920×1080のBGRカラー画像が必要です。")
     small = cv.resize(a,(960,540),interpolation=cv.INTER_LINEAR)
-    mask = cv.inRange(cv.transform(small,_COLOR),29,255)
+    mask = cv.inRange(cv.transform(small,_COLOR),36,255)
     hsv = cv.cvtColor(small,cv.COLOR_BGR2HSV)
     mask = cv.bitwise_and(mask,cv.inRange(hsv,(15,80,50),(38,255,255)))
     closed = cv.morphologyEx(mask,cv.MORPH_CLOSE,_JOIN)
@@ -42,10 +64,16 @@ def side_candidates(a, front):
         patch = cv.resize(a[y-r:y+r,x-r:x+r],(100,100))
         hsv = cv.cvtColor(patch,cv.COLOR_BGR2HSV)
         m = cv.inRange(hsv,(14,66,43),(39,255,255))
-        m &= cv.inRange(cv.transform(patch,_COLOR),14,255)
+        # Warm scenery can survive a fixed cutoff. Raise the threshold
+        # only when the object's interior is much more strongly yellow.
+        chroma = cv.transform(patch,_COLOR)
+        cutoff = max(14,round(float(np.median(chroma[27:70,40:60]))*.33))
+        m &= cv.inRange(chroma,cutoff,255)
+        if not _seam(patch,m):
+            continue
         m = cv.morphologyEx(m,cv.MORPH_CLOSE,_JOIN)
         core = m[23:70,42:58].mean()/255
-        crown = m[16:33,46:54].mean()/255
+        crown = m[16:33,44:56].mean()/255
         bottom = m[62:80,38:62].mean()/255
         outside = (m[18:69,:21].mean()+m[18:69,79:].mean())/510
         top_corners = (m[10:24,24:38].mean()+m[10:24,62:76].mean())/510
@@ -53,14 +81,29 @@ def side_candidates(a, front):
         if (core < .77 or crown < .75 or bottom < .50 or outside > .25
                 or top_corners > .19 or highlight < 156):
             continue
-        # A vertical seam or highlight must be visible near the crown.
-        intensity = patch[20:47,37:64,1]
-        vertical = np.abs(cv.Sobel(intensity,cv.CV_32F,1,0))
-        if np.max(vertical.mean(axis=0)) < 68:
+        # A rectangular label can also have a seam. Measure the silhouette
+        # across the upper and lower bands after bridging holes in the mask.
+        upper = m[23:32,24:76].mean()
+        lower = m[62:78,24:76].mean()
+        if upper > .83*lower:
             continue
-        center_y = y+.05*h
-        if 108 <= center_y <= 972:
-            yield Detection(x,round(center_y,2),round(1.14*h,2),round(2.10*h,2),.83)
+        # Refine the loose box on the local mask. Thin compression halos
+        # should not drag the center toward an isolated outlying pixel.
+        rows = np.flatnonzero(np.count_nonzero(m[:,24:76],axis=1) >= 10)
+        if len(rows) < 45:
+            continue
+        # The widest part lies below the center. Estimate the center line
+        # across mid-height rows so leaning targets have less lateral bias.
+        band = m[rows[len(rows)//4:len(rows)*3//4],18:82] > 0
+        left = np.argmax(band,axis=1)
+        right = np.argmax(band[:,::-1],axis=1)
+        dx = float(np.median(left-right))*r/100
+        dy = float(rows[0]+rows[-1]-99)*r/100
+        if abs(dx) > .16*h or abs(dy) > .16*h:
+            continue
+        center_x,center_y = x+dx,y+dy
+        if 192 <= center_x <= 1728 and 108 <= center_y <= 972:
+            yield Detection(round(center_x,2),round(center_y,2),round(1.14*h,2),round(2.10*h,2),.83)
 
 
 def compare(source, label_path):

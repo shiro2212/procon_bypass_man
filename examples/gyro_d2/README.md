@@ -411,3 +411,15 @@ python3 -B test/gyro_d2_transport_test.py
 ruby test/gyro_d2_duo_test.rb
 python3 -B examples/gyro_d1/latency.py --replay "$DIR"
 ```
+
+## 水平微調整の感度分析とD3との模擬試験
+
+```bash
+python3 -B examples/gyro_d2/point_sensitivity.py
+python3 -B examples/gyro_d2/point_sensitivity.py --x -44 --json
+python3 -B examples/gyro_d3/rehearse.py --chart 100 -30 --profile precision --staged
+```
+
+`point_sensitivity.py` は横移動の見える段数、1段・1カウント当たりの移動係数、微調整による移動を変え、既存の保持・微調整ロジックで再計算する。既定は30・44・45pxの3距離、標準と精度優先の2方式、3係数、3段数、微調整の応答0・2.5・2.6pxで162条件。どれも仮定を置いた合成試験。機器への送信はない。実ログの比較は引き続き `point_benchmark.py` を使う。
+
+[認識と座標制御を結合した試験](../gyro_d3/README.md)では長い水平移動の2段階化と、初段の応答による強度調整も比較する。2段階移動の実機実装は未採用。通常のクリック試験とPiの許可条件に変更はない。

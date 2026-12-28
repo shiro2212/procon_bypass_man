@@ -37,7 +37,8 @@ def offset(target, width, height):
 
 
 class Observer:
-    def __init__(self,width,height,fps):
+    def __init__(self,width,height,fps,*,refine=False):
+        self.refine = refine
         self.selector = Selector(width,height,fps=fps)
         self.width,self.height = width,height
         self.sample = None
@@ -51,7 +52,7 @@ class Observer:
         self.repeats = self.repeats+1 if np.array_equal(self.sample,sample) else 0
         self.sample = sample.copy()
         self.frozen |= self.repeats >= 2
-        boxes = detect(frame)
+        boxes = detect(frame,refine=self.refine)
         if self.frozen:
             return boxes, Selection("blocked",None,"repeated_frames",0), None
         selection = self.selector.update(pts,boxes)

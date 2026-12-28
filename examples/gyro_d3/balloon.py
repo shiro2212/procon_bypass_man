@@ -72,7 +72,7 @@ def _groups(marks):
                 yield group
 
 
-def _body(a,group):
+def _body(a,group,refine=False):
     x = sum(s[0] for s in group)/4
     y = sum(s[1] for s in group)/4
     step = (group[-1][1]-group[0][1])/3
@@ -126,11 +126,17 @@ def _body(a,group):
     score = min(.99, .52 + .30*fit + .12*fill + .07*(top+foot))
     if score < .80:
         return
+    if refine:
+        # Only for offline comparison. Average nearby peaks to reduce
+        # jumps between neighboring pixels when the fit is nearly flat.
+        start,end = max(0,loc-4),loc+5
+        weight = np.maximum(fits[start:end]-fit+.14,0.)
+        mid = float(np.average(centers[start:end],weights=weight))
     bx,by = cx+(mid-47.5)*step/8,y+.36*step
     return Detection(round(bx,2), round(by,2), round(.69*h,2), round(h,2),round(score,3))
 
 
-def detect(frame):
+def detect(frame, *, refine=False):
     if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3
             or frame.shape[2] != 3 or frame.shape[0] < 540 or frame.shape[1]*9 != frame.shape[0]*16):
         raise ValueError("16:9、540p以上のBGRカラー映像が必要です。")
@@ -138,7 +144,7 @@ def detect(frame):
     a = frame if scale == 1 else cv.resize(frame,(1920,1080))
     boxes = []
     for group in _groups(_marks(a)):
-        d = _body(a,group)
+        d = _body(a,group,refine)
         if d and 192 <= d.x <= 1728 and 108 <= d.y <= 972 and 60 <= d.h <= 330:
             boxes.append(d)
     result = []

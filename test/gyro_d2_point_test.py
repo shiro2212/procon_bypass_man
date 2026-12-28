@@ -28,6 +28,7 @@ class Rig:
         self.target, self.end = target, end or target
         self.shot = Shot(target)
         self.n = self.dropped = self.trim = 0
+        self.loss_frames = set()
         self.deny = self.frozen = self.delayed = self.lost = self.bad_count = False
         self.limit = 1.20
         self.time = 10.
@@ -45,6 +46,8 @@ class Rig:
 
     def read(self, timeout):
         self.n += 1
+        if self.n in self.loss_frames:
+            self.dropped += 1
         self.time = 10+self.n/60
         t = round(self.time-self.first,9)
         self.step = min(6, max(0,round((t-.080)*60)))
@@ -57,8 +60,9 @@ class Rig:
             self.gray[120,80] = self.n%255
         return self.time-.009, self.time, self.gray
 
-    def trim_ready(self, received, now):
-        return not self.delayed or self.time < self.first+.25
+    def trim_ready(self, received, now, *, dropped_at_start=0):
+        return (self.dropped == dropped_at_start and
+                (not self.delayed or self.time < self.first+.25))
 
     def offset(self):
         return tuple(-v*self.step/6 for v in self.end)
@@ -145,7 +149,7 @@ class TestPoint(unittest.TestCase):
 
     def test_no_commands_after_fault(self):
         for key,value in dict(frozen=True,lost=True,delayed=True,bad_count=True,limit=.12,
-                              dropped=1).items():
+                              loss_frames={88}).items():
             rig=Rig()
             setattr(rig,key,value)
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -153,6 +157,46 @@ class TestPoint(unittest.TestCase):
             self.assertFalse(rig.log['complete'])
             self.assertFalse(rig.trim)
             self.assertTrue(all(t < rig.time for t,_ in rig.calls))
+
+    def test_recover_after_picker_drops_on_vertical_click(self):
+        rig=Rig((0,28),video=True)
+        rig.ui.clicked=overlays(rig.bg.copy())
+        rig.dropped=7
+        rig.loss_frames={6,11}
+        lines=rig.run()
+        self.assertEqual(rig.shot.command,(0,0,6,134))
+        self.assertEqual(rig.dropped,9)
+        self.assertEqual(rig.log['capture']['drops_at_start'],7)
+        self.assertEqual(rig.log['capture']['drops_before_tracking'],9)
+        self.assertGreaterEqual(rig.shot.frames[0].received,10+36/60)
+        self.assertIn('範囲内',lines[2])
+        self.assertEqual(lines,point.replay(rig.log))
+
+    def test_loss_after_warmup_never_rearms(self):
+        for n in (26,49,74,84,120):
+            rig=Rig((0,28))
+            rig.dropped=3
+            rig.loss_frames={n}
+            with self.subTest(n=n),self.assertRaisesRegex(ValueError,'映像が欠落'):
+                rig.run()
+            self.assertEqual(rig.log['capture']['drops_total'],4)
+            self.assertTrue(all(t < 10+n/60 for t,v in rig.calls))
+
+    def test_resolution_change_is_distinct(self):
+        rig=Rig()
+        rig.gray=np.zeros((720,1280),np.uint8)
+        with self.assertRaisesRegex(ValueError,"1280×720"):
+            rig.run()
+        self.assertEqual(rig.log['capture']['bad_shape'],[720,1280])
+        self.assertFalse(rig.calls)
+
+    def test_perpetual_drops_never_send(self):
+        rig=Rig()
+        rig.first=100
+        rig.loss_frames=set(range(8,200,10))
+        with self.assertRaisesRegex(ValueError,"25枚"):
+            rig.run()
+        self.assertFalse(rig.calls)
 
     def test_reject_bad_status_stale_and_conflicting_track(self):
         for f,s in [(Sample(1,1,0,0,1),dict(state="aborted",age=.02,id=1)),

@@ -207,15 +207,19 @@ class LiveCapture:
                 pass
             self._frames.put_nowait(frame)
 
-    def trim_ready(self, frame, now):
+    def trim_ready(self, frame, now, *, dropped_at_start=0):
         # BU113 on this Mac uses host PTS. Suppress output if the epoch,
         # latest sample age or decoder status cannot confirm a live feed.
-        if not self._accepting or self._failed or self.dropped or self._latest is None:
+        # Only the one-point trial may establish a baseline after a clean
+        # warmup. Older tests retain their loss-free entire-session check.
+        if (not self._accepting or self._failed or self._latest is None or
+                type(dropped_at_start) is not int or dropped_at_start < 0 or
+                self.dropped != dropped_at_start):
             return False
         pts, received = self._latest
         return frame <= received <= now <= received+.025 and 0 <= received-pts <= .025
 
-    def read(self, timeout=2.0):
+    def read(self, timeout=2.0, *, latest=False):
         if not self._accepting and not self._failed:
             raise _CaptureError("映像取得が開始されていません。")
         if not self._failed:
@@ -223,6 +227,16 @@ class LiveCapture:
                 frame = self._frames.get(timeout=timeout)
             except queue.Empty:
                 raise _CaptureError("BU113の映像が途切れました。USBとHDMI入力を確認してください。") from None
+            if latest:
+                # The picker only displays a preview. Do not run an old
+                # backlog through imshow when the UI has been busy.
+                for _ in range(QUEUE_SIZE):
+                    if frame is None:
+                        break
+                    try:
+                        frame = self._frames.get_nowait()
+                    except queue.Empty:
+                        break
             if frame is not None and not self._failed:
                 return frame
         raise _CaptureError("BU113の映像または表示時刻を取得できません。")

@@ -63,24 +63,65 @@ def packet(image):
     return image[120:960:13,80:1840:17].tobytes()
 
 
-def drive(source, link, shot, tracker_factory, ui, log, clock=time.monotonic, tell=print):
-    """Single writer. UI delays never extend the lifetime of a video permit."""
-    stamp = clock()
-    prev = None
+def _size(gray, capture):
+    if gray.shape != (1080,1920):
+        capture["bad_shape"] = list(gray.shape)
+        raise ValueError(f"映像の解像度が変わりました。現在 {gray.shape[1]}×{gray.shape[0]}、必要 1920×1080。")
+
+
+def _warmup(source, link, ui, capture, clock):
+    # Nothing here sends a permit. Require a new continuous run after
+    # selection. Keep the source's counters monotone for the whole session.
+    start = clock()
+    loss = capture["drops_at_start"] = source.dropped
+    previous = None
     rates = []
     while True:
+        ui.check()
         pts, received, gray = source.read(timeout=.25)
-        if gray.shape != (1080,1920):
-            raise ValueError("BU113を1920×1080に設定してください。")
-        if clock()-stamp > 3.0:
-            raise ValueError("60fpsの新しい映像を確認できません。")
-        if prev is not None:
-            rates.append(pts-prev)
-        prev = pts
-        if len(rates) >= 24 and 0 <= clock()-received <= .012:
-            if not .015 <= statistics.median(rates[-24:]) <= .018:
+        _size(gray, capture)
+        now = clock()
+        if now-start > 3.0:
+            raise ValueError("背景確認前に安定した60fpsの映像が25枚続きませんでした。")
+        if link.status()["state"] != "idle":
+            raise ValueError("緑の合図より前に操作を検出しました。")
+        count = source.dropped
+        if count != loss:
+            previous, loss = None, count
+            rates.clear()
+        if (received < start or not 0 <= received-pts <= .025
+                or not 0 <= now-received <= .025):
+            previous = None
+            rates.clear()
+            continue
+        if previous is not None:
+            gap = pts-previous[0]
+            if .009 <= gap <= .026 and 0 < received-previous[1] <= .035:
+                rates.append(gap)
+            else:
+                rates.clear()
+        previous = pts, received
+        if len(rates) >= 24 and now-received <= .012:
+            period = statistics.median(rates[-24:])
+            if not .015 <= period <= .018:
                 raise ValueError("映像は約60fpsが必要です。")
-            break
+            capture.update(drops_before_tracking=loss, warmup_ms=round((now-start)*1000),
+                           interval_ms=round(period*1000,3))
+            return gray, loss
+
+
+def _check_drops(source, baseline, capture):
+    current = capture["drops_total"] = source.dropped
+    if current != baseline:
+        raise ValueError(f"背景追跡開始後に映像が欠落しました（開始前 {baseline}件、累計 {current}件）。")
+
+
+def drive(source, link, shot, tracker_factory, ui, log, clock=time.monotonic, tell=print):
+    """Single writer. UI delays never extend the lifetime of a video permit."""
+    capture = log["capture"] = {}
+    gray, baseline = _warmup(source, link, ui, capture, clock)
+    if baseline:
+        tell(f"[D2] 背景追跡前の映像欠落 {baseline}件。新しい映像25枚の連続受信を確認しました。")
     if getattr(ui, "clicked", None) is not None:
         from tracking import Tracker
         x, y, q = Tracker(ui.clicked).measure(gray)
@@ -89,6 +130,7 @@ def drive(source, link, shot, tracker_factory, ui, log, clock=time.monotonic, te
     tracker = tracker_factory(gray)
     if not tracker.usable:
         raise ValueError("背景を識別できません。左右に模様の異なる壁や柱が必要です。")
+    initialized = clock()
     old = packet(gray)
     duplicates = 0
     last_label = ''
@@ -96,8 +138,14 @@ def drive(source, link, shot, tracker_factory, ui, log, clock=time.monotonic, te
     while True:
         ui.check()
         pts, received, gray = source.read(timeout=.095)
-        if gray.shape != (1080,1920) or source.dropped:
-            raise ValueError("解像度が変わったか映像の欠落があります。")
+        _size(gray, capture)
+        _check_drops(source, baseline, capture)
+        # Registration can take more than one frame. Never start the
+        # stillness test on images queued during tracker initialization.
+        if not shot.frames and received <= initialized:
+            if clock()-initialized > .25:
+                raise ValueError("背景確認後の新しい映像を取得できません。")
+            continue
         pixels = packet(gray)
         duplicates = duplicates+1 if old == pixels else 0
         if duplicates >= 3:
@@ -114,9 +162,10 @@ def drive(source, link, shot, tracker_factory, ui, log, clock=time.monotonic, te
         now = clock()
         label, pulse = shot.update(f, status, now)
         log['rows'].append((list(vars(f).values()),status,now,label,pulse))
+        _check_drops(source, baseline, capture)
         if pulse is not None:
             ui.check()
-            if (not source.trim_ready(received,clock())
+            if (not source.trim_ready(received,clock(),dropped_at_start=baseline)
                     or not link.send(received,1,*shot.command,pulse)):
                 raise ValueError("映像または通信が期限を超えました。")
         if label != last_label and label in PHRASE:
@@ -170,7 +219,7 @@ def select_point(window,source,link):
     while time.monotonic()-start < 30:
         if link.status()['state'] != 'idle':
             raise ValueError("座標選択中に入力を検出しました。")
-        pts,received,gray = source.read()
+        pts,received,gray = source.read(latest=True)
         if gray.shape != (1080,1920):
             raise ValueError("映像は1920×1080が必要です。")
         window.show((gray,'PICK'))
@@ -203,6 +252,8 @@ class Startup:
         if kind:
             with self.path.open("a",encoding="utf8") as out:
                 print("停止",kind.__name__,file=out)
+                if isinstance(exc,(ValueError,RuntimeError)):
+                    print(str(exc).splitlines()[0][:180] if str(exc) else "-",file=out)
 
 
 def live(host,target,show):
@@ -245,7 +296,7 @@ def run_trial(link, target, show, startup, window_factory, capture_factory, trac
             try:
                 lines = ui.run(source,link,shot,log,tracker_factory)
             except BaseException as exc:
-                log.update(complete=False, failure=type(exc).__name__)
+                log.update(complete=False, failure=type(exc).__name__, drops_at_stop=source.dropped)
                 raise
             finally:
                 link.close()

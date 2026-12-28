@@ -118,6 +118,21 @@ class VideoTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             source.read(timeout=0)
 
+    def test_preview_latest_does_not_clear_drop_history(self):
+        with self.frames as source:
+            for i in range(10):
+                source._sample(3.0+i/60,3.009+i/60)
+            pts,received,_=source.read(latest=True)
+            self.assertAlmostEqual(pts,3.15)
+            self.assertEqual(source.dropped,2)
+            self.assertFalse(source.trim_ready(received,received+.005))
+            self.assertTrue(source.trim_ready(received,received+.005,dropped_at_start=2))
+            self.assertFalse(source.trim_ready(received,received+.030,dropped_at_start=2))
+            source.dropped+=1
+            self.assertFalse(source.trim_ready(received,received+.005,dropped_at_start=2))
+            with self.assertRaises(RuntimeError):
+                source.read(timeout=0,latest=True)
+
     def test_reject_invalid_timestamp(self):
         with self.frames as source:
             source._sample(1.0, 2.0)

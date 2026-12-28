@@ -18,22 +18,24 @@ module GyroD0
     ANGLES = { "right" => 0, "left" => 180, "up" => 90, "down" => 270,
                "up-right" => 45, "down-left" => 225, "up-left" => 135, "down-right" => 315 }.freeze
     attr_reader :vectors, :duration_us, :observe, :strength, :pitch_ab, :d0_check, :horizontal,
-                :low_strength, :threshold, :micro, :series
+                :low_strength, :threshold, :micro, :repeat_three, :series
 
     def initialize(direction: "right", strength: 160, ms: 90, flip_x: false, flip_y: false, observe: false,
                    pitch_ab: false, d0_check: false, horizontal: false, low_strength: false, threshold: false,
-                   micro: false)
+                   micro: false, repeat_three: false)
       raise ArgumentError, "strength: 1..800" unless strength.is_a?(Integer) && (1..800).cover?(strength)
       raise ArgumentError, "ms: 5..250" unless ms.is_a?(Integer) && (5..250).cover?(ms)
       @strength, @duration_us, @observe = strength, ms * 1000, observe
       @pitch_ab, @d0_check, @horizontal = pitch_ab, d0_check || horizontal, horizontal
       @low_strength, @threshold, @micro = low_strength, threshold, micro
+      @repeat_three = repeat_three
       @series = Low if low_strength
       @series = Threshold if threshold
       @series = Micro if micro
+      @series = RepeatThree if repeat_three
       if tabletop?
         unless direction == "right" && strength == 160 && ms == 90 && !flip_x && !flip_y && !observe &&
-               [pitch_ab, d0_check, horizontal, low_strength, threshold, micro].count(true) == 1
+               [pitch_ab, d0_check, horizontal, low_strength, threshold, micro, repeat_three].count(true) == 1
           raise ArgumentError, "比較試験は単独で使用してください"
         end
         if @series

@@ -303,8 +303,9 @@ def main():
     modes.add_argument("--repeat", action="store_true", help="6回を2周。計12回の再現性を測定")
     modes.add_argument("--threshold", action="store_true", help="強度12〜18とゼロ対照を20回測定")
     modes.add_argument("--micro", action="store_true", help="強度20で1〜4件の短い水平入力を測定")
+    modes.add_argument("--repeat-three", action="store_true", help="強度20・3件固定で左右各8回と対照4回")
     args = parser.parse_args()
-    screening = args.low_strength or args.threshold or args.micro
+    screening = args.low_strength or args.threshold or args.micro or args.repeat_three
     import cv2
     from capture import LiveCapture
     from adaptive import AdaptiveTracker
@@ -312,7 +313,9 @@ def main():
     print("[D1] 背景追跡 v2.1。BU113のゲーム映像のみを解析。動画・音声は保存しません。")
     if screening:
         from low_strength import run_low
-        if args.micro:
+        if args.repeat_three:
+            mode, marker = "反復20回。Piの --repeat-three", "D1反復"
+        elif args.micro:
             mode, marker = "微調整20回。Piの --micro", "D1微調整"
         elif args.threshold:
             mode, marker = "境界20回。Piの --threshold", "D1境界"
@@ -336,7 +339,7 @@ def main():
 
         if screening:
             lines = run_low(collect, source, folder, AdaptiveTracker, tell, time.monotonic,
-                            edge=args.threshold, short=args.micro)
+                            edge=args.threshold, short=args.micro, three=args.repeat_three)
         else:
             lines = run(source, folder, AdaptiveTracker, tell=tell, repeat=args.repeat)
     print("\n" + "\n".join(lines))

@@ -9,6 +9,34 @@
 - Macの既存Python 3.10環境を使う。NumPy・OpenCVとPyObjCのAVFoundation、CoreMedia、Quartz、dispatchが必要。追加インストールはしない。BU113をほかのアプリで使用中ならそのアプリの映像入力を閉じる。
 - Macは明示した `--live` でReturnを押した後にだけ映像入力を開く。カメラの権限が必要。機器名 `Live Streamer CAP 4K` の映像入力1台だけを使用。候補が0台または複数なら停止する。ほかのカメラ、音声、画面収録を使わない。
 
+## 3件固定での左右反復
+
+微調整の候補を独立した1セッションで確認する。試し撃ち場で同じ感度と構図、平置き、上レイヤーを維持する。前の試験は終了する。
+
+1. Piで通常の校正ディレクトリから、試験版ルートを `D0` に指定して実行する。
+
+```bash
+bash "$D0/examples/gyro_d0/trial.sh" --repeat-three
+```
+
+2. プロコンを2秒静置し「反復20回。次は R01 補正なし 3件」を待つ。Macで同じ版のルートから実行する。
+
+```bash
+bash examples/gyro_d1/run_mac.sh --live --repeat-three
+```
+
+3. MacのReturnキーで開始。緑の「押す」のときだけ、物理の十字キー右を約0.4秒押して離す。左や補正なしでも操作は同じ。3件はプログラムで決めるUSBレポート数で、押す回数は毎回1回。追加の押下は行わない。番号がずれたら離して両方でCtrl+C、両方を先頭から再開する。
+4. 全20回、約70秒。R01・06・11・16は補正なし、残る16回は強度20で右8回、左8回。各回3件または80msの先着で打ち切り、R20で停止。予定数は補正48件と対照12件。
+5. Macの集計後に十字キーを離してPiでCtrl+C。通常の操作、書込失敗、欠番、IMUの不一致を確認する。Piの終了集計の `D1反復 R01=… R20=…` の1行を同じセッションのMacで `python3 -B examples/gyro_d1/low_strength.py /path/to/d1-session` に入力する。L・T・M列との混在は拒否する。
+
+評価は方向別に行う。合図前との差を終盤の中央値で求め、指定方向に判定幅を超えた回数と、終点が1〜2pxに収まった回数（両端を含む）を別に集計する。判定幅が1px以上なら後者は保留する。画素数の比較では入力解像度を変えない。左右差がある場合、各方向の試行値、受信間隔、背景や構図の影響も確認する。
+
+### 微調整と3件反復での途中経過
+
+- M列とR列では、合図後1.5秒以内の最大変位 `early_peak` と隣接フレームの最大変化 `max_step` を指定方向が正となるように記録する。対照は絶対値。補正試行の `peak_minus_end` は初期ピークから終点を引いた値で、映像の揺れも含む。終点の判定は変更しない。
+- 映像が連続した有効な対照が3回以上あるとき、1920幅で0.4px相当と対照最大差分の2倍の大きい方を超えた試行を参考表示する。欠測や大きな時刻の飛びがある初期区間は参考集計から外す。映像の変化から受理された操作レポート数や入力遅延は特定できない。
+- 当初のM列の測定ファイルも同じPi集計と `frames.csv` から読み取り専用で再解析できる。この参考指標は探索的に導入したもので、R列で再確認する。
+
 ## 強度20で水平方向の微調整を測る
 
 平置きで安定した左右の応答が得られた後に使う。GZの加算量を左右とも絶対値20 countに固定し、成功レポート数を1〜4件に変える。1件はIMUの3標本を含む。各入力がゲームにどう反映されたかは映像から評価する。
@@ -223,6 +251,8 @@ ruby test/gyro_d0_low_test.rb
 ruby test/gyro_d0_threshold_test.rb
 ruby test/gyro_d0_inspect_series_test.rb
 ruby test/gyro_d0_micro_test.rb
+ruby test/gyro_d0_repeat_three_test.rb
+python3 -B test/gyro_d1_repeat_three_test.py
 python3 -B test/gyro_d1_micro_test.py
 python3 -B test/gyro_d1_micro_test.py --tracking
 python3 -B test/gyro_d1_response_tail_test.py

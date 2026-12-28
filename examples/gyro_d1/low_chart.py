@@ -147,7 +147,7 @@ def draw_low(folder, rows, lines, width, height, threshold, matched=False):
     extent = max([1.] + [abs(v) for r in rows for _, v in r["trace"] if _valid(v)])
     short = bool(rows and "planned_reports" in rows[0])
     title = "強度20での微調整" if short else "小さな入力での水平移動"
-    detail = ("<th>書込件数</th><th>揺れ px</th>" if short else "")
+    detail = ("<th>書込件数</th><th>揺れ px</th><th>初期ピーク px</th><th>最大差分 px</th>" if short else "")
     parts = ['<!doctype html><html lang="ja"><head><meta charset="utf-8">',
              '<meta name="viewport" content="width=device-width,initial-scale=1">',
              '<title>D1 低強度の水平移動</title>', f'<style>{STYLE}</style></head><body><main>',
@@ -167,6 +167,8 @@ def draw_low(folder, rows, lines, width, height, threshold, matched=False):
     if short:
         parts.append('<p class="note">件数は試験の予定値。対照は補正なし。書込件数はPi照合後の成功数。'
                      '揺れは合図前・終盤の各中央値からの偏差の90パーセンタイルのうち大きい方です。</p>')
+        parts.append('<p class="note">初期ピークと最大差分は合図から1.5秒間の変位と隣接フレーム差の最大値。'
+                     '指令方向を正とし、対照は絶対値を使います。水平列と軌跡では右を正とします。</p>')
     parts.extend(['<div class="scroll">', _chart(rows, threshold), '</div></section>',
                   '<section><h2>試行順の記録</h2>',
                   f'<p class="note">水平の推移は上が右、下が左。全試行で縦軸は±{extent:.1f}pxです。'
@@ -186,6 +188,9 @@ def draw_low(folder, rows, lines, width, height, threshold, matched=False):
             reports = int(row["reports"]) if matched and _valid(row["reports"]) else "—"
             jitter = f"{row['jitter']:.2f}" if value is not None else "—"
             data = f"<td>{reports}</td><td>{jitter}</td>"
+            for field in ("early_peak", "max_step"):
+                measured = row.get(field)
+                data += f"<td>{measured:.2f}</td>" if _valid(measured) else "<td>—</td>"
         parts.append(f'<tr><th scope="row">{escape(row["id"])}</th>'
                      f'<td class="{_color(row["command"])}">{_label(row)}</td>'
                      f'{data}<td>{dx}</td><td>{dy}</td><td>{ms}</td><td>{_trace(row["trace"], extent)}</td>'

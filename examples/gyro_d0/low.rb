@@ -23,12 +23,16 @@ module GyroD0
       self::DURATION_US
     end
 
+    def interval_ms(_index)
+      80..230
+    end
+
     def tag(index, step)
       format("%s%02d.%d", self::PREFIX, index, step)
     end
 
     def parse(tag)
-      match = /\A([LTM])([0-9]{2})\.([1-9][0-9]?)\z/.match(tag)
+      match = /\A([A-Z])([0-9]{2})\.([1-9][0-9]?)\z/.match(tag)
       raise ArgumentError unless match && match[1] == self::PREFIX
       index, step = match[2].to_i, match[3].to_i
       raise ArgumentError unless step <= limit(index)
@@ -60,10 +64,22 @@ module GyroD0
     DURATION_US = Low::DURATION_US
   end
 
+  module ShortSeries
+    include StrengthSeries
+
+    def label(index)
+      "#{super} #{limit(index)}件"
+    end
+
+    def interval_ms(index)
+      1..[130, 50 * limit(index)].min
+    end
+  end
+
   # Change the number of acknowledged reports, keeping the nonzero GZ
   # amplitude constant. The second half reverses duration and direction.
   module Micro
-    extend StrengthSeries
+    extend ShortSeries
     PREFIX = "M"
     TITLE = "微調整"
     ORDER = [0, 20, -20, 20, -20, 0, 20, -20, 20, -20,
@@ -72,12 +88,22 @@ module GyroD0
     LIMITS = [4, 4, 4, 3, 3, 4, 2, 2, 1, 1,
               4, 1, 1, 2, 2, 4, 3, 3, 4, 4].freeze
     DURATION_US = 80_000
-
-    def self.label(index)
-      "#{super} #{limit(index)}件"
-    end
   end
 
-  SERIES_BY_FLAG = { "--low-strength" => Low, "--threshold" => Threshold, "--micro" => Micro }.freeze
+  # Balance left and right within each block. Controls use the same
+  # three-report window, including the timeout and the release latch.
+  module RepeatThree
+    extend ShortSeries
+    PREFIX = "R"
+    TITLE = "反復"
+    ORDER = [0, 20, -20, -20, 20, 0, -20, 20, 20, -20,
+             0, -20, 20, 20, -20, 0, 20, -20, -20, 20].freeze
+    VECTORS = ORDER.map { |value| [0, -value].freeze }.freeze
+    LIMITS = Array.new(ORDER.size, 3).freeze
+    DURATION_US = Micro::DURATION_US
+  end
+
+  SERIES_BY_FLAG = { "--low-strength" => Low, "--threshold" => Threshold,
+                     "--micro" => Micro, "--repeat-three" => RepeatThree }.freeze
   SERIES_BY_PREFIX = SERIES_BY_FLAG.values.to_h { |series| [series::PREFIX, series] }.freeze
 end

@@ -10,6 +10,8 @@
 
 水平の微調整は試験版で `bash "$D0/examples/gyro_d0/trial.sh" --micro` を単独指定する。強度20、1〜4件、計20試行。M01の案内を待って同じ版のMacから `bash examples/gyro_d1/run_mac.sh --live --micro` を実行する。待機中は押さず、緑の合図で十字キー右を1回ずつ押す。中止方法、対照試験と集計は [D1の手順](../gyro_d1/README.md) を参照。
 
+強度20・3件に固定した反復では `bash "$D0/examples/gyro_d0/trial.sh" --repeat-three` を指定。R01の案内後、Macで `bash examples/gyro_d1/run_mac.sh --live --repeat-three` を使う。緑の合図ごとに物理の十字キー右を1回ずつ押す。[反復の手順](../gyro_d1/README.md) を参照。
+
 ## 最初の1回
 
 1. ゲーム内のジャイロを先にONにする。感度と反転設定を控える。14式竹筒銃・乙で試し撃ち場に入り、静止した背景の縦線に照準を合わせる。以前の手動試験が動いていたら終了する。

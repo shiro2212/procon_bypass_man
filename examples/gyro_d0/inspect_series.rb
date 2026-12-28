@@ -104,7 +104,7 @@ module GyroD0
       raise ArgumentError unless stop && !stop.id
       duration = stop.us - first.us
       # The Mac summary compares whole milliseconds after truncation.
-      allowed_ms = @series == Micro ? (1..130) : (80..230)
+      allowed_ms = @series.interval_ms(index)
       gap = @rows[i..j].each_cons(2).map { |a, b| b.us - a.us }.max
       pre = window(first.us - 300_000, first.us, %w[idle])
       active = window(first.us, stop.us, %w[start active])

@@ -27,10 +27,7 @@ class GyroD0Summary
     fields = line.chomp.split(",", -1)
     return invalid unless [13, 16, 17].include?(fields.length)
     _, session, seq, read, write, len, status, event, dy, dz, raw, out, lost, attempts, cause, disposition, pitch = fields
-    low = case pitch&.[](0)
-          when "L" then GyroD0::Low
-          when "T" then GyroD0::Threshold
-          end
+    low = GyroD0::SERIES_BY_PREFIX[pitch&.[](0)]
     if low
       @low_mode ||= low
       return invalid unless low == @low_mode # even zero controls must belong to just one series
@@ -124,7 +121,7 @@ class GyroD0Summary
           if press[:tagged] == 1
             press[:first_sample] = read
             @timing[session] = press
-          elsif low && read - press[:first_sample] >= low::DURATION_US
+          elsif low && read - press[:first_sample] >= low.duration_us
             press[:interrupted] = true
           end
         end
@@ -275,7 +272,7 @@ class GyroD0Summary
                  "不足"
                elsif bad || p[:interrupted] || !p[:released] || !%w[timeout release].include?(p[:stop])
                  "中断"
-               elsif count < @low_mode::LIMIT
+               elsif count < @low_mode.limit(i + 1)
                  p[:stop] == "timeout" ? "時間上限" : "不足"
                end
       [format("%s%02d=%d件/%s%s", @low_mode::PREFIX, i + 1, count, duration, marker), marker.nil? || marker == "時間上限"]

@@ -302,8 +302,9 @@ def main():
     modes.add_argument("--low-strength", action="store_true", help="低強度とゼロ対照を20回測定")
     modes.add_argument("--repeat", action="store_true", help="6回を2周。計12回の再現性を測定")
     modes.add_argument("--threshold", action="store_true", help="強度12〜18とゼロ対照を20回測定")
+    modes.add_argument("--micro", action="store_true", help="強度20で1〜4件の短い水平入力を測定")
     args = parser.parse_args()
-    screening = args.low_strength or args.threshold
+    screening = args.low_strength or args.threshold or args.micro
     import cv2
     from capture import LiveCapture
     from adaptive import AdaptiveTracker
@@ -311,7 +312,12 @@ def main():
     print("[D1] 背景追跡 v2.1。BU113のゲーム映像のみを解析。動画・音声は保存しません。")
     if screening:
         from low_strength import run_low
-        mode = "境界20回。Piの --threshold" if args.threshold else "低強度20回。Piの --low-strength"
+        if args.micro:
+            mode, marker = "微調整20回。Piの --micro", "D1微調整"
+        elif args.threshold:
+            mode, marker = "境界20回。Piの --threshold", "D1境界"
+        else:
+            mode, marker = "低強度20回。Piの --low-strength", "D1低強度"
         print(mode + " を起動し、2秒静置後の案内を待ってください。")
         print("ゼロ対照を含め毎回同じ十字キー右を1回。ほとんど動かなくても追加で押さないでください。")
     else:
@@ -329,13 +335,13 @@ def main():
             print(text, flush=True)
 
         if screening:
-            lines = run_low(collect, source, folder, AdaptiveTracker, tell, time.monotonic, edge=args.threshold)
+            lines = run_low(collect, source, folder, AdaptiveTracker, tell, time.monotonic,
+                            edge=args.threshold, short=args.micro)
         else:
             lines = run(source, folder, AdaptiveTracker, tell=tell, repeat=args.repeat)
     print("\n" + "\n".join(lines))
     print("[D1] グラフ", folder / "report.html")
     if screening:
-        marker = "D1境界" if args.threshold else "D1低強度"
         print(f"[D1] 十字キーを離してPiでCtrl+C。終了集計の「{marker}」行を確認してください。")
     else:
         print("[D1] Pi側でCtrl+C。Piの番号と件数が一致するかも確認してください。")

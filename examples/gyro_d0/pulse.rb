@@ -18,24 +18,26 @@ module GyroD0
     ANGLES = { "right" => 0, "left" => 180, "up" => 90, "down" => 270,
                "up-right" => 45, "down-left" => 225, "up-left" => 135, "down-right" => 315 }.freeze
     attr_reader :vectors, :duration_us, :observe, :strength, :pitch_ab, :d0_check, :horizontal,
-                :low_strength, :threshold, :series
+                :low_strength, :threshold, :micro, :series
 
     def initialize(direction: "right", strength: 160, ms: 90, flip_x: false, flip_y: false, observe: false,
-                   pitch_ab: false, d0_check: false, horizontal: false, low_strength: false, threshold: false)
+                   pitch_ab: false, d0_check: false, horizontal: false, low_strength: false, threshold: false,
+                   micro: false)
       raise ArgumentError, "strength: 1..800" unless strength.is_a?(Integer) && (1..800).cover?(strength)
       raise ArgumentError, "ms: 5..250" unless ms.is_a?(Integer) && (5..250).cover?(ms)
       @strength, @duration_us, @observe = strength, ms * 1000, observe
       @pitch_ab, @d0_check, @horizontal = pitch_ab, d0_check || horizontal, horizontal
-      @low_strength, @threshold = low_strength, threshold
+      @low_strength, @threshold, @micro = low_strength, threshold, micro
       @series = Low if low_strength
       @series = Threshold if threshold
+      @series = Micro if micro
       if tabletop?
         unless direction == "right" && strength == 160 && ms == 90 && !flip_x && !flip_y && !observe &&
-               [pitch_ab, d0_check, horizontal, low_strength, threshold].count(true) == 1
+               [pitch_ab, d0_check, horizontal, low_strength, threshold, micro].count(true) == 1
           raise ArgumentError, "比較試験は単独で使用してください"
         end
         if @series
-          @vectors, @duration_us = @series::VECTORS, @series::DURATION_US
+          @vectors, @duration_us = @series::VECTORS, @series.duration_us
         else
           @vectors = @d0_check ? Check::VECTORS : Array.new(2) { [Pitch::GY, 0].freeze }.freeze
         end
@@ -58,7 +60,7 @@ module GyroD0
     end
 
     def tabletop?
-      @pitch_ab || @d0_check || @low_strength || @threshold
+      @pitch_ab || @d0_check || !@series.nil?
     end
 
     def duration_for(index)
@@ -78,7 +80,7 @@ module GyroD0
     end
 
     def packet_limit(index)
-      return @series::LIMIT if @series
+      return @series.limit(index + 1) if @series
       @d0_check ? Check.limit(index + 1) : Pitch::MAX_PACKETS
     end
   end

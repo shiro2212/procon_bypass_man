@@ -65,7 +65,7 @@ reject { Pair.decode(a[0, 191]) }
   reject { Pair.decode(changed) }
 end
 
-# The optional diagnostic column distinguishes the pitch, direction, low and threshold trials.
+# The optional diagnostic column distinguishes pitch, direction and screen trials.
 # Synthetic data exercises the wire invariants without the runtime or PBM.
 def pitch_row(label, event, size: 49, rounded: false)
   hold = event == "pitch_hold"
@@ -191,8 +191,10 @@ end
 # Screen right is negative raw GZ. Zero controls must leave the IMU intact.
 SCREEN_ORDERS = {
   "L" => [0, 80, -80, 40, -40, 0, 20, -20, 10, -10, 0, -10, 10, -20, 20, 0, -40, 40, -80, 80],
-  "T" => [0, 18, -18, 16, -16, 0, 14, -14, 12, -12, 0, -12, 12, -14, 14, 0, -16, 16, -18, 18]
+  "T" => [0, 18, -18, 16, -16, 0, 14, -14, 12, -12, 0, -12, 12, -14, 14, 0, -16, 16, -18, 18],
+  "M" => [0, 20, -20, 20, -20, 0, 20, -20, 20, -20, 0, -20, 20, -20, 20, 0, -20, 20, -20, 20]
 }.freeze
+MICRO_LIMITS = [4, 4, 4, 3, 3, 4, 2, 2, 1, 1, 4, 1, 1, 2, 2, 4, 3, 3, 4, 4].freeze
 
 def horizontal_row(prefix, index, step)
   fields = row(index.odd? ? 49 : 64).chomp.split(",")
@@ -207,13 +209,15 @@ end
 
 SCREEN_ORDERS.each do |prefix, order|
   order.each_with_index do |value, index|
-    (1..12).each do |step|
+    limit = prefix == "M" ? MICRO_LIMITS.fetch(index) : 12
+    reject { Pair.encode(horizontal_row(prefix, index + 1, limit + 1)) }
+    (1..limit).each do |step|
       line = horizontal_row(prefix, index + 1, step)
       decoded = Pair.decode(Pair.encode(line))
       raise unless decoded[:mask] == (value.zero? ? 4 : 6)
       raise unless decoded[:out][47, 2].unpack1("s<") == -5 - value
       unless value.zero?
-        reject { Pair.encode(line.sub(/,[LT]/, prefix == "L" ? ",T" : ",L")) }
+        reject { Pair.encode(line.sub(/,[LTM]/, prefix == "T" ? ",L" : ",T")) }
         next
       end
       raise unless decoded[:raw][13, 36] == decoded[:out][13, 36]
@@ -231,7 +235,6 @@ SCREEN_ORDERS.each do |prefix, order|
   swapped = horizontal_row(prefix, 2, 2).sub("02.2", "03.2")
   reject { Pair.encode(swapped) }
   reject { Pair.encode(swapped.sub("active,0,-", "active,0,")) }
-  reject { Pair.encode(horizontal_row(prefix, 20, 12).sub("20.12", "20.13")) }
   [13, 21, 47].each do |offset|
     fields = control.split(",")
     bytes = [fields[11]].pack("H*")
@@ -261,4 +264,4 @@ out, _, status = Open3.capture3(RbConfig.ruby, cli, stdin_data: row(event: "star
 raise unless status.success? && out.b == a
 out, _, status = Open3.capture3(RbConfig.ruby, cli, stdin_data: "D0,truncated\n")
 raise if status.success? || !out.empty?
-puts "D0 BP v1 layout, statuses, pitch A/B, 12-press diagnostics, low strength and threshold, CRC, stream (385 splits), validation and CLI passed"
+puts "D0 BP v1 layout, statuses, pitch A/B, 12-press diagnostics, low strength, threshold and micro, CRC, stream (385 splits), validation and CLI passed"

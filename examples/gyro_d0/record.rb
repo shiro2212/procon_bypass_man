@@ -13,7 +13,7 @@ end
 # A separate unprivileged consumer. Never persist unrelated PBM messages.
 STDOUT.sync = true
 horizontal = ARGV[1] == "--horizontal"
-series = { "--low-strength" => GyroD0::Low, "--threshold" => GyroD0::Threshold }[ARGV[1]]
+series = GyroD0::SERIES_BY_FLAG[ARGV[1]]
 File.open(ARGV.fetch(0), "ab") do |log|
   log.sync = true
   announced = false
@@ -72,7 +72,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
     edge = down && !held
     if held && !down
       if series && current
-        note = tagged < series::LIMIT ? (timed_out ? " 時間上限" : " 不足・中断") : ""
+        note = tagged < series.limit(current) ? (timed_out ? " 時間上限" : " 不足・中断") : ""
         puts "[D1] ##{seq} #{name} 解放。試験書込 #{tagged} 件、角速度補正 #{corrections} 件#{note}"
         expected = current + 1
         if current == series::ORDER.size

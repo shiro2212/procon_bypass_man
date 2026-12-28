@@ -10,6 +10,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples" / "gyro_d1"))
+import micro
 from measure import Frame, collect
 from low_strength import EDGE_IDS, EDGE_ORDER
 from low_strength import IDS, ORDER, matched_rows, parse_pi, replay, run_low, sample, save, summarize
@@ -202,7 +203,8 @@ end
 EchoTest.new.run
 """
         for kind, option, title, order in (("Low", "--low-strength", "D1低強度 ", ORDER),
-                                           ("Threshold", "--threshold", "D1境界 ", EDGE_ORDER)):
+                                           ("Threshold", "--threshold", "D1境界 ", EDGE_ORDER),
+                                           ("Micro", "--micro", "D1微調整 ", micro.ORDER)):
             with self.subTest(kind=kind):
                 script = rb.replace("::Low::", f"::{kind}::").replace("--low-strength", option)
                 result = subprocess.run(["ruby","-e",script],cwd=ROOT,capture_output=True,text=True)
@@ -210,8 +212,10 @@ EchoTest.new.run
                 self.assertIn(",".join(str(c) for c in order), result.stdout.splitlines())
                 line = next(s for s in result.stdout.splitlines() if s.startswith(title))
                 checked = parse_pi(line)
-                self.assertTrue(all(p[1:] == (12,168,"") for p in checked))
-                self.assertIn("補正書込 192 件",result.stdout)
+                limits = micro.LIMITS if kind == "Micro" else [12]*20
+                self.assertEqual([p[1:] for p in checked], [(n, n*14, "") for n in limits])
+                expected = 40 if kind == "Micro" else 192
+                self.assertIn(f"補正書込 {expected} 件",result.stdout)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,11 @@
 
 追加測定の `--threshold` は同じ上限と停止条件で、水平強度12、14、16、18を左右各2回、加算ゼロを4回使う。T01〜T20を専用に割り当て、T20で停止する。各タグの指令とGZの符号を検証する。集計ではゼロ対照も含めてLとTの混在を拒否し、Macとの照合には同じセッションの「D1境界」行を使う。
 
-[終了後の診断](inspect_series.rb) は保存されたL・T列のいずれか1セッションを対象に、書込失敗の受信連番と発生区間、各試行の受信間隔と補正前GZを表示する。元の合格判定やUSB再試行条件は変更しない。[事後診断の手順](../gyro_d1/README.md) を参照。
+[終了後の診断](inspect_series.rb) は保存されたL・T・M列のいずれか1セッションを対象に、書込失敗の受信連番と発生区間、各試行の受信間隔と補正前GZを表示する。元の合格判定やUSB再試行条件は変更しない。[事後診断の手順](../gyro_d1/README.md) を参照。
+
+## 短い水平入力
+
+`--micro` は独立した20試行。強度20 countを手動GZの3標本に加算する。左右の1〜4レポートを各2回、補正なし4レポートを4回挟む。各試行の `Micro.limit(index)` は1始まりで、ログのタグはM番号と位置を示す。成功件数を数え、計画件数か開始から80msの先着で止める。送信失敗、入力途絶、手動割込、押し直しの扱いは既存試験と共通。M20で終了する。対照を含めた予定数は56件、角速度の加算は40件。詳細は [微調整の測定方法](../gyro_d1/README.md) を参照。
 
 ## どこで操作が変わるか
 
@@ -97,6 +101,7 @@ ruby test/gyro_d0_check_test.rb
 ruby test/gyro_d0_horizontal_test.rb
 ruby test/gyro_d0_low_test.rb
 ruby test/gyro_d0_threshold_test.rb
+ruby test/gyro_d0_micro_test.rb
 ruby test/gyro_d0_inspect_series_test.rb
 ruby test/gyro_d0_pair_test.rb
 ruby test/gyro_d0_pipeline_test.rb

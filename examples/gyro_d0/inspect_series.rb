@@ -32,7 +32,7 @@ module GyroD0
       lines << "USB異常は先頭8件のみ表示" if @failures.size > 8
       lines << "Pi受信ms　初回比 成功件数 区間 最大間隔｜生GZ平均count 前300ms/中/終了後0–400/400–1000ms｜前平均との差の最大絶対値 中/終了後"
       lines << "平均は全標本を等重み。終了は最初のタグなし受信。? は欠測・混入・間隔不良。"
-      @starts.each { |start| lines << trial(start) }
+      @starts.each_with_index { |start, i| lines << trial(start, i + 1) }
       lines.join("\n")
     end
 
@@ -53,7 +53,7 @@ module GyroD0
       raw = packet[:raw]
       down = (raw.getbyte(5) & 4) != 0
       if tag
-        @series ||= { "L" => Low, "T" => Threshold }.fetch(tag[0])
+        @series ||= SERIES_BY_PREFIX.fetch(tag[0])
         index, step = @series.parse(tag)
         raise ArgumentError unless down && (event == "start" || event == "active")
         @starts << @rows.size if step == 1
@@ -96,13 +96,15 @@ module GyroD0
       values.map { |n| n ? format("%.1f", n) : "?" }.join("/")
     end
 
-    def trial(i)
+    def trial(i, index)
       first = @rows[i]
       j = i
       j += 1 while @rows[j]&.id == first.id
       stop = @rows[j]
       raise ArgumentError unless stop && !stop.id
       duration = stop.us - first.us
+      # The Mac summary compares whole milliseconds after truncation.
+      allowed_ms = @series == Micro ? (1..130) : (80..230)
       gap = @rows[i..j].each_cons(2).map { |a, b| b.us - a.us }.max
       pre = window(first.us - 300_000, first.us, %w[idle])
       active = window(first.us, stop.us, %w[start active])
@@ -113,9 +115,9 @@ module GyroD0
       released = @rows[j..-1].take_while { |r| !r.id }.any? { |r| !r.down && %w[direct recovered].include?(r.result) }
       flag = if !active || !valid_stop || !released || @rows[j - 1].us - first.us >= @series::DURATION_US
                " 中断"
-             elsif j - i < @series::LIMIT
+             elsif j - i < @series.limit(index)
                stop.event == "timeout" ? " 時間上限" : " 不足"
-             elsif !(80_000...231_000).cover?(duration)
+             elsif !allowed_ms.cover?(duration / 1000)
                " 区間要確認"
              else
                ""

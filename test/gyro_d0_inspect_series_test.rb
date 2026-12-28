@@ -9,6 +9,7 @@ require_relative "../examples/gyro_d0/bridge"
 class InspectSeriesTest
   SCRIPT = File.expand_path("../examples/gyro_d0/inspect_series.rb", __dir__)
   ORIGIN = 9_876_543_210
+  MICRO_LIMITS = [4, 4, 4, 3, 3, 4, 2, 2, 1, 1, 4, 1, 1, 2, 2, 4, 3, 3, 4, 4].freeze
 
   def check(value)
     @checks += 1
@@ -46,7 +47,17 @@ class InspectSeriesTest
                                   wait: ->(_, _, _) { @verdict })
     50.times { |i| send_report(false, -4, failure: (i == 11 ? :timeout : nil)) }
     20.times do |i|
-      if i.zero?
+      if mode == :micro
+        if i.zero?
+          send_report(true, -12)
+          2.times { send_report(true, -12, delta: 30_000) }
+          send_report(true, 6, delta: 30_000)
+        else
+          MICRO_LIMITS.fetch(i).times { send_report(true, -12) }
+          # M09 and M10 straddle the lower whole-millisecond boundary.
+          send_report(true, 6, delta: { 8 => 1_000, 9 => 999 }.fetch(i, 10_000))
+        end
+      elsif i.zero?
         send_report(true, -12)
         9.times { send_report(true, -12, delta: 18_000) }
         send_report(true, 6, delta: 21_000)
@@ -84,6 +95,24 @@ class InspectSeriesTest
 
   def run
     @checks = 0
+    micro = generate(:micro)
+    measured = inspect_log(micro).lines.grep(/^M\d\d /)
+    check(measured.size == 20)
+    check(measured[0].include?("M01 0.0 3 90.0 30.0") && measured[0].include?("時間上限"))
+    check(!measured[8].include?("区間要確認") && measured[9].include?("区間要確認"))
+    (1...20).each do |i|
+      check(measured[i].split[2].to_i == MICRO_LIMITS.fetch(i))
+      check(measured[i].include?("-4.0/-12.0/7.0/-7.0 | 9.0/51.0"))
+      check(!measured[i].match?(/中断|不足|時間上限/))
+    end
+    m = micro.index { |s| s.include?(",M09.1") }
+    reject(change(micro, m, 16 => "M09.2"))
+    reject(change(micro, m, 7 => "active"))
+    reject(change(micro, m, 16 => "M07.1"))
+    reject(change(micro, m, 9 => "20"))
+    reject(change(micro, m + 1, 7 => "start"))
+    reject(change(micro, 50, 16 => "T01.1"))
+    reject(micro.dup.tap { |l| l.delete_at(m) })
     { threshold: "T", low_strength: "L" }.each do |mode, prefix|
       lines = generate(mode)
       output = inspect_log(lines)

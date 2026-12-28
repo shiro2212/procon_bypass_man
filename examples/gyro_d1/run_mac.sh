@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
-if [[ "${1:-}" != --live || "$#" -gt 2 || ( "$#" -eq 2 && "$2" != --repeat && "$2" != --low-strength && "$2" != --threshold ) ]]; then
-  echo 'BU113による計測を開始するには run_mac.sh --live （2周は --live --repeat、低強度は --live --low-strength、境界は --live --threshold）を実行してください。' >&2
+if [[ "${1:-}" != --live || "$#" -gt 2 || ( "$#" -eq 2 && "$2" != --repeat && "$2" != --low-strength && "$2" != --threshold && "$2" != --micro ) ]]; then
+  echo 'BU113による計測を開始するには run_mac.sh --live （2周は --live --repeat、低強度は --live --low-strength、境界は --live --threshold、微調整は --live --micro）を実行してください。' >&2
   exit 2
 fi
 export PYTHONDONTWRITEBYTECODE=1

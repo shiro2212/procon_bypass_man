@@ -14,15 +14,24 @@ module GyroD0
       format("%s%02d %s", self::PREFIX, index, direction)
     end
 
+    def limit(index)
+      raise ArgumentError unless (1..self::ORDER.size).cover?(index)
+      self::LIMITS.fetch(index - 1)
+    end
+
+    def duration_us
+      self::DURATION_US
+    end
+
     def tag(index, step)
       format("%s%02d.%d", self::PREFIX, index, step)
     end
 
     def parse(tag)
-      match = /\A([LT])([0-9]{2})\.([1-9][0-9]?)\z/.match(tag)
+      match = /\A([LTM])([0-9]{2})\.([1-9][0-9]?)\z/.match(tag)
       raise ArgumentError unless match && match[1] == self::PREFIX
       index, step = match[2].to_i, match[3].to_i
-      raise ArgumentError unless (1..self::ORDER.size).cover?(index) && step <= self::LIMIT
+      raise ArgumentError unless step <= limit(index)
       [index, step]
     end
   end
@@ -35,6 +44,7 @@ module GyroD0
              0, -10, 10, -20, 20, 0, -40, 40, -80, 80].freeze
     VECTORS = ORDER.map { |value| [0, -value].freeze }.freeze
     LIMIT = 12
+    LIMITS = Array.new(ORDER.size, LIMIT).freeze
     DURATION_US = 180_000
   end
 
@@ -46,6 +56,28 @@ module GyroD0
              0, -12, 12, -14, 14, 0, -16, 16, -18, 18].freeze
     VECTORS = ORDER.map { |value| [0, -value].freeze }.freeze
     LIMIT = Low::LIMIT
+    LIMITS = Array.new(ORDER.size, LIMIT).freeze
     DURATION_US = Low::DURATION_US
   end
+
+  # Change the number of acknowledged reports, keeping the nonzero GZ
+  # amplitude constant. The second half reverses duration and direction.
+  module Micro
+    extend StrengthSeries
+    PREFIX = "M"
+    TITLE = "微調整"
+    ORDER = [0, 20, -20, 20, -20, 0, 20, -20, 20, -20,
+             0, -20, 20, -20, 20, 0, -20, 20, -20, 20].freeze
+    VECTORS = ORDER.map { |value| [0, -value].freeze }.freeze
+    LIMITS = [4, 4, 4, 3, 3, 4, 2, 2, 1, 1,
+              4, 1, 1, 2, 2, 4, 3, 3, 4, 4].freeze
+    DURATION_US = 80_000
+
+    def self.label(index)
+      "#{super} #{limit(index)}件"
+    end
+  end
+
+  SERIES_BY_FLAG = { "--low-strength" => Low, "--threshold" => Threshold, "--micro" => Micro }.freeze
+  SERIES_BY_PREFIX = SERIES_BY_FLAG.values.to_h { |series| [series::PREFIX, series] }.freeze
 end

@@ -45,7 +45,11 @@ def _color(command):
     return "right" if command > 0 else "left" if command < 0 else "zero"
 
 
-def _command(command):
+def _label(row):
+    command = row["command"]
+    if "planned_reports" in row:
+        direction = "右" if command > 0 else "左" if command < 0 else "対照"
+        return f"{direction} {int(row['planned_reports'])}件"
     if command == 0:
         return "対照 0"
     return f"{'右' if command > 0 else '左'} {command:+g}"
@@ -68,7 +72,7 @@ def _status(row, threshold):
 
 def _chart(rows, threshold):
     # Give every repeat its own lane, including the four zero controls.
-    ordered = sorted(rows, key=lambda row: row["command"])
+    ordered = sorted(rows, key=lambda row: row["command"] * row.get("planned_reports", 1))
     limit = max([1., threshold or 0.] + [abs(_move(r)) for r in rows if _move(r) is not None])
     bound = ceil(limit * 1.1)
     bottom = 46 + 22 * len(rows)
@@ -91,10 +95,10 @@ def _chart(rows, threshold):
     for i, row in enumerate(ordered):
         command, value = row["command"], _move(row)
         y, color = 57 + 22 * i, _color(command)
-        if command != previous:
+        if _label(row) != previous:
             parts.append(f'<path d="M8 {y-11}H890" stroke="#d8e3e5"/>'
-                         f'<text x="10" y="{y+5}" class="{color}">{_command(command)}</text>')
-            previous = command
+                         f'<text x="10" y="{y+5}" class="{color}">{_label(row)}</text>')
+            previous = _label(row)
         parts.append(f'<text x="112" y="{y+5}">{escape(row["id"])}</text>')
         if value is None:
             label, color = "欠測", "missing"
@@ -141,11 +145,14 @@ def draw_low(folder, rows, lines, width, height, threshold, matched=False):
     band = f"±{threshold:.2f}px" if threshold is not None else "保留"
     count = sum(_move(row) is not None for row in rows)
     extent = max([1.] + [abs(v) for r in rows for _, v in r["trace"] if _valid(v)])
+    short = bool(rows and "planned_reports" in rows[0])
+    title = "強度20での微調整" if short else "小さな入力での水平移動"
+    detail = ("<th>書込件数</th><th>揺れ px</th>" if short else "")
     parts = ['<!doctype html><html lang="ja"><head><meta charset="utf-8">',
              '<meta name="viewport" content="width=device-width,initial-scale=1">',
              '<title>D1 低強度の水平移動</title>', f'<style>{STYLE}</style></head><body><main>',
              f'<header><b class="{"checked" if matched else "status"}">D1　{state}</b>',
-             '<h1>小さな入力での水平移動</h1><div class="summary">',
+             f'<h1>{title}</h1><div class="summary">',
              f'<span>有効試行<b>{count}/{len(rows)}</b></span><span>判定幅<b>{band}</b></span>',
              f'<span>映像<b>{int(width)}×{int(height)}</b></span></div></header>',
              '<section><h2>集計結果</h2><ul class="notes">',
@@ -157,13 +164,16 @@ def draw_low(folder, rows, lines, width, height, threshold, matched=False):
         parts.append('<p class="note">中央の帯は判定幅です。帯の中でも実測値を表示し、欠測には点を打ちません。</p>')
     else:
         parts.append('<p class="note">判定幅が定まらないため、小さな変化の判定を保留しています。</p>')
+    if short:
+        parts.append('<p class="note">件数は試験の予定値。対照は補正なし。書込件数はPi照合後の成功数。'
+                     '揺れは合図前・終盤の各中央値からの偏差の90パーセンタイルのうち大きい方です。</p>')
     parts.extend(['<div class="scroll">', _chart(rows, threshold), '</div></section>',
                   '<section><h2>試行順の記録</h2>',
                   f'<p class="note">水平の推移は上が右、下が左。全試行で縦軸は±{extent:.1f}pxです。'
                   '縦線はMacの合図です。追跡できなかった区間は線を切っています。</p>',
                   '<p class="note">縦移動は上が正です。Piの受信時刻差は画面反映までの遅延を表しません。</p>',
                   '<div class="scroll"><table><thead><tr><th>試行</th><th>指令</th>'
-                  '<th>水平 px</th><th>縦 px</th><th>Pi受信時刻差 ms</th>'
+                  f'{detail}<th>水平 px</th><th>縦 px</th><th>Pi受信時刻差 ms</th>'
                   '<th>水平の推移</th><th>判定</th></tr></thead><tbody>'])
     for row in rows:
         value, vertical, duration = _move(row), row["vertical"], row["duration_ms"]
@@ -171,9 +181,14 @@ def draw_low(folder, rows, lines, width, height, threshold, matched=False):
         dx = f"{value:+.2f}" if value is not None else "—"
         dy = f"{vertical:+.2f}" if value is not None and _valid(vertical) else "—"
         ms = f"{duration:.1f}" if matched and _valid(duration) else "—"
+        data = ""
+        if short:
+            reports = int(row["reports"]) if matched and _valid(row["reports"]) else "—"
+            jitter = f"{row['jitter']:.2f}" if value is not None else "—"
+            data = f"<td>{reports}</td><td>{jitter}</td>"
         parts.append(f'<tr><th scope="row">{escape(row["id"])}</th>'
-                     f'<td class="{_color(row["command"])}">{_command(row["command"])}</td>'
-                     f'<td>{dx}</td><td>{dy}</td><td>{ms}</td><td>{_trace(row["trace"], extent)}</td>'
+                     f'<td class="{_color(row["command"])}">{_label(row)}</td>'
+                     f'{data}<td>{dx}</td><td>{dy}</td><td>{ms}</td><td>{_trace(row["trace"], extent)}</td>'
                      f'<td class="{color}">{escape(status)}</td></tr>')
     parts.append('</tbody></table></div></section></main></body></html>')
     path = Path(folder) / ("matched.html" if matched else "report.html")

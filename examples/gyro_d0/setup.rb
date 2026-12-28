@@ -13,7 +13,7 @@ module GyroD0
   end
 
   def self.options(args)
-    %w[--threshold --low-strength --horizontal --d0-check --pitch-ab].each do |flag|
+    (SERIES_BY_FLAG.keys + %w[--horizontal --d0-check --pitch-ab]).each do |flag|
       next unless args.include?(flag)
       raise ArgumentError, "#{flag} は単独で使用してください" unless args.size == 1
       return Plan.new(**{ flag.delete_prefix("--").tr("-", "_").to_sym => true })

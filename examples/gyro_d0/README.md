@@ -8,6 +8,8 @@
 
 強度10〜20の間を絞る追加測定では、Piで `bash "$D0/examples/gyro_d0/trial.sh" --threshold` 、Macで `bash examples/gyro_d1/run_mac.sh --live --threshold` を使う。同じ押し方で20回。番号はT01〜T20、終了集計の見出しは `D1境界`。起動順と中止・照合は [D1の測定手順](../gyro_d1/README.md) を参照。
 
+水平の微調整は試験版で `bash "$D0/examples/gyro_d0/trial.sh" --micro` を単独指定する。強度20、1〜4件、計20試行。M01の案内を待って同じ版のMacから `bash examples/gyro_d1/run_mac.sh --live --micro` を実行する。待機中は押さず、緑の合図で十字キー右を1回ずつ押す。中止方法、対照試験と集計は [D1の手順](../gyro_d1/README.md) を参照。
+
 ## 最初の1回
 
 1. ゲーム内のジャイロを先にONにする。感度と反転設定を控える。14式竹筒銃・乙で試し撃ち場に入り、静止した背景の縦線に照準を合わせる。以前の手動試験が動いていたら終了する。

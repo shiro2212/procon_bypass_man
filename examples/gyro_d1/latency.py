@@ -1,4 +1,4 @@
-"""D1 timing and D2 tabletop trials. Only --gate-test sends diagnostic labels."""
+"""D1 timing and D2 tabletop trials. Only --trim-test requests a single additional GZ report."""
 import argparse
 import csv
 from datetime import datetime
@@ -28,7 +28,8 @@ COLUMNS = ("id", "trial", "count", "pi_ms", "usb_to_capture_ms", "read_to_captur
 
 class Survey:
     """One owner of the SSH stream at a time. No network wait on the capture thread."""
-    def __init__(self, link, clock=time.monotonic, gate=None):
+    def __init__(self, link, clock=time.monotonic, gate=None, *, live_guard=None):
+        self.live_guard = live_guard
         self.gate, self.prime, self.forward = gate, {}, {}
         self.clock = clock
         self.requests = queue.Queue(maxsize=1)
@@ -70,7 +71,8 @@ class Survey:
                         ack = self.link.check_held(index)
                         self.acks[key] = dict(ack,send=sent,back=self.clock())
                         if self.gate:
-                            msg = self.gate.forward(self.link,self.clock,index,frame,decision,self.acks[key])
+                            msg = self.gate.forward(self.link,self.clock,index,frame,decision,self.acks[key],
+                                                    live_guard=self.live_guard)
                             if msg is not None:
                                 self.forward[key] = msg
                     continue
@@ -224,6 +226,13 @@ def replay(folder):
                 or data.get("gate_test") != 1 or "shadow_px" not in data):
             raise ValueError("起動時のUSB異常の初回確認と終了集計が一致しません。")
     rows = analyze(groups,size[0],data,cues)
+    if "trim_test" in data:
+        if size != (1920,1080) or data.get("gate_test")!=1 or "targets_px" in data:
+            raise ValueError("追加補正の記録形式を確認してください。")
+        return target_module("trim").score(rows,data,groups,bounds,
+                                            target_module("shadow"),target_module("gate"))
+    if any("trim_stop_us" in e for e in data["pi"]["events"]):
+        raise ValueError("追加補正の試験形式が一致しません。")
     if "shadow_px" in data:
         if size != (1920,1080):
             raise ValueError("D2の判定には1920×1080が必要です。")
@@ -250,6 +259,8 @@ def save(folder, data):
     if data["version"] == 2:
         from stop_timing import STOP_COLUMNS
         columns, name = STOP_COLUMNS, "stops.csv"
+    if "trim_test" in data:
+        columns, name = target_module("trim").COLUMNS, "trim.csv"
     with (folder/name).open("x",newline="",encoding="utf8") as f:
         writer=csv.DictWriter(f,fieldnames=columns)
         writer.writeheader()
@@ -260,7 +271,10 @@ def save(folder, data):
 
 
 def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
-            taps=False, require_clean=False, targets=False, shadow=False, gate_test=False):
+            taps=False, require_clean=False, targets=False, shadow=False, gate_test=False, trim_test=False):
+    if trim_test and (gate_test or shadow or targets or taps):
+        raise ValueError("追加補正は専用試験のみです。")
+    gate_test = gate_test or trim_test
     gate = target_module("gate") if gate_test else None
     shadow = shadow or gate_test
     if sum((taps,targets,shadow))>1:
@@ -271,7 +285,9 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
     if targets or shadow:
         require_clean = True
     stops = taps or targets or shadow
-    if gate_test:
+    if trim_test:
+        first = link.snapshot(True,taps=True,gate=True,trim=True)
+    elif gate_test:
         first = link.snapshot(True,taps=True,gate=True)
     else:
         first = link.snapshot(True,taps=True) if stops else link.snapshot(True)
@@ -281,7 +297,7 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
         raise ValueError("Piの起動時のUSB復帰記録を確認できません。")
     if startup and not strict_start:
         tell(f"[D2] 起動時のUSB待ち時間切れ{startup}件。1秒以上の連続成功を確認。"
-             "復帰後の伝達を測定します。起動時の失敗は記録に残します。")
+             "復帰後の試験を開始します。起動時の失敗は記録に残します。")
     elif first["idle_errors"]:
         warning = f'Piの開始前にUSB書込失敗が{first["idle_errors"]}件。セッション全体は保留。'
         if gate_test and not startup:
@@ -294,7 +310,12 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
     preflight(before)
     if first["last_us"]*1000 >= before[0][1]:
         raise ValueError("Piのログ時刻が時計照合より新しくなっています。")
-    with Survey(link,clock,gate) as survey, camera as source:
+    # Fail closed if the stream, observer or survey has stopped while waiting for SSH.
+    def live_guard(index,frame,direction):
+        return (not survey.done.is_set() and survey.error is None and
+                observer.allows(index,frame,direction) and
+                source.trim_ready(frame,clock()))
+    with Survey(link,clock,gate,live_guard=live_guard if trim_test else None) as survey, camera as source:
         observer = model.Watch(survey,clock) if shadow else None
         class Guard:
             @property
@@ -322,7 +343,7 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
                     distances = model.PLAN if shadow else plan.PLAN
                     action += "　目標 " + plan.label(distances[cue_index])
                     cue_index += 1
-                    if gate_test:
+                    if gate_test and not trim_test:
                         survey.prepare(cue_index)
                 msg=msg.replace("十字キー右を1回、約0.4秒で離す", action)
             elif msg.strip()=="離して待機":
@@ -330,7 +351,11 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
                     return
                 msg="\033[1;33m  ■ 離す　そのまま待機\033[0m"
             tell(msg)
-        collect(Guard(),folder,make_tracker,prompt,clock,IDS,str,lambda *args:None,observe=observer)
+        try:
+            collect(Guard(),folder,make_tracker,prompt,clock,IDS,str,lambda *args:None,observe=observer)
+        finally:
+            if trim_test:
+                observer.disarm()
     tell("12回終了。十字キーを離したままPiを終了せず、時刻照合を待ってください。")
     after = link.probes()
     result = link.snapshot(False)
@@ -350,6 +375,8 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
         data.update(gate_test=1,prime=survey.prime,forward=survey.forward)
         if startup:
             data["gate_startup"] = startup
+        if trim_test:
+            data["trim_test"] = 1
     return save(folder,data)
 
 
@@ -361,6 +388,7 @@ def main():
     mode.add_argument("--replay",type=Path)
     parser.add_argument("--ssh",metavar="USER@HOST")
     style=parser.add_mutually_exclusive_group()
+    style.add_argument("--trim-test",action="store_true",help="D2 試し撃ちのみ。保持中にGZ絶対値60を最大1レポート追加")
     style.add_argument("--gate-test",action="store_true",help="D2 判定をPiに渡して受理を記録。追加操作なし")
     style.add_argument("--shadow",action="store_true",help="D2 補正要否と押下を照合、追加操作なし")
     style.add_argument("--targets",action="store_true",help="D2 水平の単発距離比較、開始時USB失敗で中止")
@@ -370,6 +398,8 @@ def main():
     args=parser.parse_args()
     if args.require_clean and not args.live:
         parser.error("--require-clean は --live でのみ指定できます。")
+    if args.trim_test and not args.live:
+        parser.error("--trim-test は --live でのみ指定できます。")
     if args.gate_test and not args.live:
         parser.error("--gate-test は --live でのみ指定できます。")
     if args.shadow and not args.live:
@@ -385,6 +415,8 @@ def main():
         return
     if not args.ssh:
         parser.error("--ssh でいつもの接続先を指定してください。")
+    if args.trim_test:
+        print("[D2] 試し撃ち・感度＋4専用。水平移動後、十字右を保持中に限りGZ±60を最大1レポート実際に追加します。")
     if args.gate_test:
         print("[D2] 試し撃ち専用。Piに方向候補と期限を送ります。追加の操作は出しません。")
     print("[D1] SSHで時刻を確認します。Piの時計と設定は変更しません。")
@@ -396,7 +428,9 @@ def main():
         from adaptive import AdaptiveTracker
         from capture import LiveCapture
         cv2.setNumThreads(2)
-        if args.gate_test:
+        if args.trim_test:
+            print("[D2] Piで --trim-test を起動。平置きで「水平6回。次は 1/6」の案内を待ちます。")
+        elif args.gate_test:
             print("[D2] Piで更新版 --gate-test を新規起動。平置きで「水平6回。次は 1/6」が出るまで待ちます。")
         else:
             print("Piで --horizontal を新規起動。2秒静置し「水平6回。次は 1/6」を待ちます。")
@@ -415,7 +449,8 @@ def main():
         folder=Path(tempfile.mkdtemp(prefix=datetime.now().strftime("d1-latency-%Y%m%d-%H%M%S-"),dir=root))
         print("[D1] 数値の保存先",folder)
         lines=capture(link,folder,LiveCapture(),AdaptiveTracker,lambda s: print(s,flush=True),
-                      taps=args.tap,require_clean=args.require_clean,targets=args.targets,shadow=args.shadow,gate_test=args.gate_test)
+                      taps=args.tap,require_clean=args.require_clean,targets=args.targets,shadow=args.shadow,
+                      gate_test=args.gate_test,trim_test=args.trim_test)
     print(*lines,sep="\n")
     print("時刻照合終了。十字キーを離してPiでCtrl+C、終了集計を確認してください。")
 

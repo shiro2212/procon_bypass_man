@@ -1,4 +1,4 @@
-"""One foreground SSH connection, no port forwarding or controller access."""
+"""One foreground SSH connection. TRIMS alone enables the live trim test."""
 import json
 import os
 from pathlib import Path
@@ -19,7 +19,7 @@ import time
 def snapshot(log, initial):
     t = time.monotonic_ns()//1000
     result = extract(log, initial=initial, stops=stops, cursor=cursor if initial else None,
-                     gate=pipe is not None,
+                     gate=pipe is not None, trim=trim,
                      gate_cutoff=cursor.initial_sequence if pipe is not None and not initial else None)
     if not initial and pipe is not None:
         pipe.verify_markers(result["events"])
@@ -34,27 +34,32 @@ stream = None
 cursor = None
 pipe = None
 stops = False
+trim = False
 send({"ready":1})
 for prompt in sys.stdin.buffer:
     received = time.monotonic_ns()
     try:
         if prompt == b"CLOCK\n":
             send([received, time.monotonic_ns()])
-        elif prompt in (b"BEGIN\n",b"TAPS\n",b"GATES\n") and stream is None:
+        elif prompt in (b"BEGIN\n",b"TAPS\n",b"GATES\n",b"TRIMS\n") and stream is None:
             stops = prompt != b"BEGIN\n"
-            if prompt == b"GATES\n":
+            trim = prompt == b"TRIMS\n"
+            if trim:
+                stream, pipe = open_current(gate=True,trim=True)
+            elif prompt == b"GATES\n":
                 stream, pipe = open_current(gate=True)
             else:
                 stream = open_current()
             if stops:
-                cursor = HeldReader(stream,gate=pipe is not None)
+                cursor = HeldReader(stream,gate=pipe is not None,trim=trim)
             send(snapshot(stream, True))
         elif cursor is not None and re.fullmatch(rb"HELD ([1-9]|1[0-2])\n", prompt):
             result = cursor.check(int(prompt[5:]), received//1000, lambda: time.monotonic_ns()//1000)
             if pipe is not None:
                 pipe.observe(result)
             send(result)
-        elif pipe is not None and re.fullmatch(rb"GATE ([1-9]|1[0-2]) [RL] [1-9][0-9]{0,18}\n", prompt):
+        elif pipe is not None and re.fullmatch(
+                (b"TRIM " if trim else b"GATE ")+rb"([1-9]|1[0-2]) [RL] [1-9][0-9]{0,18}\n", prompt):
             _, index, direction, expiry = prompt.split()
             send(pipe.forward(cursor,int(index),direction.decode("ascii"),int(expiry),
                               received//1000,lambda: time.monotonic_ns()//1000))
@@ -92,6 +97,7 @@ class Link:
         self.argv = argv
         self._taps = False
         self._gate = False
+        self._trim = False
         self._ticket = None
         self._attempted = set()
 
@@ -139,14 +145,17 @@ class Link:
             raise ValueError("Pi側の検査で停止。"+str(value["error"])[:180])
         return value
 
-    def snapshot(self, initial, *, taps=False, gate=False):
-        if type(gate) is not bool or (gate and (initial is not True or taps is not True)):
+    def snapshot(self, initial, *, taps=False, gate=False, trim=False):
+        if (type(gate) is not bool or (gate and (initial is not True or taps is not True))
+                or type(trim) is not bool or (trim and not gate)):
             raise ValueError("試験用パイプは開始時にのみ指定できます。")
         gate_session = gate if initial else self._gate
+        trim_session = trim if initial else self._trim
         self._gate = False
+        self._trim = False
         self._ticket = None
         self._taps = False
-        begin = b"GATES\n" if gate else b"TAPS\n" if taps else b"BEGIN\n"
+        begin = b"TRIMS\n" if trim else b"GATES\n" if gate else b"TAPS\n" if taps else b"BEGIN\n"
         self.process.stdin.write(begin if initial else b"END\n")
         data = self.receive(12)
         fields = {"events","idle_errors","last_us"}
@@ -159,8 +168,14 @@ class Link:
                 or not isinstance(data["events"],list) or len(data["events"])!=(0 if initial else 12)
                 or any(type(data[k]) is not int or data[k]<0 for k in ("last_us","idle_errors"))):
             raise ValueError("Piの試行件数または集計が不正です。")
+        for event in data["events"]:
+            if "gate_dir" in event or "trim_stop_us" in event:
+                if (not gate_session or "gate_dir" not in event or
+                        ("trim_stop_us" in event) != trim_session):
+                    raise ValueError("伝達試験と追加補正試験のログが混在しています。")
         self._taps = initial and taps
         self._gate = gate
+        self._trim = trim
         self._attempted.clear()
         return data
 
@@ -188,14 +203,22 @@ class Link:
 
     def gate(self, index, direction, expiry_us):
         """One non-retried dry-run marker following an affirmative HELD."""
+        return self._forward(index,direction,expiry_us,trim=False)
+
+    def trim(self, index, direction, expiry_us):
+        """Request a single fixed trim only in an explicitly armed TRIMS run."""
+        return self._forward(index,direction,expiry_us,trim=True)
+
+    def _forward(self,index,direction,expiry_us,*,trim):
         ticket, self._ticket = self._ticket, None
-        if (not self._gate or type(index) is not int or ticket != index
+        if (not self._gate or trim != self._trim or type(index) is not int or ticket != index
                 or index in self._attempted or type(direction) is not str
                 or direction not in ("R","L") or type(expiry_us) is not int
                 or not 0 < expiry_us < 2**63):
             raise ValueError("試験番号、押下照合、方向または期限が不正です。")
         self._attempted.add(index)
-        self.process.stdin.write(f"GATE {index} {direction} {expiry_us}\n".encode("ascii"))
+        verb = "TRIM" if trim else "GATE"
+        self.process.stdin.write(f"{verb} {index} {direction} {expiry_us}\n".encode("ascii"))
         data = self.receive(2)
         if (not isinstance(data,dict) or set(data)!={"index","queued","read_us","reply_us"}
                 or type(data["index"]) is not int or data["index"]!=index

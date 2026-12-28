@@ -1,4 +1,4 @@
-"""Read D0 timestamps. Only GATES can publish to a pinned diagnostic FIFO."""
+"""Read D0 timestamps. GATES and TRIMS use separate, pinned test FIFOs."""
 import os
 from pathlib import Path
 import re
@@ -20,8 +20,9 @@ def _need(ok, message=_BAD):
         raise ValueError(message)
 
 
-def open_current(root=None, *, gate=False):
+def open_current(root=None, *, gate=False, trim=False):
     """Select once, never follow a new path midway through a measurement."""
+    _need(type(trim) is bool and (not trim or gate is True))
     root = Path.home() / "pbm-gyro-logs" if root is None else Path(root)
     try:
         directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -47,7 +48,7 @@ def open_current(root=None, *, gate=False):
             if not gate:
                 return stream
             try:
-                return stream, GatePipe(directory, name, stream)
+                return stream, GatePipe(directory, name, stream,trim=trim)
             except BaseException:
                 stream.close()
                 raise
@@ -58,13 +59,16 @@ def open_current(root=None, *, gate=False):
 
 
 class GatePipe:
-    """A pinned, measurement-only FIFO. Never open a file for writing.
+    """A pinned FIFO. Only the explicit TRIMS handshake uses the live endpoint.
 
     The directory, log and FIFO must still designate the same sibling pair
     when a one-shot request arrives. The downstream process rechecks both
     release and expiry on an actual controller report.
     """
-    def __init__(self, directory, name, stream):
+    def __init__(self, directory, name, stream, *, trim=False):
+        _need(type(trim) is bool)
+        self.trim = trim
+        self.endpoint = name + (".trim" if trim else ".gate")
         self.name, self.stream = name, stream
         self.directory = os.dup(directory)
         self.fd = None
@@ -73,7 +77,7 @@ class GatePipe:
         self.ticket = None
         try:
             chosen = self._fifo()
-            self.fd = os.open(name+".gate", os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
+            self.fd = os.open(self.endpoint, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
                               dir_fd=self.directory)
             self._verify(chosen)
         except (OSError, ValueError):
@@ -89,7 +93,7 @@ class GatePipe:
             self.directory = None
 
     def _fifo(self):
-        entry = os.stat(self.name+".gate", dir_fd=self.directory, follow_symlinks=False)
+        entry = os.stat(self.endpoint, dir_fd=self.directory, follow_symlinks=False)
         _need(stat.S_ISFIFO(entry.st_mode) and stat.S_IMODE(entry.st_mode)==0o600
               and entry.st_uid==os.geteuid() and entry.st_nlink==1)
         return entry
@@ -108,7 +112,7 @@ class GatePipe:
     def forward(self, cursor, index, direction, expiry_us, read_us, clock):
         previous, self.ticket = self.ticket, None
         queued = False
-        if (cursor.gate and cursor.stream is self.stream and previous and
+        if (cursor.gate and cursor.trim == self.trim and cursor.stream is self.stream and previous and
                 previous["index"]==index and index not in self.attempted and
                 type(index) is int and direction in ("R","L") and type(expiry_us) is int):
             self.attempted.add(index)
@@ -118,7 +122,12 @@ class GatePipe:
                 if (check["held"] and check["stop_us"]==previous["stop_us"]
                         and "gate_dir" not in cursor.events[-1]):
                     start = cursor.events[-1]["read_us"]
-                    message = f"G1 {start} {expiry_us} {direction}\n".encode("ascii")
+                    if self.trim:
+                        # Earlier commands must already be identifiable, including
+                        # their first uncorrected report, before a new dispatch.
+                        self.verify_markers(cursor.events[:-1])
+                    verb = "T1" if self.trim else "G1"
+                    message = f"{verb} {start} {expiry_us} {direction}\n".encode("ascii")
                     try:
                         self._verify(self._fifo())
                         if (self.stream.seek(0, os.SEEK_END)==cursor.offset
@@ -138,6 +147,9 @@ class GatePipe:
                 direction, read_us, expiry_us = self.queued[index]
                 _need(event["gate_dir"]==direction and
                       read_us <= event["gate_write_us"] < expiry_us, _PRESS)
+                _need(("trim_stop_us" in event)==self.trim, _PRESS)
+                if self.trim:
+                    _need(event["gate_write_us"] < event["trim_stop_us"] <= event["release_us"], _PRESS)
 
 
 def _snapshot(stream, offset=0, budget=512*1024):
@@ -190,13 +202,25 @@ def _tabletop(raw, output):
     return True
 
 
+def _quiet_trim(raw, delta):
+    # Match the receiver's additional manual-priority guard at the exact
+    # corrected report, for all three little-endian gyro samples.
+    for offset in (19,31,43):
+        x,y,z = struct.unpack_from("<3h",raw,offset)
+        if max(abs(x),abs(y),abs(z)) >= 40 or (z*delta < 0 and abs(z) >= 12):
+            return False
+    return True
+
+
 class HeldReader:
     """Read only new complete records from the descriptor pinned at TAPS.
 
     END independently replays the entire session. Never cache a positive
     answer across a release, short read, stale sample or parsing failure.
     """
-    def __init__(self, stream, *, gate=False):
+    def __init__(self, stream, *, gate=False, trim=False):
+        _need(type(trim) is bool and (not trim or gate is True))
+        self.trim = trim
         self.stream = stream
         self.gate = gate
         self.events = []
@@ -234,7 +258,7 @@ class HeldReader:
                     read_us=read_us, reply_us=reply_us)
 
 
-def extract(stream, *, initial=False, stops=False, cursor=None, gate=False, gate_cutoff=None):
+def extract(stream, *, initial=False, stops=False, cursor=None, gate=False, gate_cutoff=None, trim=False):
     """Export successful USB timestamps only. No raw input leaves the Pi.
 
     A stop can precede physical release. In stops mode, record both USB
@@ -244,11 +268,13 @@ def extract(stream, *, initial=False, stops=False, cursor=None, gate=False, gate
     The top-level last_us always denotes the latest controller read.
     """
     _need(not gate or stops)
+    _need(type(trim) is bool and (not trim or gate is True))
     if gate_cutoff is not None:
         _need(gate and not initial and type(gate_cutoff) is int and gate_cutoff > 0, _STARTUP)
     if cursor is not None:
-        _need(initial and stops and stream is cursor.stream and not cursor.offset and cursor.gate==gate)
-    state = cursor if cursor is not None else HeldReader(stream,gate=gate)
+        _need(initial and stops and stream is cursor.stream and not cursor.offset and
+              cursor.gate==gate and cursor.trim==trim)
+    state = cursor if cursor is not None else HeldReader(stream,gate=gate,trim=trim)
     state.initial_sequence = gate_cutoff
     _scan(state, initial=initial, stops=stops)
     _need(state.idle_seen and state.last_read and state.phase == "idle" and
@@ -351,8 +377,12 @@ def _scan(state, *, initial, stops, budget=512*1024):
             _need(dz == str(gz), _PRESS)
             phase = "pulse"
         else:
-            _need(len(fields) == 16 and dz == "0", _PRESS)
+            marker = state.gate and event in (("trim_r","trim_l") if state.trim else ("gate_r","gate_l"))
             gz = 0
+            if marker and state.trim:
+                gz = -60 if event=="trim_r" else 60
+                _need(phase == "held" and result=="direct" and _quiet_trim(raw,gz), _PRESS)
+            _need(len(fields) == 16 and dz == str(gz), _PRESS)
             if phase == "pulse":
                 if down:
                     _need(event == "timeout" and (stops or e["count"] >= 3), _PRESS)
@@ -366,7 +396,7 @@ def _scan(state, *, initial, stops, budget=512*1024):
                         e.update(release_read_us=read, release_us=write)
                 phase = "held" if down else "idle"
             elif phase == "held":
-                if state.gate and event in ("gate_r","gate_l"):
+                if marker:
                     _need(stops and down and state.eligible and _tabletop(raw,output) and
                           e["count"]==limit and "gate_dir" not in e and
                           idle_errors == state.startup_errors and
@@ -375,6 +405,11 @@ def _scan(state, *, initial, stops, budget=512*1024):
                     e.update(gate_dir=event[-1].upper(),gate_read_us=read,gate_write_us=write)
                 else:
                     _need(event == ("held" if down else "idle"), _PRESS)
+                    if state.trim and "gate_dir" in e and "trim_stop_us" not in e:
+                        # Only the very next successful report can end a trim.
+                        # Nonzero deltas, tags and IMU mismatch invalidate it.
+                        _need(write > e["gate_write_us"], _PRESS)
+                        e["trim_stop_us"] = write
                 if not down:
                     if stops:
                         e.update(release_read_us=read, release_us=write)

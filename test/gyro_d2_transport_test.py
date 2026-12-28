@@ -134,10 +134,11 @@ class TransportTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ruby"),"Ruby needed for interop")
     def test_ruby_named_pipe(self):
         for warm in (False,True):
-            with self.subTest(warm=warm):
-                self.run_pipe(warm)
+            for trim in (False,True):
+                with self.subTest(warm=warm,trim=trim):
+                    self.run_pipe(warm,trim)
 
-    def run_pipe(self,warm):
+    def run_pipe(self,warm,trim):
         # Same writer/reader as the two end points of the measurement path.
         # The test starts no PBM service and opens no network or USB device.
         source=r"""
@@ -148,7 +149,7 @@ log=File.open(ARGV[1],"ab")
 state={"current_layer_key"=>"up"}
 now=0
 bridge=GyroD0::Bridge.new(GyroD0::Plan.new(horizontal: true),
-  gate: GyroD2::Gate.new(io),wait: ->(*) { :timeout },shared: -> {state},clock: -> {now},log: log)
+  gate: GyroD2::Gate.new(io,trim: ARGV[3]=="trim"),wait: ->(*) { :timeout },shared: -> {state},clock: -> {now},log: log)
 STDOUT.sync=true
 puts "ok"
 STDIN.each_line.with_index do |s,i|
@@ -172,9 +173,10 @@ end
         with tempfile.TemporaryDirectory() as d:
             log=Path(d)/"d0-01234567"
             log.touch(mode=0o600)
-            fifo=Path(str(log)+".gate")
+            fifo=Path(str(log)+(".trim" if trim else ".gate"))
             os.mkfifo(fifo,0o600)
-            with subprocess.Popen(["ruby","-e",source,str(fifo),str(log),"warm" if warm else "clean"],text=True,
+            with subprocess.Popen(["ruby","-e",source,str(fifo),str(log),"warm" if warm else "clean",
+                                   "trim" if trim else "gate"],text=True,
                                   cwd=Path(__file__).resolve().parents[1],stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE) as proc:
                 self.assertEqual(proc.stdout.readline(),"ok\n")
@@ -187,10 +189,10 @@ end
                     self.assertEqual(proc.stdout.readline(),"ok\n")
                 for _ in range(165 if warm else 1):
                     emit(0)
-                stream,pipe=open_current(Path(d),gate=True)
+                stream,pipe=open_current(Path(d),gate=True,trim=trim)
                 try:
-                    cursor=HeldReader(stream,gate=True)
-                    first=extract(stream,initial=True,stops=True,gate=True,cursor=cursor)
+                    cursor=HeldReader(stream,gate=True,trim=trim)
+                    first=extract(stream,initial=True,stops=True,gate=True,trim=trim,cursor=cursor)
                     self.assertEqual(first["idle_errors"],int(warm))
                     self.assertEqual(first.get("startup_errors",0),int(warm))
                     for i in range(1,13):
@@ -203,7 +205,7 @@ end
                         self.assertTrue(sent["queued"])
                         emit(4 if i%2 else 0)
                         emit(0)
-                    result=extract(stream,stops=True,gate=True,gate_cutoff=cursor.initial_sequence)
+                    result=extract(stream,stops=True,gate=True,trim=trim,gate_cutoff=cursor.initial_sequence)
                     self.assertEqual(result.get("startup_errors",0),int(warm))
                     if warm:
                         root=Path(__file__).resolve().parents[1]/"examples"/"gyro_d0"
@@ -214,13 +216,25 @@ end
                         self.assertIn("書込失敗 1  不正行 0",details.stdout)
                         self.assertIn("復帰後の書込失敗 0 件",details.stdout)
                         copied=Path(d)/"recorder.log"
-                        ui=subprocess.run(["ruby",str(root/"record.rb"),str(copied),"--gate-test"],
+                        ui=subprocess.run(["ruby",str(root/"record.rb"),str(copied),"--trim-test" if trim else "--gate-test"],
                                           input=log.read_text(),text=True,capture_output=True,check=True)
                         self.assertLess(ui.stdout.index("復帰確認"),ui.stdout.index("次は 1/6"))
                         self.assertNotIn("受付停止",ui.stdout)
                         self.assertEqual(copied.read_bytes(),log.read_bytes())
                     pipe.verify_markers(result["events"])
                     self.assertEqual([j.get("gate_dir") for j in result["events"]],["R",None]*6)
+                    if trim:
+                        rows=[r.split(",") for r in log.read_text().splitlines()]
+                        markers=[j for j,r in enumerate(rows) if r[7]=="trim_r"]
+                        self.assertEqual(len(markers),6)
+                        for j in markers:
+                            self.assertEqual(rows[j][8:10],["0","-60"])
+                            self.assertEqual(rows[j+1][8:10],["0","0"])
+                            self.assertEqual(rows[j+1][10][26:98],rows[j+1][11][26:98])
+                            self.assertNotEqual(rows[j][10][26:98],rows[j][11][26:98])
+                        if warm:
+                            self.assertIn("初回補正書込 96件  微調整書込 右6件 左0件",details.stdout)
+                        return
                     markers=[r.split(",") for r in log.read_text().splitlines() if ",gate_r," in r]
                     self.assertEqual(len(markers),6)
                     self.assertTrue(all(r[8:10]==["0","0"] and r[10][26:98]==r[11][26:98] for r in markers))

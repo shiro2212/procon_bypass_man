@@ -12,7 +12,8 @@ end
 
 # A separate unprivileged consumer. Never persist unrelated PBM messages.
 STDOUT.sync = true
-gate = ARGV[1] == "--gate-test"
+trim = ARGV[1] == "--trim-test"
+gate = trim || ARGV[1] == "--gate-test"
 require_relative "../gyro_d2/gate" if gate
 horizontal = gate || ARGV[1] == "--horizontal"
 series = GyroD0::SERIES_BY_FLAG[ARGV[1]]
@@ -83,8 +84,13 @@ File.open(ARGV.fetch(0), "ab") do |log|
         prompt = vertical ? series::PROMPT : "毎回Macの合図を待ち、十字キー右だけを約0.4秒押して離します。"
         puts "[D1] #{series::TITLE}#{series::ORDER.size}回。次は #{series.label(1)}。#{prompt}"
       elsif horizontal
-        prompt = gate ? "Macの緑で十字キー右を押し、黄色で離します。追加補正は記録のみ。" :
-          "毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"
+        prompt = if trim
+                   "Macの緑で十字キー右を押し、黄色で離します。微調整の実入力は各回最大1件です。"
+                 elsif gate
+                   "Macの緑で十字キー右を押し、黄色で離します。追加補正は記録のみ。"
+                 else
+                   "毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"
+                 end
         puts "[D0] 水平6回。次は #{check_name(1, true)}。#{prompt}"
       elsif ARGV[1] == "--d0-check"
         puts "[D0] 次は #{check_name(1)}。十字キー右を約1.5秒押して離す。次まで2秒待ちます。"
@@ -114,7 +120,8 @@ File.open(ARGV.fetch(0), "ab") do |log|
           puts "[D1] 次は #{series.label(expected)}。Macの合図を待ってください。"
         end
       elsif horizontal && current
-        puts "[D0] ##{seq} #{name} 解放。角速度 #{corrections} 件"
+        label = trim ? "初回補正" : "角速度"
+        puts "[D0] ##{seq} #{name} 解放。#{label} #{corrections} 件"
         if current == GyroD0::Horizontal::ORDER.last
           puts "[D0] 水平6回終了。Macの案内を確認してください。次に押すと1回目から再開します。"
         else
@@ -146,7 +153,8 @@ File.open(ARGV.fetch(0), "ab") do |log|
     end
     success = status == "ok"
     timed_out = true if series && success && event == "timeout"
-    corrections += 1 if down && success && (dy.to_i != 0 || dz.to_i != 0)
+    trimming = trim && %w[trim_r trim_l].include?(event)
+    corrections += 1 if down && success && !trimming && (dy.to_i != 0 || dz.to_i != 0)
 
     if pitch
       if series
@@ -196,6 +204,8 @@ File.open(ARGV.fetch(0), "ab") do |log|
     state = "#{label} #{state}" if pitch
     if edge || (success && event == "start")
       puts "[D0] ##{seq} #{edge ? '十字右 ' : ''}#{state}  GY=#{dy} GZ=#{dz}  USB=#{usb}#{detail}"
+    elsif trimming
+      puts "[D2] ##{seq} 微調整 #{event == 'trim_r' ? '右' : '左'} GZ=#{dz}  USB=#{usb}#{detail}"
     elsif gate && success && %w[gate_r gate_l].include?(event)
       puts "[D2] ##{seq} 追加候補 #{event == 'gate_r' ? '右' : '左'} を受理。記録のみ。"
     elsif (series || horizontal) && success && event == "timeout"

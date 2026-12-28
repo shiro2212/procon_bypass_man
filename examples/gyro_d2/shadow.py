@@ -100,15 +100,38 @@ class Watch:
         self.survey, self.clock = survey,clock
         self.detectors = {k:Detector(t) for k,t in zip(KEYS,PLAN)}
         self.decisions = {}
+        self.arm = None
+
+    def disarm(self):
+        self.arm = None
+
+    def allows(self,index,frame,direction):
+        return self.arm == (index,frame,direction)
 
     def __call__(self,key,frames,cue):
+        # A newer frame that no longer confirms the plateau cancels a
+        # pending one-shot decision. Never arm a second time for this cue.
+        if self.arm:
+            prev = self.decisions.get(key)
+            f = frames[-1]
+            if (not prev or f.dropped or not .5 <= f.quality <= 1 or f.method=="lost"
+                    or f.reason=="disagreement" or not 0 <= f.received-f.pts <= .025
+                    or not .010 < f.pts-frames[-2].pts < .024
+                    or not .005 < f.received-frames[-2].received < .028
+                    or not abs(self.detectors[key].x0-f.x-prev["x"]) <= .65
+                    or not abs(f.y-self.detectors[key].y0) <= 2):
+                self.disarm()
         result = self.detectors[key].update(frames,cue)
         if result is None:
             return
         result["at"] = self.clock()
         self.decisions[key] = result
         if 0 <= result["at"]-result["frame"] <= .025:
-            self.survey.request(KEYS.index(key)+1, result["frame"], result["decision"])
+            index = KEYS.index(key)+1
+            if (5 < abs(result["residual"]) <= 15 and 0 <= frames[-1].received-frames[-1].pts <= .025
+                    and result["at"]-frames[-1].pts <= .040):
+                self.arm = (index,result["frame"],result["decision"])
+            self.survey.request(index, result["frame"], result["decision"])
 
 
 def check(record, ack, event, stop, start, release, index):

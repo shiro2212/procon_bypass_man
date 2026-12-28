@@ -91,11 +91,12 @@ class GyroD0Summary
     # Ignore button / stick differences from the existing macro pipeline.
     input, output = [raw, out].map { |h| [h[26, 72]].pack("H*").unpack("s<*") }
     corrected = !dy.zero? || !dz.zero?
+    trim = %w[trim_r trim_l].include?(event)
     # A successful control packet participates in timing and step counts,
     # but it cannot contribute to the angular correction count.
     # Vertical holds are tagged to validate acceleration, but have no
     # angular step of their own. The first hold ends the timing window.
-    sample = corrected || (low && event != "pitch_hold")
+    sample = (corrected && !trim) || (low && event != "pitch_hold")
     @counts[:corrected] += 1 if corrected && status == "ok"
     contiguous = !previous || (gap.zero? && (1..50_000).cover?(read - previous[1]) && lost == previous[2])
     # Read timestamps bound the interval between reports. USB write time and
@@ -121,15 +122,26 @@ class GyroD0Summary
       end
       press = @current[session]
       press[:timeout_write] = write if event == "timeout" && status == "ok"
-      if %w[gate_r gate_l].include?(event)
-        valid_gate = status == "ok" && !corrected && !pitch && contiguous && !press[:interrupted] &&
+      if trim || %w[gate_r gate_l].include?(event)
+        valid_gate = !pitch && contiguous && !press[:interrupted] &&
                      press[:check] && press[:stop] == "timeout" && press[:timeout_write] && !press[:gate] &&
                      press[:count] == GyroD0::Check.limit(press[:check]) &&
-                     read >= press[:timeout_write] + 100_000 && write <= press[:first_sample] + 700_000
+                     press[:first_sample] && read >= press[:timeout_write] + 100_000 &&
+                     write <= press[:first_sample] + 700_000
         return invalid unless valid_gate
+        if trim
+          require_relative "../gyro_d2/gate"
+          return invalid unless @presses.size <= 12 && [1, 2, 9, 10, 11, 12].include?(press[:check]) &&
+                                attempts == "1" && dy.zero? && dz == (event == "trim_r" ? -60 : 60) &&
+                                write - read <= 10_000 && GyroD2::Gate.stationary?([raw].pack("H*"), dz)
+          return invalid if status == "ok" && disposition != "direct"
+          @counts[event] += 1 if status == "ok"
+        else
+          return invalid unless status == "ok" && !corrected
+        end
         press[:gate] = event
       end
-      press[:count] += 1 if corrected && status == "ok"
+      press[:count] += 1 if corrected && !trim && status == "ok"
       if index
         key = low ? :low : :check
         press[key] ||= index
@@ -171,7 +183,7 @@ class GyroD0Summary
         press[:last_hold] = read
       end
     else
-      return invalid if %w[gate_r gate_l].include?(event)
+      return invalid if trim || %w[gate_r gate_l].include?(event)
       finished = @current.delete(session)
       # A zero control ends its tagged window on timeout, then remains
       # unmodified until physical release. Measure that press independently.
@@ -214,6 +226,7 @@ class GyroD0Summary
       press_report,
       pitch_report,
       check_report,
+      trim_report,
       ("D2 起動時の書込失敗 #{@ready_errors} 件  復帰後の書込失敗 #{c['error'] - @ready_errors} 件" \
        "（全体は保留。復帰後の伝達はMacの照合結果を確認）" if @ready_errors),
       ("D2 追加候補の受理  右#{@events['gate_r']}件  左#{@events['gate_l']}件（記録のみ）" if
@@ -232,6 +245,14 @@ class GyroD0Summary
   end
 
   private
+
+  def trim_report
+    attempts = @events["trim_r"] + @events["trim_l"]
+    return if attempts.zero?
+    right, left = @counts.values_at("trim_r", "trim_l")
+    "D2 初回補正書込 #{@counts[:corrected] - right - left}件  微調整書込 右#{right}件 左#{left}件" \
+      "  微調整未成功 #{attempts - right - left}件"
+  end
 
   # Return the optional check number, sample step and signed tilt input.
   # A hold retains the original tilt direction despite zero gyro deltas.

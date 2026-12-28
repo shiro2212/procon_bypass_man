@@ -4,12 +4,13 @@ require_relative "setup"
 mode, profile = ARGV.shift(2)
 abort "trial.sh から起動してください。" unless %w[--check --run].include?(mode) && profile&.start_with?("/")
 begin
-  gate_test = ARGV.first == "--gate-test"
+  trim_test = ARGV.first == "--trim-test"
+  gate_test = trim_test || ARGV.first == "--gate-test"
   gate_path = ARGV.pop if gate_test && mode == "--run" && ARGV.size == 2
   plan = GyroD0.options(ARGV)
   if gate_test
     require_relative "../gyro_d2/gate"
-    gate = GyroD2::Gate.open(gate_path) if mode == "--run"
+    gate = GyroD2::Gate.open(gate_path, trim: trim_test) if mode == "--run"
   end
 rescue ArgumentError, SystemCallError => e
   abort "[D0] #{e.message}"
@@ -64,7 +65,11 @@ else
     puts "[D1] 毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"
   elsif gate_test
     puts "[D2] 水平6回を2周。平置きでMacの緑で十字キー右を押し、黄色で離します。"
-    puts "[D2] 追加補正は記録のみ。通常の水平試験と同じ入力を送ります。"
+    if trim_test
+      puts "[D2] 実入力試験。条件を満たすと初回の補正後に水平微調整を1件だけ送ります。異常時はすぐ離してください。"
+    else
+      puts "[D2] 追加補正は記録のみ。通常の水平試験と同じ入力を送ります。"
+    end
   elsif plan.horizontal
     puts "[D0] 水平6回。右・左 → 右強・左強 → 右長・左長。プロコンは平置きのまま。"
     puts "[D0] 毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"

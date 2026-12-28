@@ -27,12 +27,20 @@ def expiry(index, frame, direction, ack):
     return ack["reply_us"] + 49000 - age
 
 
-def forward(link, clock, index, frame, direction, ack):
+def forward(link, clock, index, frame, direction, ack, *, live_guard=None):
     deadline = expiry(index,frame,direction,ack)
     sent = clock()
     if deadline is None or not ack["back"] <= sent <= frame+.049:
         return None
-    result = link.gate(index,DIRECTION[direction],deadline)
+    if live_guard is not None:
+        if not live_guard(index,frame,direction):
+            return None
+        sent = clock()
+        if not ack["back"] <= sent <= frame+.049:
+            return None
+        result = link.trim(index,DIRECTION[direction],deadline)
+    else:
+        result = link.gate(index,DIRECTION[direction],deadline)
     return dict(result,send=sent,back=clock(),expiry_us=deadline,direction=DIRECTION[direction])
 
 

@@ -3,10 +3,12 @@
 require_relative "../gyro_d0/pulse"
 
 module GyroD2
-  # Diagnostic only. Observe the real horizontal sequence. Never modify an
-  # input, a USB packet, a Pulse event, or the number of writes to a device.
+  # The default G1 mode only labels a held report. The opt-in T1 mode
+  # can add a single fixed horizontal trim to an existing USB write.
   class Gate
     LINE = /\AG1 ([1-9][0-9]{0,18}) ([1-9][0-9]{0,18}) ([RL])\n\z/n.freeze
+    TRIM_LINE = /\AT1 ([1-9][0-9]{0,18}) ([1-9][0-9]{0,18}) ([RL])\n\z/n.freeze
+    TRIMS = { trim_r: -60, trim_l: 60 }.freeze
     KEY = "d2_gate"
     FAULT = "d2_gate_fault"
     AGAIN = %w[IO::EAGAINWaitWritable Errno::EAGAIN Errno::EWOULDBLOCK].freeze
@@ -37,10 +39,11 @@ module GyroD2
       :ready
     end
 
-    def self.open(path)
+    def self.open(path, trim: false)
       uid = ENV.fetch("SUDO_UID", "")
       raise ArgumentError, "試験用FIFOの所有者を確認してください。" unless uid.match?(/\A[1-9][0-9]*\z/)
-      unless path && path.match?(%r{\A/[^\r\n]*/pbm-gyro-logs/d0-[0-9a-zA-Z]{8}\.gate\z})
+      suffix = trim ? "trim" : "gate"
+      unless path && path.match?(%r{\A/[^\r\n]*/pbm-gyro-logs/d0-[0-9a-zA-Z]{8}\.#{suffix}\z})
         raise ArgumentError, "試験用FIFOのパスを確認してください。"
       end
       before = File.lstat(path)
@@ -51,13 +54,15 @@ module GyroD2
              stat.nlink == 1 && stat.dev == before.dev && stat.ino == before.ino
         raise ArgumentError, "試験用FIFOの種類・所有者・権限を確認してください。"
       end
-      new(io.binmode)
+      new(io.binmode, trim: trim)
     rescue StandardError
       io&.close
       raise
     end
 
-    def initialize(io)
+    def initialize(io, trim: false)
+      raise ArgumentError unless trim.equal?(true) || trim.equal?(false)
+      @trim = trim
       @io = io
     end
 
@@ -65,6 +70,17 @@ module GyroD2
     # lines are queued. The sender uses one atomic write of at most 45 bytes.
     def poll(state, raw, result, read_us, clock)
       return if state[FAULT]
+      if @trim && GyroD0::Pulse.report?(raw)
+        down = (raw.getbyte(5) & GyroD0::Pulse::TRIGGER) != 0
+        if down && !state["d2_down"]
+          state["d2_edges"] = state["d2_edges"].to_i + 1
+        end
+        state["d2_down"] = down
+        if state["d2_edges"].to_i > 12 || !state["dropped"].to_i.zero?
+          state[FAULT] = true
+          return
+        end
+      end
       line = @io.read_nonblock(4096, exception: false)
       press = state[KEY]
       return unless press
@@ -78,16 +94,44 @@ module GyroD2
       state.delete(KEY)
       return unless result.event == :held && press["stop"] &&
                     read_us >= press["stop"] + 100_000 && read_us <= press["start"] + 700_000
-      match = LINE.match(line)
+      match = (@trim ? TRIM_LINE : LINE).match(line)
       return unless match && match[1].to_i == press["start"]
       expiry = match[2].to_i
       now = clock.call
       return unless (0..GyroD0::Pulse::MAX_AGE_US).cover?(now - read_us) &&
                     now < expiry && expiry <= read_us + 50_000 && now <= press["start"] + 700_000
-      [match[3] == "R" ? :gate_r : :gate_l, expiry, press["start"] + 700_000]
+      labels = @trim ? [:trim_r, :trim_l] : [:gate_r, :gate_l]
+      [match[3] == "R" ? labels.first : labels.last, expiry, press["start"] + 700_000]
     rescue StandardError
       state[FAULT] = true
       nil
+    end
+
+    def self.stationary?(raw, dz)
+      [19, 31, 43].all? do |offset|
+        gx, gy, gz = raw.byteslice(offset, 6).unpack("s<3")
+        gx.abs < 40 && gy.abs < 40 && gz.abs < 40 && (gz.abs < 12 || gz * dz >= 0)
+      end
+    end
+
+    # poll already removed the per-press token. Recheck freshness after
+    # preparing the copy and prefer a pending physical report, if any.
+    def before_write(state, raw, result, candidate, read_us, clock, input)
+      return result unless @trim && candidate && !state[FAULT] && result.event == :held
+      dz = TRIMS.fetch(candidate[0])
+      return result unless state["d2_edges"].to_i.between?(1, 12) && state["d2_down"] &&
+                           raw.byteslice(13, 36) == result.bytes.byteslice(13, 36) &&
+                           Gate.stationary?(raw, dz)
+      bytes = GyroD0::Pulse.add!(result.bytes.dup, 0, dz)
+      changed = GyroD0::Pulse::Result.new(bytes, candidate[0], 0, dz)
+      return result if input && IO.select([input], nil, nil, 0)
+      now = clock.call
+      return result unless (0..GyroD0::Pulse::MAX_AGE_US).cover?(now - read_us) &&
+                           now < candidate[1] && now <= candidate[2]
+      changed
+    rescue StandardError
+      state[FAULT] = true
+      result
     end
 
     # Advance only after confirmed USB writes. The state is JSON-safe for
@@ -130,11 +174,16 @@ module GyroD2
           state.delete(KEY)
         end
       when :held
-        if candidate && write_us < candidate[1] && write_us <= candidate[2] &&
+        if !@trim && candidate && write_us < candidate[1] && write_us <= candidate[2] &&
            (0..GyroD0::Pulse::MAX_AGE_US).cover?(write_us - read_us)
           return candidate[0]
         end
         state.delete(KEY) unless press && press["stop"]
+      when :trim_r, :trim_l
+        # Preserve the actual event even if the system call completed late.
+        state[FAULT] = true unless @trim && candidate && write_us < candidate[1] && write_us <= candidate[2] &&
+                                    (0..GyroD0::Pulse::MAX_AGE_US).cover?(write_us - read_us)
+        state.delete(KEY)
       else
         state.delete(KEY)
       end

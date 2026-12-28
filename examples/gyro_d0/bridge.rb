@@ -89,8 +89,11 @@ module GyroD0
       # Never let outer retries repeat a write or recompute a pulse.
       return @written if @result
       @result = transform(base)
-      packet = @result.bytes
       @candidate = @gate.poll(@state, @raw, @result, @read_us, @clock) if @gate
+      if @candidate
+        @result = @gate.before_write(@state, @raw, @result, @candidate, @read_us, @clock, input)
+      end
+      packet = @result.bytes
       begin
         @attempts += 1
         @written = yield packet
@@ -102,7 +105,13 @@ module GyroD0
         end
       rescue IO::WaitWritable, Errno::EAGAIN, Errno::EWOULDBLOCK => e
         @cause = e.class.name
-        @disposition = wait_decision(input, output)
+        # The T1 trim is a one-shot report. Never repeat a correction
+        # while the user may already have released the physical button.
+        @disposition = if @result.event == :trim_r || @result.event == :trim_l
+                         :limit
+                       else
+                         wait_decision(input, output)
+                       end
         retry if @disposition == :writable
       end
       @written

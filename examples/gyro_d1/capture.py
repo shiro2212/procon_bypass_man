@@ -134,6 +134,7 @@ class LiveCapture:
         self._frames = queue.Queue(maxsize=QUEUE_SIZE)
         self._session = self._output = self._delegate = self._queue = None
         self._accepting = self._failed = False
+        self._latest = None
         self.dropped = 0
 
     def __enter__(self):
@@ -192,6 +193,7 @@ class LiveCapture:
             if not math.isfinite(pts):
                 raise ValueError
             frame = pts, received, _gray(self._cv, self._cm.CMSampleBufferGetImageBuffer(sample))
+            self._latest = (pts, received)
         except Exception:
             self._accepting, self._failed, frame = False, True, None
         # Single serial producer. Keep recent samples and never block the card.
@@ -204,6 +206,14 @@ class LiveCapture:
             except queue.Empty:
                 pass
             self._frames.put_nowait(frame)
+
+    def trim_ready(self, frame, now):
+        # BU113 on this Mac uses host PTS. Suppress output if the epoch,
+        # latest sample age or decoder status cannot confirm a live feed.
+        if not self._accepting or self._failed or self.dropped or self._latest is None:
+            return False
+        pts, received = self._latest
+        return frame <= received <= now <= received+.025 and 0 <= received-pts <= .025
 
     def read(self, timeout=2.0):
         if not self._accepting and not self._failed:

@@ -77,11 +77,13 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-if [[ ${1:-} == --gate-test && $# == 1 ]]; then
+if [[ ( ${1:-} == --gate-test || ${1:-} == --trim-test ) && $# == 1 ]]; then
   # Only the unprivileged owner creates or removes the sibling FIFO.
-  mkfifo -m 600 "$log.gate" || die "試験用FIFOを作成できません。"
-  gate=$log.gate
-  set -- --gate-test "$gate"
+  suffix=gate
+  if [[ $1 == --trim-test ]]; then suffix=trim; fi
+  mkfifo -m 600 "$log.$suffix" || die "試験用FIFOを作成できません。"
+  gate=$log.$suffix
+  set -- "$1" "$gate"
 fi
 if [[ $restart == 1 ]]; then
   sudo systemctl stop "$unit"

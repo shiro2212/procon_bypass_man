@@ -113,12 +113,12 @@ class Rules(unittest.TestCase):
         from narrow import WAIT_ANGLES
         doc = json.loads(PATTERNS.read_text())
         from brake import WAIT
-        self.assertEqual(doc["wait_angles"], dict(WAIT_ANGLES, brake=WAIT))
+        self.assertEqual(doc["wait_angles"], dict(WAIT_ANGLES, brake=WAIT, hardbrake=30))
         trials = list(rows(doc))
-        self.assertEqual(len(trials), 44)
+        self.assertEqual(len(trials), 55)
         for tag, angle, wait, ok60, ok65, last60, speed, y in trials:
             p = doc['patterns'][tag]
-            self.assertEqual(angle - p['angles'][p['jump']], 65)
+            self.assertEqual(angle - p['angles'][p['jump']], 86 if tag == 'hardbrake' else 65)
             self.assertEqual(last60, 16, (tag, wait))
             if tag in ("short3", "line"):
                 self.assertEqual(ok65, 320, (tag, wait))
@@ -148,6 +148,43 @@ class Rules(unittest.TestCase):
             self.assertLessEqual(d['age'],9)
         for gp, speed in product(GEAR, ('max','1.80','1.60','1.45')):
             self.assertEqual(criteria('brake',gp,speed)[10],10)
+
+    def test_hardbrake_accelerates_then_brakes_on_a_tap(self):
+        data = read_patterns()
+        p = data['hardbrake']
+        j = p['jump']
+        self.assertEqual((j, p['hold'], p['angles'][j:]), (14, 2, [-56, -56, 0]))
+        self.assertTrue(all(120 < angle < 150 for angle in p['angles'][8:j]))
+        d = simulate(p, start=1., ref="same", grace=9)
+        speed = abs(np.asarray(d['velocities'][:j+1]))
+        np.testing.assert_array_equal(np.flatnonzero(speed >= 1.45), [7, 8])
+        self.assertGreater(speed.max(), 1.52)
+        self.assertTrue((np.diff(speed[8:]) < 0).all())
+        self.assertLess(speed[-1], 1.11)
+        self.assertTrue(d['success'])
+        self.assertEqual(d['age'], 6)
+        self.assertFalse(simulate(p, start=1., grace=5)['success'])
+        self.assertFalse(simulate(p, start=.8)['success'])
+        self.assertFalse(simulate(data['brake'], start=1.)['success'])
+        full = simulate(p)
+        for k in ('brake', 'perpendicular'):
+            base = simulate(data[k])
+            self.assertLess(full['velocities'][j].real, .9*base['velocities'][13].real)
+            self.assertLess(full['speed'], base['speed'])
+            self.assertLess(abs(full['pre_x']-base['pre_x']), 1.)
+            self.assertLess(abs(full['pre_y']-base['pre_y']), .6)
+
+    def test_hardbrake_release_sweep_on_shipping_pattern(self):
+        import json
+        from physics import PATTERNS
+        from hardbrake import grid
+        doc = json.loads(PATTERNS.read_text())
+        p = doc['patterns']['hardbrake']
+        vs = grid(p, doc['wait_angles']['hardbrake'])
+        self.assertEqual(vs.shape, (25, 4896))
+        for delay in range(11):
+            checks = judge(vs[:p['jump']+delay+1], polar(p['angles'][p['jump']]), grace=9)
+            self.assertTrue(checks.all(), delay)
 
     def test_line_timeline(self):
         p = read_patterns()['line']

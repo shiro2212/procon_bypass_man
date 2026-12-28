@@ -15,7 +15,8 @@ class ZlForwardRoll
     "layers" => { up: "short3", down: "instant", left: "short" }.freeze,
     "methods" => { up: "fixed", down: "perpendicular", left: "short3" }.freeze,
     "narrow" => { up: "line", down: "perpendicular", left: "short3" }.freeze,
-    "aimstop" => { up: "brake", down: "perpendicular", left: "short3" }.freeze
+    "aimstop" => { up: "brake", down: "perpendicular", left: "short3" }.freeze,
+    "powerstop" => { up: "hardbrake", down: "brake", left: "perpendicular" }.freeze
   }.freeze
   LAYER_LABELS = { up: "上", down: "下", left: "左", right: "右" }.freeze
   Direction = Struct.new(:relative_x, :relative_y)

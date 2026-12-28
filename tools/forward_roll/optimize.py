@@ -283,9 +283,11 @@ def main():
     ordered['line'] = optimize_line(ordered, args.out or ROOT)
     from brake import WAIT, optimize as optimize_brake
     ordered['brake'] = optimize_brake(ordered['perpendicular'], args.out or ROOT)
+    from hardbrake import optimize as optimize_hardbrake
+    ordered['hardbrake'], hard_wait = optimize_hardbrake(args.out or ROOT)
     destination=args.out/'roll_patterns.json' if args.out else PATTERNS
     print('Final short and short3:',refined,long_hold)
-    destination.write_text(json.dumps(dict(version=1,fps=60,patterns=ordered,wait_angles=dict(WAIT_ANGLES,brake=WAIT)),indent=2)+'\n')
+    destination.write_text(json.dumps(dict(version=1,fps=60,patterns=ordered,wait_angles=dict(WAIT_ANGLES,brake=WAIT,hardbrake=hard_wait)),indent=2)+'\n')
 
 if __name__=='__main__':
     main()

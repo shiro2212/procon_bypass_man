@@ -301,28 +301,32 @@ class RollReplay
   def layer_replays(path)
     previous = ZlForwardRoll.current
     patterns = JSON.parse(File.read(path)).fetch("patterns")
-    line, brake = patterns.fetch_values("line", "brake")
+    timing = lambda do |id|
+      p = patterns.fetch(id)
+      [id, p.fetch("jump"), p.fetch("hold"), p.fetch("angles").size]
+    end
     mappings = {
-      "aimstop" => { up: ["brake", brake.fetch("jump"), brake.fetch("hold"), brake.fetch("angles").size],
-                     down: ["perpendicular", 13, 2], left: ["short3", 13, 3] },
-      "narrow" => { up: ["line", line.fetch("jump"), line.fetch("hold"), line.fetch("angles").size],
-                    down: ["perpendicular", 13, 2], left: ["short3", 13, 3] },
+      "powerstop" => { up: timing.call("hardbrake"), down: timing.call("brake"), left: ["perpendicular", 13, 2] },
+      "aimstop" => { up: timing.call("brake"), down: ["perpendicular", 13, 2], left: ["short3", 13, 3] },
+      "narrow" => { up: timing.call("line"), down: ["perpendicular", 13, 2], left: ["short3", 13, 3] },
       "methods" => { up: ["fixed", 20, 2], down: ["perpendicular", 13, 2], left: ["short3", 13, 3] },
       "layers" => { up: ["short3", 13, 3], down: ["instant", 0, 2], left: ["short", 13, 2] }
     }
     mappings.each do |mode, mapping|
       select(mode, path: path)
-      waiting = %w[aimstop narrow].include?(mode) ? mapping.values.map(&:first) : []
+      waiting = %w[powerstop aimstop narrow].include?(mode) ? mapping.values.map(&:first) : []
       check("#{mode} wait options", ZlForwardRoll.current.wait_patterns == waiting)
       @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
       ZlSneakReports.check_roll!(@config.neutral_position, path: path, calibration: @profile, name: mode)
       mapping.each do |layer, pattern|
         [:l, :zl].each { |key| check_layer(layer, key, *pattern) }
       end
-      PBM::Procon.reset!
-      packet(0, :zr, :zl, :minus, :right)
-      [10_000, 30_000, 50_000].each { |t| packet(t, :l) }
-      check("#{mode} right manual", packet(60_000, :l, :y) == [[:l, :y], [1480, 0]] && last[3] == "off")
+      [:l, :zl].each do |key|
+        PBM::Procon.reset!
+        packet(0, :zr, :zl, :minus, :right)
+        [10_000, 30_000, 50_000].each { |t| packet(t, key) }
+        check("#{mode} right manual #{key}", packet(60_000, key, :y) == [[key, :y].sort, [1480, 0]] && last[3] == "off")
+      end
     end
 
     # The physical L shoulder is not the minus modifier. Keep all original
@@ -466,6 +470,8 @@ class RollReplay
   def wait_replays(path)
     previous = ZlForwardRoll.current
     data = JSON.parse(File.read(path))
+    check_wait_mode(path, data, "powerstop", up: "hardbrake", down: "brake", left: "perpendicular")
+    check_wait_mode(path, data, "hardbrake", up: "hardbrake")
     check_wait_mode(path, data, "aimstop", up: "brake", down: "perpendicular", left: "short3")
     check_wait_mode(path, data, "brake", up: "brake")
     check_wait_mode(path, data, "narrow", up: "line", down: "perpendicular", left: "short3")
@@ -511,7 +517,7 @@ class RollReplay
   end
 
   def invalid
-    %w[layers methods narrow aimstop].each do |mode|
+    %w[layers methods narrow aimstop powerstop].each do |mode|
       begin
         select(mode, path: File.join(DIR, "roll_patterns.json"), lab: true)
         raise "accepted #{mode} with lab"

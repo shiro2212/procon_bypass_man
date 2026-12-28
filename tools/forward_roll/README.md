@@ -2,7 +2,7 @@
 
 2026-12-28 ｜ 14式竹筒銃・乙、軽量級、イカニンジャなし。試し撃ち場・合意のあるプライベートマッチ向け。**Piの手動試験でY発動と3方式の切り替えを確認。[PBMの出力時間](RESULTS.md)を集計済み。通常起動では新機能は無効。**
 
-踏み切り位置の比較は **aimstop** を選ぶ。上は新しい試験列 **brake**、下は溜めてから飛べる **perpendicular**、左は助走が短くても発動しやすかった **short3**。従来の **narrow** は上が **line**。brake は実機未確認。
+**Y単押しで加速と急減速を試すには `powerstop` を選ぶ。** 上は新しい `hardbrake`、下は `brake`、左は `perpendicular`。初速が低いときも速度を確保できるかを比べる。既存の `aimstop` と `narrow` もそのまま選べる。新しい列は実機未確認。
 
 | 読みたい内容 | 参照先 |
 |---|---|
@@ -52,21 +52,21 @@ USBをつなぎ、Switchで有線通信と本体のボタン割り当てを確�
 
 ```bash
 cd ~/pbm-zl-sneak
-bash examples/zl_sneak/roll_trial.sh aimstop 0 --stopped-only
+bash examples/zl_sneak/roll_trial.sh powerstop 0 --stopped-only
 ```
 
 第1引数で比較する組を選ぶ。試験スクリプトの引数を省略したときの既定値は `layers`、GP0。通常のPBM起動では有効にならない。
 
-| レイヤー | `aimstop` | `aimstop` のB予定 | `narrow` | `methods` | `layers` |
-|---|---|---|---|---|---|
-| 上（起動時） | brake | 13F後から2F、−45° | line | fixed | short3 |
-| 下 | perpendicular | 13F後から2F、−45° | perpendicular | perpendicular | instant |
-| 左 | short3 | 13F後から3F、−58° | short3 | short3 | short |
-| 右 | 補助なし | 手動 | 補助なし | 補助なし | 補助なし |
+| レイヤー | `powerstop` | `powerstop` のB予定 | `aimstop` | `narrow` | `methods` | `layers` |
+|---|---|---|---|---|---|---|
+| 上（起動時） | hardbrake | 14F後から2F、−56° | brake | line | fixed | short3 |
+| 下 | brake | 13F後から2F、−45° | perpendicular | perpendicular | perpendicular | instant |
+| 左 | perpendicular | 13F後から2F、−45° | short3 | short3 | short3 | short |
+| 右 | 補助なし | 手動 | 補助なし | 補助なし | 補助なし | 補助なし |
 
 上・下・左は助走をそろえるため、3案比較中だけ同じスニーキング、98%解除、慣性キャンセルの設定を使う。単独パターンや校正、ロール無効時は従来の下・左レイヤーを維持する。表のFは60Hz換算の予定時間。Switch側の入力受付とは同期していない。
 
-第2引数はGP。0 / 3 / 6 / 10 / 20 / 29 / 30 / 57 に対応する。スクリプトが36方向の校正と手動版の重複起動を `--check` で検査する。`Forward roll OK ... virtual clock` は模擬再生の合格を示す。上記コマンドでは続く `--run --roll aimstop --roll-gp 0 --roll-log` で機器接続処理を終えると `ProconBypassMan::VERSION: 0.3.11` が表示される。接続タイムアウト後は待機したままになることがある。再試行の前に必ず前の端末で Ctrl+C を押して終了する。
+第2引数はGP。0 / 3 / 6 / 10 / 20 / 29 / 30 / 57 に対応する。スクリプトが36方向の校正と手動版の重複起動を `--check` で検査する。`Forward roll OK ... virtual clock` は模擬再生の合格を示す。上記コマンドでは続く `--run --roll powerstop --roll-gp 0 --roll-log` で機器接続処理を終えると `ProconBypassMan::VERSION: 0.3.11` が表示される。接続タイムアウト後は待機したままになることがある。再試行の前に必ず前の端末で Ctrl+C を押して終了する。
 
 - `--stopped-only` は `sudo -n` で必要なRubyコマンドだけを実行する。認証が必要な場合は入力を求めず終了する。`--check` と `--run` の実行可否は個別に確認される。サービスが読み込まれ、`inactive` または `failed` で MainPID と ControlPID が両方0のときだけ手動版を起動する。サービスの停止・開始・失敗状態の解除は行わない。`failed` の原因は必要に応じて `systemctl status pbm.service --no-pager` で別途確認する。
 - `--stopped-only` を省くと、従来どおり稼働中のサービスを一時停止し、終了時に再開を試みる。sudoが認証を求めることがある。元が停止中なら開始しない。
@@ -77,19 +77,26 @@ bash examples/zl_sneak/roll_trial.sh aimstop 0 --stopped-only
 3. 最初は約1秒直進する。Lと全倒しを維持して**Yを1回押す**。Yを離しても入力列は最後まで続く。長押しや押したままのレイヤー変更では再発動しない。再実行にはYを離して押し直す。
 4. 物理R、ZR、B、両方の潜伏ボタンの解放、レイヤー切替などで中断する。手動射撃にはRを使う。ロール中は自動でRもZRも出さない。既存マクロ実行中やスニーキング固定中はロールを開始しない。
 5. 比較する場合は2秒以上空け、レイヤーを切り替えて同じ方向に泳ぐ。試験ログには実際に使ったパターン名が記録される。終了は Ctrl+C。
-6. 全パターンを順番に比べる場合は `bash examples/zl_sneak/roll_trial.sh probe8 0 --stopped-only` などで単独パターンを選ぶ。この場合だけ上レイヤーでLとZLを離して十字左右で切り替えられる。`auto` は上レイヤーで速度に応じて自動選択する。`layers`、`methods`、`narrow`、`aimstop`、`auto` と `--roll-lab` の併用はできない。
+6. 全パターンを順番に比べる場合は `bash examples/zl_sneak/roll_trial.sh probe8 0 --stopped-only` などで単独パターンを選ぶ。この場合だけ上レイヤーでLとZLを離して十字左右で切り替えられる。`auto` は上レイヤーで速度に応じて自動選択する。`layers`、`methods`、`narrow`、`aimstop`、`powerstop`、`auto` と `--roll-lab` の併用はできない。
 
 ### Yを離すタイミングでBを調整する
 
-`aimstop` と `narrow` の上・下・左、または単独の `brake`、`line`、`perpendicular`、`short3` が対象。比較用の `methods` と `layers`、`auto` は従来どおり。試験を戻すときは Ctrl+C で終了する。本番サービスの変更は不要。
+`powerstop`、`aimstop`、`narrow` の上・下・左、または単独の `hardbrake`、`brake`、`line`、`perpendicular`、`short3` が対象。比較用の `methods` と `layers`、`auto` は従来どおり。試験を戻すときは Ctrl+C で終了する。本番サービスの変更は不要。
 
 - Yを押した瞬間に準備を開始する。準備中に一度でも離すと、従来と同じ最短の時刻にBを出す。途中の押し直しで待機には入らない。
-- 準備完了後もYを押し続けると、LまたはZLを維持したままYを離した最初の入力レポートでBを出す。離さなければ通常のB予定時刻から10F後を期限に自動で1回だけ出す。line はY受付から約233〜400ms、それ以外の3列は約217〜383msが目安。次の試行はYを離してから押し直す。
+- 準備完了後もYを押し続けると、LまたはZLを維持したままYを離した最初の入力レポートでBを出す。離さなければ通常のB予定時刻から10F後を期限に自動で1回だけ出す。hardbrake と line はY受付から約233〜400ms、それ以外の3列は約217〜383msが目安。次の試行はYを離してから押し直す。
 - 上限の10FはPBMが計る追加時間。ゲーム内の必要速度を割った瞬間や、実際の残り猶予は測れない。期限は送信回数に依存しない。期限以降の最初の入力レポートで出すため、ログの待ち時間には処理周期分の遅れが含まれる。
-- 待機中の入力は方向Xから brake と perpendicular が＋20°、line が＋16°、short3 が＋7°の全倒し。移動は続き、長押しすると横幅も増えうる。最初は広い床で単押し、約0.3秒で離す、0.5秒以上保持の順に試す。Rなどの割り込み、潜伏解除、レイヤー変更、入力間隔50ms超では中断する。
+- 待機中の入力は方向Xから hardbrake が＋30°、brake と perpendicular が＋20°、line が＋16°、short3 が＋7°の全倒し。移動は続き、長押しすると横幅も増えうる。最初は広い床で単押し、約0.3秒で離す、0.5秒以上保持の順に試す。Rなどの割り込み、潜伏解除、レイヤー変更、入力間隔50ms超では中断する。
 - 待機後はBを出した時刻からB保持とX復帰を数える。待機なしの場合は従来の時刻を使う。入力が止まってBの出力可能な時間帯を丸ごと過ぎた場合にはBを出さない。
 
-### 踏み切り位置と短い助走の比較
+### powerstop の比較手順
+
+1. 起動時に `[ROLL] mode=powerstop GP0` とレイヤーの割り当てを確認。まず広く塗った床で、十分に泳いでから同じ線でYを単押しする。上と左を交互に5回ずつ試す。急減速を感じるか、狙った位置からどれだけ前で踏み切るか、着地が横へ流れるかを分けて記録する。
+2. 次に左で通常ジャンプになり始めるまで助走を短くする。同じ出発点とYの目印で、上と下を交互に5回ずつ試す。上は約233ms後に−56°、下と左は約217ms後に−45°でBを出す。通常ジャンプ、不発、成功、PBMの受付拒否を区別する。`reject` は入力列が開始しなかった試行。直進の確認は従来どおり約33ms以上必要。
+3. 長押しは最後に試す。待ち中は再加速するので、追加待ち0Fと待ちありを混ぜない。PBMのログだけで実際の速さや発動の成否は分からない。[録画との照合](MEASURE.md)を参照。
+4. Ctrl+C で終了する。従来の割り当てに戻す場合は `bash examples/zl_sneak/roll_trial.sh aimstop 0 --stopped-only` を使う。
+
+### aimstop の踏み切り位置と短い助走の比較
 
 `[ROLL] mode=aimstop GP0` を確認する。上が brake、下が従来の perpendicular。3〜7Fだけ入力が異なる。Bと同時に出る角度、時刻は同じなのでパターン名で識別する。
 
@@ -178,6 +185,11 @@ python3 build_viewer.py
 減速の比較を再実行するには次を使う。出力先は別ディレクトリにする。比較表・HTMLは同梱の入力列を読む。HTMLで初速と待ち時間を変更し、減速グラフとB直前の前進距離を確認できる。
 
 ```bash
+python3 hardbrake.py --out next-hardbrake
+cmp next-hardbrake/roll_patterns.json ../../examples/zl_sneak/roll_patterns.json
+python3 hardbrake_check.py
+python3 build_viewer.py --out PBM_PowerStop_Lab.html
+
 python3 brake.py --out next-brake
 cmp next-brake/roll_patterns.json ../../examples/zl_sneak/roll_patterns.json
 python3 brake_check.py
@@ -200,6 +212,7 @@ python3 build_viewer.py --out PBM_Narrow_Lab.html
 ```bash
 python3 optimize.py --jobs 3
 python3 evaluate.py
+python3 hardbrake_check.py
 python3 brake_check.py
 python3 narrow_check.py
 python3 wait_check.py

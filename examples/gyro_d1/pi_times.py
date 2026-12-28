@@ -75,8 +75,15 @@ def _imu(raw, output, gz):
     return True
 
 
-def extract(stream, *, initial=False):
-    """Export first successful USB write times only. No raw input leaves the Pi."""
+def extract(stream, *, initial=False, stops=False):
+    """Export successful USB timestamps only. No raw input leaves the Pi.
+
+    A stop can precede physical release. In stops mode, record both USB
+    completions and keep short presses that end cleanly on physical up.
+    release_read_us and release_us are the read and write completion
+    times of the same first report with the physical button up.
+    The top-level last_us always denotes the latest controller read.
+    """
     events = []
     session = None
     idle_errors = last_read = last_write = 0
@@ -126,6 +133,8 @@ def extract(stream, *, initial=False):
             trial = e["trial"]
             limit = 12 if trial > 10 else 6
             e["count"] += 1
+            if stops:
+                e["last_us"] = write
             _need(e["count"] <= limit and read-e["read_us"] < limit*15000, _PRESS)
             _need(fields[16:] == ["C%02d.%d" % (trial, e["count"])], _PRESS)
             gz = (240 if trial in (9,10) else 160) * (-1 if trial % 2 else 1)
@@ -135,15 +144,22 @@ def extract(stream, *, initial=False):
             _need(len(fields) == 16 and dz == "0", _PRESS)
             gz = 0
             if phase == "pulse":
-                _need((event == "timeout" and down and e["count"] >= 3) or
-                      (event == "release" and not down and e["count"] == limit), _PRESS)
-                # A partial pulse is useful only when the duration cap
-                # really expired. Do not accept an accidental early release.
-                _need(e["count"] == limit or write-e["read_us"] >= limit*15000, _PRESS)
+                if down:
+                    _need(event == "timeout" and (stops or e["count"] >= 3), _PRESS)
+                    # A shortened timeout must still reach the duration cap.
+                    _need(e["count"] == limit or write-e["read_us"] >= limit*15000, _PRESS)
+                else:
+                    _need(event == "release" and (stops or e["count"] == limit), _PRESS)
+                if stops:
+                    e.update(stop_us=write, end=event)
+                    if not down:
+                        e.update(release_read_us=read, release_us=write)
                 phase = "held" if down else "idle"
             elif phase == "held":
                 _need(event == ("held" if down else "idle"), _PRESS)
                 if not down:
+                    if stops:
+                        e.update(release_read_us=read, release_us=write)
                     phase = "idle"
             else:
                 _need(not down and event in ("idle","gap","stale","imu"), _PRESS)

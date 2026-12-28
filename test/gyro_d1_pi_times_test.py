@@ -154,8 +154,41 @@ class PiTimesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             extract(io.BytesIO(serialize(rows)))
 
-    @unittest.skipUnless(shutil.which("ruby"),"Ruby not installed")
-    def test_real_bridge(self):
+    def test_stop_times_and_invalid_termination(self):
+        rows = fixture()
+        self.assertEqual(extract(io.BytesIO(serialize(rows[:2])),initial=True,stops=True),
+                         {"events":[],"idle_errors":0,"last_us":1030000})
+        data = extract(io.BytesIO(serialize(rows)),stops=True)
+        self.assertEqual(data["last_us"],int(rows[-1][3]))
+        self.assertEqual(data["events"][0],dict(trial=1,read_us=1060000,write_us=1060870,
+                         count=3,last_us=1120870,stop_us=1150870,release_read_us=1180000,
+                         release_us=1180870,end="timeout"))
+        # Partial timeout can use 2 reports if 90 ms really elapsed.
+        short = fixture()
+        del short[4]
+        for seq,row in enumerate(short,1):
+            row[2] = str(seq)
+        short[3][3:5] = ["1105000","1105870"]
+        stream = io.BytesIO(serialize(short))
+        self.assertEqual(extract(stream,stops=True)["events"][0]["count"],2)
+        with self.assertRaises(ValueError):
+            extract(stream)
+        for row,col,value in ((5,7,"release"),(6,7,"active"),(7,7,"held"),(3,16,"C02.2"),
+                              (5,9,"-160"),(6,8,"160"),(7,9,"-160"),(7,6,"short")):
+            with self.subTest(row=row,col=col):
+                bad = fixture()
+                bad[row][col] = value
+                with self.assertRaises(ValueError):
+                    extract(io.BytesIO(serialize(bad)),stops=True)
+        for idx in (5,6,7):  # timeout, held, first physical up after timeout
+            rows = fixture()
+            rows[idx][11] = rows[2][11]
+            with self.assertRaises(ValueError):
+                extract(io.BytesIO(serialize(rows)),stops=True)
+        with self.assertRaises(ValueError):
+            extract(io.BytesIO(serialize(fixture()[:-1])),stops=True)
+
+    def bridge(self, durations):
         script = """
 require_relative 'test/gyro_d0_test'
 class TimesTest < D0Test
@@ -165,7 +198,8 @@ class TimesTest < D0Test
     log = Log.new
     bridge = GyroD0::Bridge.new(GyroD0.options(['--horizontal']), clock: -> { @now },
                                 shared: -> { shared }, log: log)
-    ([false]*5 + ([true]*27 + [false]*7)*12).each do |pressed|
+    buttons = ARGV.flat_map { |n| [true]*Integer(n) + [false]*7 }
+    ([false]*5 + buttons).each do |pressed|
       @now += 14000
       report = raw(pressed ? [:right] : [])
       bridge.receive(report)
@@ -178,13 +212,46 @@ class TimesTest < D0Test
 end
 TimesTest.new.run
 """
-        out = subprocess.run(["ruby","-e",script],cwd=ROOT,capture_output=True,check=True)
-        stream = io.BytesIO(b"".join(x for x in out.stdout.splitlines(True) if x.startswith(b"D0,")))
+        out = subprocess.run(["ruby","-e",script,*map(str,durations)],cwd=ROOT,capture_output=True,check=True)
+        return io.BytesIO(b"".join(x for x in out.stdout.splitlines(True) if x.startswith(b"D0,")))
+
+    @unittest.skipUnless(shutil.which("ruby"),"Ruby not installed")
+    def test_real_bridge(self):
+        stream = self.bridge([27]*12)
         result = extract(stream)
         self.assertEqual([e["trial"] for e in result["events"]],list(ORDER))
         self.assertEqual([e["count"] for e in result["events"]],[6,6,6,6,12,12]*2)
         self.assertEqual([e["read_us"] for e in result["events"]],[89000+i*510000 for i in range(12)])
         self.assertEqual([e["write_us"] for e in result["events"]],[90000+i*510000 for i in range(12)])
+
+
+    @unittest.skipUnless(shutil.which("ruby"),"Ruby not installed")
+    def test_mixed_bridge_stops(self):
+        for holds in ([6,8,7,6,12,27]*2, [1,2,3,4,6,14]*2):
+            stream = self.bridge(holds)
+            result = extract(stream,stops=True)
+            start = 90000
+            self.assertEqual(len(result["events"]),12)
+            for event,trial,n in zip(result["events"],ORDER,holds):
+                limit = 12 if trial>10 else 6
+                count = min(n,limit)
+                self.assertEqual(event,dict(trial=trial,read_us=start-1000,write_us=start,
+                                            count=count,last_us=start+(count-1)*15000,
+                                            stop_us=start+count*15000,release_read_us=start+n*15000-1000,
+                                            release_us=start+n*15000,
+                                            end="release" if n<=limit else "timeout"))
+                start += (n+7)*15000
+            if holds[0] == 6:
+                self.assertEqual(sum(e['count'] for e in extract(stream)['events']),96)
+            else:
+                with self.assertRaises(ValueError):
+                    extract(stream)
+                # The one-report tap must still have a clean release IMU.
+                lines = [line.split(",") for line in stream.getvalue().decode().splitlines()]
+                self.assertEqual(lines[6][7],"release")
+                lines[6][11] = lines[5][11]
+                with self.assertRaises(ValueError):
+                    extract(io.BytesIO(serialize(lines)),stops=True)
 
 
 if __name__ == "__main__":

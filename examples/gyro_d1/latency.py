@@ -70,8 +70,9 @@ def bounds(data, ts):
 
 
 def analyze(groups, width, data, cues):
+    taps = data["version"] == 2
     events = data["pi"]["events"]
-    if (tuple(groups)!=IDS or len(events)!=len(TRIALS) or data["version"]!=1 or
+    if (tuple(groups)!=IDS or len(events)!=len(TRIALS) or data["version"] not in (1,2) or
             type(data["pi"]["idle_errors"]) is not int or data["pi"]["idle_errors"]<0):
         raise ValueError("水平試験とPiの件数または形式が一致しません。")
     # Require a coherent clock timeline even for an interim probe that spans an event.
@@ -86,7 +87,7 @@ def analyze(groups, width, data, cues):
         read, write, count = (event[k] for k in ("read_us","write_us","count"))
         if (type(event["trial"]) is not int or event["trial"]!=trial or
                 any(type(i) is not int for i in (read,write,count)) or
-                not prev < read <= write <= data["pi"]["last_us"] or not 3<=count<=limit):
+                not prev < read <= write <= data["pi"]["last_us"] or not (1 if taps else 3)<=count<=limit):
             raise ValueError("Piの順番・件数・時刻に矛盾があります。")
         prev = write
         a,b = bounds(data, write)
@@ -99,6 +100,11 @@ def analyze(groups, width, data, cues):
                 lo <= moment or b > moment+1.5 or
                 b >= frames[-1].received):
             raise ValueError(f"{key} 押下と合図が合いません。番号のずれや早押しを確認してください。")
+        if taps:
+            from stop_timing import stop_row
+            rows.append(stop_row(key,trial,event,frames,width,data,bounds,(a,b)))
+            prev = event["release_us"]
+            continue
         r = {"id":key, "trial":f"C{trial:02d}", "count":count, "pi_ms":(write-read)/1000,
              "sync_half_ms":max(b-a,hi-lo)*500, "reason":""}
         try:
@@ -159,6 +165,9 @@ def replay(folder):
             if not math.isfinite(t) or cues.setdefault(r["trial"],t)!=t:
                 raise ValueError("合図の時刻が不正です。")
     rows = analyze(groups,size[0],data,cues)
+    if data["version"] == 2:
+        from stop_timing import stop_summary
+        return rows,stop_summary(rows,data)
     return rows,summary(rows,data)
 
 
@@ -166,8 +175,12 @@ def save(folder, data):
     with (folder/"timing.json").open("x",encoding="utf8") as f:
         json.dump(data,f,allow_nan=False)
     rows,lines=replay(folder)
-    with (folder/"latency.csv").open("x",newline="",encoding="utf8") as f:
-        writer=csv.DictWriter(f,fieldnames=COLUMNS)
+    columns, name = COLUMNS, "latency.csv"
+    if data["version"] == 2:
+        from stop_timing import STOP_COLUMNS
+        columns, name = STOP_COLUMNS, "stops.csv"
+    with (folder/name).open("x",newline="",encoding="utf8") as f:
+        writer=csv.DictWriter(f,fieldnames=columns)
         writer.writeheader()
         writer.writerows(rows)
     with (folder/"summary.txt").open("x",encoding="utf8") as f:
@@ -175,8 +188,8 @@ def save(folder, data):
     return lines
 
 
-def capture(link, folder, camera, tracker, tell, clock=time.monotonic):
-    first = link.snapshot(True)
+def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *, taps=False):
+    first = link.snapshot(True,taps=True) if taps else link.snapshot(True)
     before = link.probes()
     preflight(before)
     if first["last_us"]*1000 >= before[0][1]:
@@ -196,8 +209,11 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic):
             if msg.endswith("  待機"):
                 return
             if "▶" in msg:
-                msg=msg.replace("十字キー右を1回、約0.4秒で離す","十字キー右を押し続ける")
+                action = "十字キー右を軽く1回、すぐ離す" if taps else "十字キー右を押し続ける"
+                msg=msg.replace("十字キー右を1回、約0.4秒で離す", action)
             elif msg.strip()=="離して待機":
+                if taps:
+                    return
                 msg="\033[1;33m  ■ 離す　そのまま待機\033[0m"
             tell(msg)
         collect(Guard(),folder,tracker,prompt,clock,IDS,str,lambda *args:None)
@@ -206,7 +222,7 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic):
     result = link.snapshot(False)
     if result["last_us"]<=first["last_us"]:
         raise ValueError("Piのログが更新されていません。")
-    return save(folder,dict(version=1,before=before,middle=survey.middle,after=after,pi=result))
+    return save(folder,dict(version=2 if taps else 1,before=before,middle=survey.middle,after=after,pi=result))
 
 
 def main():
@@ -216,7 +232,10 @@ def main():
     mode.add_argument("--check",action="store_true",help="SSH時刻往復のみ。ログとカメラは開かない")
     mode.add_argument("--replay",type=Path)
     parser.add_argument("--ssh",metavar="USER@HOST")
+    parser.add_argument("--tap",action="store_true",help="短く押して離す試験。解除と時間上限を別集計")
     args=parser.parse_args()
+    if args.tap and not args.live:
+        parser.error("--tap は --live でのみ指定できます。再集計は自動判別します。")
     if args.replay:
         if args.ssh:
             parser.error("再集計は接続先を指定せずに実行します。")
@@ -234,14 +253,17 @@ def main():
         from capture import LiveCapture
         cv2.setNumThreads(2)
         print("Piで --horizontal を新規起動。2秒静置し「水平6回。次は 1/6」を待ちます。")
-        print("Macの緑で十字キー右を押し、黄で離す。Piの6回を2周。合計12回。")
+        if args.tap:
+            print("緑の合図で十字キー右を軽く1回、すぐに離す。黄色は出ません。6回を2周、計12回。")
+        else:
+            print("Macの緑で十字キー右を押し、黄で離す。Piの6回を2周。合計12回。")
         print("途中で押し直さず、異常時はすぐ離して両方でCtrl+C。")
         input("試し撃ち・平置きでMacのReturnを押してください。")
         root=Path.home()/"pbm-gyro-logs"
         root.mkdir(mode=0o700,exist_ok=True)
         folder=Path(tempfile.mkdtemp(prefix=datetime.now().strftime("d1-latency-%Y%m%d-%H%M%S-"),dir=root))
         print("[D1] 数値の保存先",folder)
-        lines=capture(link,folder,LiveCapture(),AdaptiveTracker,lambda s: print(s,flush=True))
+        lines=capture(link,folder,LiveCapture(),AdaptiveTracker,lambda s: print(s,flush=True),taps=args.tap)
     print(*lines,sep="\n")
     print("時刻照合終了。十字キーを離してPiでCtrl+C、終了集計を確認してください。")
 

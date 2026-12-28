@@ -18,7 +18,7 @@ import time
 
 def snapshot(log, initial):
     t = time.monotonic_ns()//1000
-    result = extract(log, initial=initial)
+    result = extract(log, initial=initial, stops=stops)
     if not t-300000 <= result["last_us"] <= time.monotonic_ns()//1000:
         raise ValueError("Piのログが古いか更新停止中です。水平試験を先に起動してください。")
     return result
@@ -27,13 +27,15 @@ def send(value):
     print(json.dumps(value, ensure_ascii=True, separators=(",",":")), flush=True)
 
 stream = None
+stops = False
 send({"ready":1})
 for prompt in sys.stdin.buffer:
     received = time.monotonic_ns()
     try:
         if prompt == b"CLOCK\n":
             send([received, time.monotonic_ns()])
-        elif prompt == b"BEGIN\n" and stream is None:
+        elif prompt in (b"BEGIN\n",b"TAPS\n") and stream is None:
+            stops = prompt == b"TAPS\n"
             stream = open_current()
             send(snapshot(stream, True))
         elif prompt == b"END\n" and stream is not None:
@@ -111,8 +113,9 @@ class Link:
             raise ValueError("Pi側の検査で停止。"+str(value["error"])[:180])
         return value
 
-    def snapshot(self, initial):
-        self.process.stdin.write(b"BEGIN\n" if initial else b"END\n")
+    def snapshot(self, initial, *, taps=False):
+        begin = b"TAPS\n" if taps else b"BEGIN\n"
+        self.process.stdin.write(begin if initial else b"END\n")
         data = self.receive(12)
         if (not isinstance(data,dict) or set(data)!={"events","idle_errors","last_us"}
                 or not isinstance(data["events"],list) or len(data["events"])!=(0 if initial else 12)

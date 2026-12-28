@@ -188,7 +188,7 @@ def checked_frame(source, previous, shape):
 
 
 def collect(source, folder, tracker_factory, tell, clock, order, label, complete, previous=None, shape=None,
-            *, vertical=False):
+            *, vertical=False, observe=None):
     # Camera PTS are used within each cue. The Mac prompt does not identify
     # a Pi input time and is never used as a latency measurement.
     post, release_at = (4., 1.55) if vertical else (POST, .85)
@@ -263,6 +263,8 @@ def collect(source, folder, tracker_factory, tell, clock, order, label, complete
                     else:
                         tell("     離して待機")
                     released = True
+                if observe is not None and cue_pts is not None:
+                    observe(trial,frames,cue_pts)
             for f in frames:
                 f.t = f.pts - cue_pts
                 writer.writerow([trial, width, height, f.pts, f.received, cue_mono, f.t,

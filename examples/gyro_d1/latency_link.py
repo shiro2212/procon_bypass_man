@@ -18,7 +18,7 @@ import time
 
 def snapshot(log, initial):
     t = time.monotonic_ns()//1000
-    result = extract(log, initial=initial, stops=stops)
+    result = extract(log, initial=initial, stops=stops, cursor=cursor if initial else None)
     if not t-300000 <= result["last_us"] <= time.monotonic_ns()//1000:
         raise ValueError("Piのログが古いか更新停止中です。水平試験を先に起動してください。")
     return result
@@ -27,6 +27,7 @@ def send(value):
     print(json.dumps(value, ensure_ascii=True, separators=(",",":")), flush=True)
 
 stream = None
+cursor = None
 stops = False
 send({"ready":1})
 for prompt in sys.stdin.buffer:
@@ -37,7 +38,11 @@ for prompt in sys.stdin.buffer:
         elif prompt in (b"BEGIN\n",b"TAPS\n") and stream is None:
             stops = prompt == b"TAPS\n"
             stream = open_current()
+            if stops:
+                cursor = HeldReader(stream)
             send(snapshot(stream, True))
+        elif cursor is not None and re.fullmatch(rb"HELD ([1-9]|1[0-2])\n", prompt):
+            send(cursor.check(int(prompt[5:]), received//1000, lambda: time.monotonic_ns()//1000))
         elif prompt == b"END\n" and stream is not None:
             send(snapshot(stream, False))
             break
@@ -68,6 +73,7 @@ def command(login, batch=False):
 class Link:
     def __init__(self, argv):
         self.argv = argv
+        self._taps = False
 
     def __enter__(self):
         self.process = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
@@ -114,6 +120,7 @@ class Link:
         return value
 
     def snapshot(self, initial, *, taps=False):
+        self._taps = False
         begin = b"TAPS\n" if taps else b"BEGIN\n"
         self.process.stdin.write(begin if initial else b"END\n")
         data = self.receive(12)
@@ -121,6 +128,26 @@ class Link:
                 or not isinstance(data["events"],list) or len(data["events"])!=(0 if initial else 12)
                 or any(type(data[k]) is not int or data[k]<0 for k in ("last_us","idle_errors"))):
             raise ValueError("Piの試行件数または集計が不正です。")
+        self._taps = initial and taps
+        return data
+
+    def check_held(self, index):
+        """Read the state of an existing press. No controller output."""
+        if not self._taps or type(index) is not int or not 1 <= index <= 12:
+            raise ValueError("押下照合には開始済みの短押し形式と試行番号1〜12が必要です。")
+        self.process.stdin.write(b"HELD %d\n" % index)
+        data = self.receive(2)
+        times = ("seen_us","stop_us","read_us","reply_us")
+        if (not isinstance(data,dict) or set(data)!={"index","held",*times}
+                or type(data["index"]) is not int or data["index"] != index
+                or type(data["held"]) is not bool
+                or any(type(data[k]) is not int or not 0 <= data[k] < 2**63 for k in times)
+                or not 0 < data["read_us"] <= data["reply_us"]
+                or (not data["held"] and data["stop_us"] != 0)
+                or (data["held"] and
+                    (not 0 < data["stop_us"] <= data["seen_us"] <= data["reply_us"]
+                     or data["reply_us"] - data["seen_us"] > 40000))):
+            raise ValueError("Piの押下照合の応答が不正です。")
         return data
 
     def probes(self, count=24):

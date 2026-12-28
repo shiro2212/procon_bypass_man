@@ -1,0 +1,186 @@
+"""D2 shadow feedback. The network carries only an index and timing checks.
+No commands, files, HID or PBM control on the Pi.
+"""
+from math import isfinite
+from statistics import mean, median
+
+# The second pass probes both signs of residual, without changing the Pi pulse.
+PLAN = (30,-30,45,-45,60,-60,36,-36,39,-39,66,-66)
+KEYS = tuple(f"P{i:02d}" for i in range(1,13))
+
+
+def classify(residual):
+    if not isfinite(residual):
+        raise ValueError("残差が不正です。")
+    if abs(residual) <= 5:
+        return "不要"
+    return "右" if residual > 0 else "左"
+
+
+class Detector:
+    """A one-shot decision on an observed prefix. Time is in seconds."""
+    def __init__(self, target):
+        self.sign = 1 if target > 0 else -1
+        self.target = target
+        self.ready = False
+        self.done = False
+        self.moves = self.still = 0
+
+    def update(self, frames, cue):
+        if self.done:
+            return None
+        f = frames[-1]
+        if not self.ready:
+            base = [v for v in frames if v.pts < cue-.03]
+            if len(base)<8 or base[-1].pts-base[0].pts < .45:
+                self.done = True
+                return None
+            self.x0 = median(v.x for v in base)
+            self.y0 = median(v.y for v in base)
+            self.prev = None
+            self.ready = True
+            window = frames
+        else:
+            window = [f]
+        for v in window:
+            p = self.prev
+            if (v.dropped or not .5 <= v.quality <= 1 or v.method=="lost"
+                    or v.reason=="disagreement" or abs(v.y-self.y0)>2
+                    or not all(map(isfinite,(v.pts,v.received,v.x,v.y)))
+                    or (p and not (.010 < v.pts-p.pts < .024 and
+                                    .005 < v.received-p.received < .028))
+                    or (v.pts<=cue and abs(v.x-self.x0)>1.2)):
+                self.done = True
+                return None
+            self.prev = v
+            if v.pts <= cue or not p:
+                continue
+            # Do not start a late decision close to the yellow release cue.
+            if v.pts-cue > .78:
+                self.done = True
+                return None
+            step = self.sign*(p.x-v.x)
+            if not self.moves and abs(v.x-self.x0) <= 1.2:
+                continue
+            if 1.2 < step <= 19.2 and not self.still:
+                self.moves += 1
+                if self.moves==1:
+                    self.first = v.received
+                    self.step = step
+                elif abs(step/self.step-1)>.40 or self.moves>13:
+                    self.done = True
+                    return None
+            elif abs(step)<=.65 and self.moves>=3:
+                self.still += 1
+                if self.still==3:
+                    self.done = True
+                    pos = self.x0-v.x
+                    residual = self.target-pos
+                    return dict(frame=v.received,first=self.first,x=pos,
+                                residual=residual,decision=classify(residual))
+            else:
+                self.done = True
+                return None
+        return None
+
+
+def simulate(frames, target):
+    """Rebuild the decision from prefixes only. No clock or network simulation."""
+    detector = Detector(target)
+    cue = min(frames,key=lambda f:abs(f.t)).pts
+    for i,f in enumerate(frames):
+        if f.pts >= cue:
+            result = detector.update(frames[:i+1],cue)
+            if result is not None or detector.done:
+                return result
+
+
+class Watch:
+    def __init__(self,survey,clock):
+        self.survey, self.clock = survey,clock
+        self.detectors = {k:Detector(t) for k,t in zip(KEYS,PLAN)}
+        self.decisions = {}
+
+    def __call__(self,key,frames,cue):
+        result = self.detectors[key].update(frames,cue)
+        if result is None:
+            return
+        result["at"] = self.clock()
+        self.decisions[key] = result
+        if 0 <= result["at"]-result["frame"] <= .025:
+            self.survey.request(KEYS.index(key)+1, result["frame"])
+
+
+def check(record, ack, event, stop, start, release, index):
+    """Conservative assessment using the full log after collection."""
+    frame = record["frame"]
+    if not (start[1] < record["first"] <= frame and stop[1]+.100 <= frame
+            and frame <= record["at"] <= frame+.025):
+        return "映像遅延または停止確認不足"
+    if not ack or ack.get("index") != index:
+        return "押下照会なし"
+    if not (record["at"] <= ack["send"] <= ack["back"] <= frame+.050):
+        return "照会期限超過"
+    if not (ack["held"] is True and ack["stop_us"] == event["stop_us"]
+            and ack["stop_us"] <= ack["seen_us"] <= ack["reply_us"]
+            and ack["stop_us"] <= ack["read_us"] <= ack["reply_us"]
+            and ack["reply_us"] - ack["seen_us"] <= 40000
+            and ack["reply_us"] < event["release_read_us"] and ack["back"] < release[0]):
+        return "保持未確認または解放済み"
+    return ""
+
+
+def describe(rows, data, groups, bounds):
+    if (tuple(data["shadow_px"])!=PLAN or data["version"]!=2 or "targets_px" in data
+            or tuple(groups)!=KEYS or len(rows)!=12):
+        raise ValueError("D2の判定試験の形式が不正です。")
+    observations, acks = data["observations"],data["acks"]
+    if not set(observations) <= set(KEYS) or not set(acks) <= set(observations):
+        raise ValueError("試行番号が不正です。")
+    lines=["D2 追加補正の要否　試験番号だけをPiへ照会。追加出力なし。"]
+    errors, agree, trips, ages = [],0,[],[]
+    for index,(key,target,row,event) in enumerate(zip(KEYS,PLAN,rows,data["pi"]["events"]),1):
+        guess = observations.get(key)
+        rebuilt = simulate(groups[key],target)
+        if ((guess is None)!=(rebuilt is None) or
+                (guess and any(guess[k]!=v for k,v in rebuilt.items()))):
+            raise ValueError(f"{key} 保存済み判定と再計算が一致しません。")
+        reason = row["reason"]
+        if not reason:
+            if event["end"]!="timeout" or event["count"] != (12 if event["trial"]>10 else 6):
+                reason = "途中解除または件数未達"
+            elif row["sync_half_ms"]>2 or data["pi"]["idle_errors"]:
+                reason = "時計の幅またはUSB異常"
+            elif not guess:
+                reason = "判定条件を満たさず"
+            else:
+                reason = check(guess,acks.get(key),event,bounds(data,event["stop_us"]),
+                               bounds(data,event["write_us"]),bounds(data,event["release_read_us"]),index)
+                if not reason:
+                    ack = acks[key]
+                    seen = bounds(data,ack["seen_us"])
+                    queried = bounds(data,ack["read_us"])
+                    replied = bounds(data,ack["reply_us"])
+                    if (queried[1] < ack["send"] or replied[0] > ack["back"]
+                            or ack["back"] - seen[0] > .050):
+                        reason = "押下記録の時刻または鮮度が不確か"
+        if reason:
+            lines.append(f"{key} 保留  {reason}")
+            continue
+        ack=acks[key]
+        end = row["endpoint_px"]*(1 if target>0 else -1)
+        actual = classify(target-end)
+        agree += actual == guess["decision"]
+        errors.append(abs(guess["x"]-end))
+        trips.append(1000*(ack["back"]-ack["send"]))
+        ages.append(1000*(ack["back"]-guess["frame"]))
+        lines.append(f'{key} 目標 {target:+d}px  残差 {guess["residual"]:+.2f}px'
+                     f'  判定 {guess["decision"]}  終点での判定 {actual}  照会往復 {trips[-1]:.2f}ms')
+    n = len(errors)
+    lines.append(f"照合有効 {n}/12  5px基準での一致 {agree}/{n}" if n else "有効0/12　判定保留")
+    if n:
+        lines.append(f"判定位置と終点の平均絶対差 {mean(errors):.2f}px  最大 {max(errors):.2f}px")
+        lines.append(f"照会往復中央値 {median(trips):.2f}ms  映像受信から照会完了まで"
+                     f" 中央値 {median(ages):.2f}ms  最大 {max(ages):.2f}ms")
+    lines.append("追加補正は未実行。押下の最終確認と誤差の照合は収集後。Piの終了集計も確認。")
+    return lines

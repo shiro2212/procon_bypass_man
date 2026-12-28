@@ -9,6 +9,8 @@ import struct
 _ORDER = (1, 2, 9, 10, 11, 12)*2
 _BAD = "Piログに欠落・形式異常・時刻の不整合があります。"
 _PRESS = "Piの押下順・解放・補正件数が水平6回×2周と一致しません。"
+_PACKET = re.compile("30[0-9a-f]+")
+_CAUSE = re.compile("[-A-Za-z0-9_:]{1,100}")
 
 
 def _need(ok, message=_BAD):
@@ -46,10 +48,12 @@ def open_current(root=None):
         raise ValueError("Piの水平試験ログを開けません。") from None
 
 
-def _snapshot(stream):
-    remaining = stream.seek(0, os.SEEK_END)
-    _need(0 < remaining <= 64*1024*1024, "Piログが空または大きすぎます。")
-    stream.seek(0)
+def _snapshot(stream, offset=0, budget=512*1024):
+    end = stream.seek(0, os.SEEK_END)
+    _need(0 < end <= 64*1024*1024, "Piログが空または大きすぎます。")
+    remaining = end-offset
+    _need(not offset or 0 <= remaining <= budget)
+    stream.seek(offset)
     while remaining:
         line = stream.readline(min(remaining, 513))
         _need(0 < len(line) <= 512)
@@ -60,7 +64,7 @@ def _snapshot(stream):
         if not line.endswith("\n"):
             _need(not remaining and (line.startswith("D0,") or "D0,".startswith(line)))
             return  # One unfinished append can be retried on the next snapshot.
-        yield line[:-1].split(",")
+        yield end-remaining, line[:-1].split(",")
 
 
 def _imu(raw, output, gz):
@@ -75,7 +79,67 @@ def _imu(raw, output, gz):
     return True
 
 
-def extract(stream, *, initial=False, stops=False):
+def _tabletop(raw, output):
+    # Mirror Pulse.alone?, tilted? and Pitch.tabletop?. The PBM held
+    # latch alone does not re-evaluate those after the pulse has ended.
+    if (raw[3] or raw[4] & 0x3f or raw[5] != 4 or
+            output[3] or output[4] & 0x3f or output[5] or raw[6:12] != output[6:12]):
+        return False
+    for i in (6, 9):
+        x = raw[i] | ((raw[i+1] & 15) << 8)
+        y = (raw[i+1] >> 4) | (raw[i+2] << 4)
+        if (x-2048)**2 + (y-2048)**2 > 400**2:
+            return False
+    for i in (13, 25, 37):
+        x,y,z,gx,gy,gz = struct.unpack_from("<6h",raw,i)
+        if (not 3072**2 <= x*x+y*y+z*z <= 5120**2 or abs(z)<2800 or
+                max(abs(gx),abs(gy),abs(gz)) >= 120):
+            return False
+    return True
+
+
+class HeldReader:
+    """Read only new complete records from the descriptor pinned at TAPS.
+
+    END independently replays the entire session. Never cache a positive
+    answer across a release, short read, stale sample or parsing failure.
+    """
+    def __init__(self, stream):
+        self.stream = stream
+        self.events = []
+        self.session = None
+        self.seq = self.offset = self.last_read = self.last_write = self.idle_errors = 0
+        self.idle_seen = self.eligible = self.invalid = False
+        self.phase = "idle"
+
+    def check(self, index, read_us, clock):
+        _need(type(index) is int and 1 <= index <= len(_ORDER))
+        stop = 0
+        if not self.invalid and self.offset:
+            try:
+                # The first pass may span a controller report. Catch up at
+                # most twice, including any intervening release. A partial
+                # row or continued appends leave the answer negative.
+                for budget in (512*1024,4096,4096):
+                    _scan(self, initial=False, stops=True, budget=budget)
+                    if self.stream.seek(0,os.SEEK_END) != self.offset:
+                        continue
+                    if (not self.idle_errors and self.eligible and self.phase == "held"
+                            and len(self.events) == index):
+                        e = self.events[-1]
+                        if e["count"] == (12 if e["trial"]>10 else 6):
+                            stop = e["stop_us"]
+                    break
+            except (ValueError, OSError):
+                self.invalid = True
+        reply_us = clock()
+        held = (0 < stop <= self.last_read <= self.last_write <= reply_us
+                and 0 < read_us <= reply_us and reply_us-self.last_read <= 40000)
+        return dict(index=index, held=held, seen_us=self.last_read, stop_us=stop if held else 0,
+                    read_us=read_us, reply_us=reply_us)
+
+
+def extract(stream, *, initial=False, stops=False, cursor=None):
     """Export successful USB timestamps only. No raw input leaves the Pi.
 
     A stop can precede physical release. In stops mode, record both USB
@@ -84,28 +148,39 @@ def extract(stream, *, initial=False, stops=False):
     times of the same first report with the physical button up.
     The top-level last_us always denotes the latest controller read.
     """
-    events = []
-    session = None
-    idle_errors = last_read = last_write = 0
-    idle_seen = False
-    phase = "idle"
-    for seq, fields in enumerate(_snapshot(stream), 1):
+    if cursor is not None:
+        _need(initial and stops and stream is cursor.stream and not cursor.offset)
+    state = cursor if cursor is not None else HeldReader(stream)
+    _scan(state, initial=initial, stops=stops)
+    _need(state.idle_seen and state.last_read and state.phase == "idle" and
+          len(state.events) == (0 if initial else len(_ORDER)), _PRESS)
+    return dict(events=state.events.copy(), idle_errors=state.idle_errors, last_us=state.last_read)
+
+
+def _scan(state, *, initial, stops, budget=512*1024):
+    events = state.events
+    session, phase, idle_seen = state.session, state.phase, state.idle_seen
+    last_read, last_write, idle_errors = state.last_read, state.last_write, state.idle_errors
+    if events:
+        e = events[-1]
+        limit = 12 if e["trial"] > 10 else 6
+    for seq, (offset,fields) in enumerate(_snapshot(state.stream,state.offset,budget), state.seq+1):
         _need(len(fields) in (16, 17) and fields[0] == "D0")
         _, sid, number, read, write, size, status, event, dy, dz, a, b, lost, tries, cause, result = fields[:16]
         if session is None:
             _need(re.fullmatch("[0-9a-f]{16}", sid))
             session = sid
         _need(number == str(seq) and session == sid and lost == "0")
-        _need(all(v.isdigit() and len(v)<=19 for v in (read,write)))
+        _need(read.isdigit() and write.isdigit() and len(read)<=19 and len(write)<=19)
         read, write = int(read), int(write)
         _need(last_read < read <= write and last_write <= read)
         _need(len(a) == len(b) and len(a) in (98,128)
-              and all(re.fullmatch("30[0-9a-f]+", v) for v in (a,b)))
+              and _PACKET.fullmatch(a) and _PACKET.fullmatch(b))
         raw, output = bytes.fromhex(a), bytes.fromhex(b)
         down = bool(raw[5] & 4)
         if initial and down:
             raise ValueError("Piで既に押下があります。Piの水平試験を起動し直してください。")
-        _need(re.fullmatch("[-A-Za-z0-9_:]{1,100}", cause))
+        _need(_CAUSE.fullmatch(cause))
         if status == "ok":
             _need(size == str(len(raw)) and
                   ((result == "direct" and tries == "1" and cause == "-") or
@@ -127,6 +202,7 @@ def extract(stream, *, initial=False, stops=False):
             if event == "start":
                 _need(idle_seen and phase == "idle" and len(events) < len(_ORDER), _PRESS)
                 events.append(dict(trial=_ORDER[len(events)], read_us=read, write_us=write, count=0))
+                state.eligible = True
             else:
                 _need(phase == "pulse", _PRESS)
             e = events[-1]
@@ -164,6 +240,10 @@ def extract(stream, *, initial=False, stops=False):
             else:
                 _need(not down and event in ("idle","gap","stale","imu"), _PRESS)
         _need(_imu(raw, output, gz), "PiログでIMUの補正量が一致しません。")
+        if down and state.eligible:
+            state.eligible = _tabletop(raw, output)
         last_read, last_write = read, write
-    _need(idle_seen and last_read and phase == "idle" and len(events) == (0 if initial else len(_ORDER)), _PRESS)
-    return dict(events=events, idle_errors=idle_errors, last_us=last_read)
+        state.seq, state.offset = seq, offset
+        state.last_read, state.last_write = read, write
+    state.session, state.phase = session, phase
+    state.idle_seen, state.idle_errors = idle_seen, idle_errors

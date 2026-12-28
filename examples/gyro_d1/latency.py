@@ -4,6 +4,7 @@ import csv
 from datetime import datetime
 import json
 import math
+import queue
 import os
 from pathlib import Path
 import statistics
@@ -27,16 +28,39 @@ COLUMNS = ("id", "trial", "count", "pi_ms", "usb_to_capture_ms", "read_to_captur
 
 class Survey:
     """One owner of the SSH stream at a time. No network wait on the capture thread."""
-    def __init__(self, link):
+    def __init__(self, link, clock=time.monotonic):
+        self.clock = clock
+        self.requests = queue.Queue(maxsize=1)
+        self.acks = {}
         self.link = link
         self.done = threading.Event()
         self.error = None
         self.middle = []
         self.worker = threading.Thread(target=self._run, daemon=True)
 
+    def request(self, index, frame):
+        try:
+            self.requests.put_nowait((index,frame))
+        except queue.Full:
+            raise RuntimeError("押下状態の照会が遅れています。") from None
+
     def _run(self):
         try:
-            while not self.done.wait(3.):
+            next_probe = time.monotonic()+3.
+            while not self.done.is_set():
+                try:
+                    job = self.requests.get(timeout=max(0., next_probe-time.monotonic()))
+                    if job is None:
+                        return
+                    index, frame = job
+                    sent = self.clock()
+                    if 0 <= sent-frame <= .030:
+                        ack = self.link.check_held(index)
+                        self.acks[IDS[index-1]] = dict(ack,send=sent,back=self.clock())
+                    continue
+                except queue.Empty:
+                    pass
+                next_probe = time.monotonic()+3.
                 for _ in range(6):
                     if self.done.is_set():
                         return
@@ -54,6 +78,10 @@ class Survey:
 
     def __exit__(self, exc, *args):
         self.done.set()
+        try:
+            self.requests.put_nowait(None)
+        except queue.Full:
+            pass
         self.worker.join(timeout=3.)
         if exc is None:
             if self.worker.is_alive():
@@ -150,10 +178,10 @@ def summary(rows, data):
     return lines
 
 
-def target_module():
+def target_module(name="targets"):
     from importlib.util import spec_from_file_location, module_from_spec
-    path = Path(__file__).resolve().parents[1] / "gyro_d2" / "targets.py"
-    spec = spec_from_file_location("gyro_d2_targets", path)
+    path = Path(__file__).resolve().parents[1] / "gyro_d2" / (name+".py")
+    spec = spec_from_file_location("gyro_d2_"+name, path)
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -174,6 +202,10 @@ def replay(folder):
             if not math.isfinite(t) or cues.setdefault(r["trial"],t)!=t:
                 raise ValueError("合図の時刻が不正です。")
     rows = analyze(groups,size[0],data,cues)
+    if "shadow_px" in data:
+        if size != (1920,1080):
+            raise ValueError("D2の判定には1920×1080が必要です。")
+        return rows,target_module("shadow").describe(rows,data,groups,bounds)
     if "targets_px" in data:
         if size != (1920,1080):
             raise ValueError("D2の距離比較には1920×1080が必要です。")
@@ -202,13 +234,14 @@ def save(folder, data):
 
 
 def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
-            taps=False, require_clean=False, targets=False):
-    if taps and targets:
+            taps=False, require_clean=False, targets=False, shadow=False):
+    if sum((taps,targets,shadow))>1:
         raise ValueError("短押しと距離比較は同時に使用できません。")
-    plan = target_module() if targets else None
-    if targets:
+    plan = target_module() if targets or shadow else None
+    model = target_module("shadow") if shadow else None
+    if targets or shadow:
         require_clean = True
-    stops = taps or targets
+    stops = taps or targets or shadow
     first = link.snapshot(True,taps=True) if stops else link.snapshot(True)
     if first["idle_errors"]:
         warning = f'Piの開始前にUSB書込失敗が{first["idle_errors"]}件。セッション全体は保留。'
@@ -220,7 +253,8 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
     preflight(before)
     if first["last_us"]*1000 >= before[0][1]:
         raise ValueError("Piのログ時刻が時計照合より新しくなっています。")
-    with Survey(link) as survey, camera as source:
+    with Survey(link,clock) as survey, camera as source:
+        observer = model.Watch(survey,clock) if shadow else None
         class Guard:
             @property
             def dropped(self):
@@ -231,7 +265,7 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
                 return source.read(timeout=timeout)
 
         def make_tracker(image):
-            if targets and image.shape != (1080,1920):
+            if (targets or shadow) and image.shape != (1080,1920):
                 raise ValueError("D2の距離比較には1920×1080が必要です。")
             return tracker(image)
 
@@ -243,8 +277,9 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
                 return
             if "▶" in msg:
                 action = "十字キー右を軽く1回、すぐ離す" if taps else "十字キー右を押し続ける"
-                if targets:
-                    action += "　目標 " + plan.label(plan.PLAN[cue_index])
+                if targets or shadow:
+                    distances = model.PLAN if shadow else plan.PLAN
+                    action += "　目標 " + plan.label(distances[cue_index])
                     cue_index += 1
                 msg=msg.replace("十字キー右を1回、約0.4秒で離す", action)
             elif msg.strip()=="離して待機":
@@ -252,7 +287,7 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
                     return
                 msg="\033[1;33m  ■ 離す　そのまま待機\033[0m"
             tell(msg)
-        collect(Guard(),folder,make_tracker,prompt,clock,IDS,str,lambda *args:None)
+        collect(Guard(),folder,make_tracker,prompt,clock,IDS,str,lambda *args:None,observe=observer)
     tell("12回終了。十字キーを離したままPiを終了せず、時刻照合を待ってください。")
     after = link.probes()
     result = link.snapshot(False)
@@ -263,6 +298,8 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
     data = dict(version=2 if stops else 1,before=before,middle=survey.middle,after=after,pi=result)
     if targets:
         data["targets_px"] = list(plan.PLAN)
+    if shadow:
+        data.update(shadow_px=list(model.PLAN),observations=observer.decisions,acks=survey.acks)
     return save(folder,data)
 
 
@@ -274,6 +311,7 @@ def main():
     mode.add_argument("--replay",type=Path)
     parser.add_argument("--ssh",metavar="USER@HOST")
     style=parser.add_mutually_exclusive_group()
+    style.add_argument("--shadow",action="store_true",help="D2 補正要否と押下を照合、追加操作なし")
     style.add_argument("--targets",action="store_true",help="D2 水平の単発距離比較、開始時USB失敗で中止")
     style.add_argument("--tap",action="store_true",help="短く押して離す試験。解除と時間上限を別集計")
     parser.add_argument("--require-clean",action="store_true",
@@ -281,6 +319,8 @@ def main():
     args=parser.parse_args()
     if args.require_clean and not args.live:
         parser.error("--require-clean は --live でのみ指定できます。")
+    if args.shadow and not args.live:
+        parser.error("--shadow は --live でのみ指定できます。")
     if args.targets and not args.live:
         parser.error("--targets は --live でのみ指定できます。再集計は自動判別します。")
     if args.tap and not args.live:
@@ -302,6 +342,8 @@ def main():
         from capture import LiveCapture
         cv2.setNumThreads(2)
         print("Piで --horizontal を新規起動。2秒静置し「水平6回。次は 1/6」を待ちます。")
+        if args.shadow:
+            print("[D2] 感度＋4、1920×1080。2周目は判定用の目標だけ変更。追加補正は出しません。")
         if args.targets:
             print("[D2] 1920×1080・感度＋4。左右30・45・60px。目標に関係なく十字キー右のみ操作。")
         if args.tap:
@@ -315,7 +357,7 @@ def main():
         folder=Path(tempfile.mkdtemp(prefix=datetime.now().strftime("d1-latency-%Y%m%d-%H%M%S-"),dir=root))
         print("[D1] 数値の保存先",folder)
         lines=capture(link,folder,LiveCapture(),AdaptiveTracker,lambda s: print(s,flush=True),
-                      taps=args.tap,require_clean=args.require_clean,targets=args.targets)
+                      taps=args.tap,require_clean=args.require_clean,targets=args.targets,shadow=args.shadow)
     print(*lines,sep="\n")
     print("時刻照合終了。十字キーを離してPiでCtrl+C、終了集計を確認してください。")
 

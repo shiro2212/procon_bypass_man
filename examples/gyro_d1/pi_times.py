@@ -112,10 +112,12 @@ class GatePipe:
     def forward(self, cursor, index, direction, expiry_us, read_us, clock):
         previous, self.ticket = self.ticket, None
         queued = False
+        reason = "duplicate" if type(index) is int and index in self.attempted else "no_ticket"
         if (cursor.gate and cursor.trim == self.trim and cursor.stream is self.stream and previous and
                 previous["index"]==index and index not in self.attempted and
                 type(index) is int and direction in ("R","L") and type(expiry_us) is int):
             self.attempted.add(index)
+            reason = "expired"
             if (previous["stop_us"]+100000 <= previous["reply_us"] <= read_us
                     < expiry_us <= previous["reply_us"]+50000):
                 check = cursor.check(index, read_us, clock)
@@ -129,16 +131,32 @@ class GatePipe:
                     verb = "T1" if self.trim else "G1"
                     message = f"{verb} {start} {expiry_us} {direction}\n".encode("ascii")
                     try:
+                        reason = "pipe_invalid"
                         self._verify(self._fifo())
-                        if (self.stream.seek(0, os.SEEK_END)==cursor.offset
-                                and check["reply_us"] <= clock() < min(expiry_us, start+700000)):
+                        if self.stream.seek(0, os.SEEK_END)!=cursor.offset:
+                            reason = "pending_log"
+                        elif check["reply_us"] <= clock() < min(expiry_us, start+700000):
+                            reason = "pipe_write"
                             queued = os.write(self.fd, message)==len(message)
                             if queued:
                                 self.queued[index] = direction, read_us, expiry_us
+                        else:
+                            reason = "expired"
                     except (OSError, ValueError):
                         # Missing reader, backpressure, or a replaced path. No retry.
                         queued = False
-        return dict(index=index,queued=queued,read_us=read_us,reply_us=clock())
+                elif cursor.invalid:
+                    reason = "invalid_log"
+                elif cursor.pending:
+                    reason = "pending_log"
+                elif len(cursor.events)==index and "gate_dir" in cursor.events[-1]:
+                    reason = "duplicate"
+                else:
+                    reason = "not_held"
+        result = dict(index=index,queued=queued,read_us=read_us,reply_us=clock())
+        if self.trim:
+            result["reason"] = "queued" if queued else reason
+        return result
 
     def verify_markers(self, events):
         for index, event in enumerate(events, 1):
@@ -229,6 +247,7 @@ class HeldReader:
         self.initial_sequence = None
         self.startup_errors = 0
         self.idle_seen = self.eligible = self.invalid = False
+        self.pending = False
         self.phase = "idle"
 
     def check(self, index, read_us, clock):
@@ -241,7 +260,8 @@ class HeldReader:
                 # row or continued appends leave the answer negative.
                 for budget in (512*1024,4096,4096):
                     _scan(self, initial=False, stops=True, budget=budget)
-                    if self.stream.seek(0,os.SEEK_END) != self.offset:
+                    self.pending = self.stream.seek(0,os.SEEK_END) != self.offset
+                    if self.pending:
                         continue
                     if (self.idle_errors == self.startup_errors and self.eligible and self.phase == "held"
                             and len(self.events) == index):

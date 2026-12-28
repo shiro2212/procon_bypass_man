@@ -35,10 +35,11 @@ def endpoint(fs,guess):
     return median(tail)
 
 
-def score(rows,data,groups,bounds,model,gate):
+def score(rows,data,groups,bounds,model,gate,*,comparison=None):
+    plan = model.PLAN if comparison is None else comparison
     guesses,acks,sent = data["observations"],data["acks"],data["forward"]
     if (data.get("trim_test")!=1 or data["version"]!=2 or data["prime"]
-            or tuple(data["shadow_px"])!=model.PLAN or tuple(groups)!=model.KEYS
+            or tuple(data["shadow_px"])!=plan or tuple(groups)!=model.KEYS
             or not set(sent)<=set(acks)<=set(guesses)<=set(groups)
             or data["pi"]["idle_errors"]!=data["pi"].get("startup_errors",0)):
         raise ValueError("追加補正の試験形式またはUSB復帰確認が不正です。")
@@ -46,7 +47,7 @@ def score(rows,data,groups,bounds,model,gate):
     if data["pi"]["idle_errors"]:
         lines.append(f'起動時のUSB待ち時間切れ{data["pi"]["idle_errors"]}件。全体は保留。復帰後のみ集計。')
     results=[]
-    for i,(key,goal,e,base) in enumerate(zip(model.KEYS,model.PLAN,data["pi"]["events"],rows),1):
+    for i,(key,goal,e,base) in enumerate(zip(model.KEYS,plan,data["pi"]["events"],rows),1):
         f=groups[key]
         rec,ack,msg=guesses.get(key),acks.get(key),sent.get(key)
         reconstructed=model.simulate(f,goal)
@@ -88,6 +89,8 @@ def score(rows,data,groups,bounds,model,gate):
                 if not (rec["frame"]<=lo<=hi<=rec["frame"]+.050 and hi-lo<=.004
                         and item["trim_until_neutral_ms"]<=50):
                     raise ValueError("追加または停止時刻が不確実")
+            # Apply exactly the same video checks to both arms of a pair.
+            if adjusted or comparison is not None:
                 end=endpoint(f,rec)
             else:
                 if base["reason"]:

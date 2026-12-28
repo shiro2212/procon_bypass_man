@@ -8,9 +8,11 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import MagicMock
 
 from gyro_d2_forward_test import append, local, paired, records, startup
 from gyro_d1_pi_times_test import serialize
+from latency_link import Link
 from pi_times import extract
 
 
@@ -123,7 +125,8 @@ TrimLog.new.run
                 self.assertTrue(link.check_held(1)["held"])
                 sent=link.trim(1,direction,expiry)
                 self.assertTrue(sent["queued"])
-                self.assertEqual(set(sent),{"index","queued","read_us","reply_us"})
+                self.assertEqual(set(sent),{"index","queued","read_us","reply_us","reason"})
+                self.assertEqual(sent["reason"],"queued")
                 self.assertEqual(os.read(fd,256),f"T1 {rows[n][3]} {expiry} {direction}\n".encode("ascii"))
                 self.assertEqual(os.read(dry,256),b"")
                 link.check_held(1)
@@ -174,9 +177,59 @@ TrimLog.new.run
                 held=link.check_held(1)
                 if release:
                     append(log,rows[18:20])
-                self.assertFalse(link.trim(1,"R",held["reply_us"]+(30000 if release else 0))["queued"])
+                data=link.trim(1,"R",held["reply_us"]+(30000 if release else 0))
+                self.assertFalse(data["queued"])
+                self.assertEqual(data["reason"],"not_held" if release else "expired")
                 with self.assertRaises(BlockingIOError):
                     os.read(fd,256)
+
+    def test_trim_diagnostics_do_not_retry(self):
+        rows=records()
+        for reason in ("invalid_log","pending_log","pipe_invalid","pipe_write"):
+            with self.subTest(reason=reason),worker(rows) as (log,fd,_,link):
+                link.snapshot(True,taps=True,gate=True,trim=True)
+                append(log,rows[2:18])
+                link.process.stdin.write(b"TRIM 1 R 1000000\n")
+                self.assertEqual(link.receive(1)["reason"],"no_ticket")
+                held=link.check_held(1)
+                expiry=held["reply_us"]+30000
+                if reason=="pipe_invalid":
+                    Path(str(log)+".trim").chmod(0o640)
+                elif reason=="pipe_write":
+                    # Remove the only FIFO reader while keeping fd valid for cleanup.
+                    with open(os.devnull,"rb") as empty:
+                        os.dup2(empty.fileno(),fd)
+                else:
+                    with log.open("ab") as out:
+                        out.write(b"D0,partial" if reason=="pending_log" else b"bad\n")
+                data=link.trim(1,"R",expiry)
+                self.assertFalse(data["queued"])
+                self.assertEqual(data["reason"],reason)
+                link.process.stdin.write(f"TRIM 1 R {expiry}\n".encode())
+                self.assertEqual(link.receive(1)["reason"],"duplicate")
+                if reason!="pipe_write":
+                    with self.assertRaises(BlockingIOError):
+                        os.read(fd,256)
+
+    def test_link_validates_optional_diagnostic_only_on_trim(self):
+        for trim,queued,extra,valid in (
+                (True,False,{},True), (True,True,{},True),
+                (True,False,{"reason":"unknown"},False), (True,False,{"reason":[]},False),
+                (True,False,{"reason":"queued"},False), (True,True,{"reason":"expired"},False),
+                (False,True,{"reason":"queued"},False), (False,False,{"reason":"not_held"},False)):
+            link=Link([])
+            link._gate=True
+            link._trim=trim
+            link._ticket=1
+            link.process=MagicMock()
+            result=dict(index=1,queued=queued,read_us=1000,reply_us=1001,**extra)
+            link.receive=MagicMock(return_value=result)
+            call=link.trim if trim else link.gate
+            if valid:
+                self.assertEqual(call(1,"R",30000),result)
+            else:
+                with self.assertRaises(ValueError):
+                    call(1,"R",30000)
 
     def test_orphan_wrong_direction_and_late_writes(self):
         for issue in ("orphan","opposite","late"):

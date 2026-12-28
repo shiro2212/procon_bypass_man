@@ -226,11 +226,16 @@ def replay(folder):
                 or data.get("gate_test") != 1 or "shadow_px" not in data):
             raise ValueError("起動時のUSB異常の初回確認と終了集計が一致しません。")
     rows = analyze(groups,size[0],data,cues)
+    if "trim_pairs" in data and "trim_test" not in data:
+        raise ValueError("微調整の比較試験形式が不正です。")
     if "trim_test" in data:
         if size != (1920,1080) or data.get("gate_test")!=1 or "targets_px" in data:
             raise ValueError("追加補正の記録形式を確認してください。")
-        return target_module("trim").score(rows,data,groups,bounds,
-                                            target_module("shadow"),target_module("gate"))
+        trim = target_module("trim")
+        if "trim_pairs" in data:
+            return target_module("pairs").score(rows,data,groups,bounds,
+                                                target_module("shadow"),target_module("gate"),trim)
+        return trim.score(rows,data,groups,bounds,target_module("shadow"),target_module("gate"))
     if any("trim_stop_us" in e for e in data["pi"]["events"]):
         raise ValueError("追加補正の試験形式が一致しません。")
     if "shadow_px" in data:
@@ -261,6 +266,9 @@ def save(folder, data):
         columns, name = STOP_COLUMNS, "stops.csv"
     if "trim_test" in data:
         columns, name = target_module("trim").COLUMNS, "trim.csv"
+        if "trim_pairs" in data:
+            columns += target_module("pairs").EXTRA
+            name = "pairs.csv"
     with (folder/name).open("x",newline="",encoding="utf8") as f:
         writer=csv.DictWriter(f,fieldnames=columns)
         writer.writeheader()
@@ -271,7 +279,12 @@ def save(folder, data):
 
 
 def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
-            taps=False, require_clean=False, targets=False, shadow=False, gate_test=False, trim_test=False):
+            taps=False, require_clean=False, targets=False, shadow=False, gate_test=False, trim_test=False,
+            trim_pairs=False):
+    if trim_pairs and trim_test:
+        raise ValueError("微調整と比較試験は同時指定できません。")
+    paired = target_module("pairs") if trim_pairs else None
+    trim_test = trim_pairs or trim_test
     if trim_test and (gate_test or shadow or targets or taps):
         raise ValueError("追加補正は専用試験のみです。")
     gate_test = gate_test or trim_test
@@ -312,11 +325,13 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
         raise ValueError("Piのログ時刻が時計照合より新しくなっています。")
     # Fail closed if the stream, observer or survey has stopped while waiting for SSH.
     def live_guard(index,frame,direction):
-        return (not survey.done.is_set() and survey.error is None and
+        return ((not paired or index in paired.ACTIVE) and
+                not survey.done.is_set() and survey.error is None and
                 observer.allows(index,frame,direction) and
                 source.trim_ready(frame,clock()))
     with Survey(link,clock,gate,live_guard=live_guard if trim_test else None) as survey, camera as source:
-        observer = model.Watch(survey,clock) if shadow else None
+        distances = paired.PLAN if paired else model.PLAN if shadow else plan.PLAN if targets else None
+        observer = model.Watch(survey,clock,distances) if shadow else None
         class Guard:
             @property
             def dropped(self):
@@ -340,7 +355,6 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
             if "▶" in msg:
                 action = "十字キー右を軽く1回、すぐ離す" if taps else "十字キー右を押し続ける"
                 if targets or shadow:
-                    distances = model.PLAN if shadow else plan.PLAN
                     action += "　目標 " + plan.label(distances[cue_index])
                     cue_index += 1
                     if gate_test and not trim_test:
@@ -367,7 +381,7 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
     if targets:
         data["targets_px"] = list(plan.PLAN)
     if shadow:
-        data.update(shadow_px=list(model.PLAN),observations=observer.decisions,acks=survey.acks)
+        data.update(shadow_px=list(distances),observations=observer.decisions,acks=survey.acks)
     if gate_test:
         if (result["idle_errors"] != first["idle_errors"]
                 or result.get("startup_errors") != first.get("startup_errors")):
@@ -377,6 +391,8 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
             data["gate_startup"] = startup
         if trim_test:
             data["trim_test"] = 1
+            if paired:
+                data["trim_pairs"] = list(paired.ACTIVE)
     return save(folder,data)
 
 
@@ -388,6 +404,7 @@ def main():
     mode.add_argument("--replay",type=Path)
     parser.add_argument("--ssh",metavar="USER@HOST")
     style=parser.add_mutually_exclusive_group()
+    style.add_argument("--trim-pairs",action="store_true",help="試し撃ち限定。6組の対比較、片方で最大1レポートの追加を許可")
     style.add_argument("--trim-test",action="store_true",help="D2 試し撃ちのみ。保持中にGZ絶対値60を最大1レポート追加")
     style.add_argument("--gate-test",action="store_true",help="D2 判定をPiに渡して受理を記録。追加操作なし")
     style.add_argument("--shadow",action="store_true",help="D2 補正要否と押下を照合、追加操作なし")
@@ -398,6 +415,8 @@ def main():
     args=parser.parse_args()
     if args.require_clean and not args.live:
         parser.error("--require-clean は --live でのみ指定できます。")
+    if args.trim_pairs and not args.live:
+        parser.error("--trim-pairs は --live でのみ指定できます。")
     if args.trim_test and not args.live:
         parser.error("--trim-test は --live でのみ指定できます。")
     if args.gate_test and not args.live:
@@ -415,7 +434,7 @@ def main():
         return
     if not args.ssh:
         parser.error("--ssh でいつもの接続先を指定してください。")
-    if args.trim_test:
+    if args.trim_test or args.trim_pairs:
         print("[D2] 試し撃ち・感度＋4専用。水平移動後、十字右を保持中に限りGZ±60を最大1レポート実際に追加します。")
     if args.gate_test:
         print("[D2] 試し撃ち専用。Piに方向候補と期限を送ります。追加の操作は出しません。")
@@ -428,12 +447,14 @@ def main():
         from adaptive import AdaptiveTracker
         from capture import LiveCapture
         cv2.setNumThreads(2)
-        if args.trim_test:
+        if args.trim_test or args.trim_pairs:
             print("[D2] Piで --trim-test を起動。平置きで「水平6回。次は 1/6」の案内を待ちます。")
         elif args.gate_test:
             print("[D2] Piで更新版 --gate-test を新規起動。平置きで「水平6回。次は 1/6」が出るまで待ちます。")
         else:
             print("Piで --horizontal を新規起動。2秒静置し「水平6回。次は 1/6」を待ちます。")
+        if args.trim_pairs:
+            print("[D2] 2周とも左右37・52・68px。各組1回だけ微調整を許可。両方とも操作は同じです。")
         if args.shadow:
             print("[D2] 感度＋4、1920×1080。2周目は判定用の目標だけ変更。追加補正は出しません。")
         if args.targets:
@@ -450,7 +471,7 @@ def main():
         print("[D1] 数値の保存先",folder)
         lines=capture(link,folder,LiveCapture(),AdaptiveTracker,lambda s: print(s,flush=True),
                       taps=args.tap,require_clean=args.require_clean,targets=args.targets,shadow=args.shadow,
-                      gate_test=args.gate_test,trim_test=args.trim_test)
+                      gate_test=args.gate_test,trim_test=args.trim_test,trim_pairs=args.trim_pairs)
     print(*lines,sep="\n")
     print("時刻照合終了。十字キーを離してPiでCtrl+C、終了集計を確認してください。")
 

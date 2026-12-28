@@ -96,9 +96,9 @@ def simulate(frames, target):
 
 
 class Watch:
-    def __init__(self,survey,clock):
+    def __init__(self,survey,clock,distances=PLAN):
         self.survey, self.clock = survey,clock
-        self.detectors = {k:Detector(t) for k,t in zip(KEYS,PLAN)}
+        self.detectors = {k:Detector(t) for k,t in zip(KEYS,distances)}
         self.decisions = {}
         self.arm = None
 

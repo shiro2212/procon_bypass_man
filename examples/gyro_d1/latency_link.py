@@ -9,6 +9,10 @@ import subprocess
 import time
 
 
+TRIM_REASONS = ("queued", "no_ticket", "duplicate", "expired", "invalid_log",
+                "pending_log", "not_held", "pipe_invalid", "pipe_write")
+
+
 # Fixed operations only. Pin a single read-only stream on BEGIN. A CLOCK
 # exchange never opens the log. No files are created on the remote machine.
 WORKER = r"""
@@ -220,9 +224,14 @@ class Link:
         verb = "TRIM" if trim else "GATE"
         self.process.stdin.write(f"{verb} {index} {direction} {expiry_us}\n".encode("ascii"))
         data = self.receive(2)
-        if (not isinstance(data,dict) or set(data)!={"index","queued","read_us","reply_us"}
+        keys = {"index","queued","read_us","reply_us"}
+        if trim and isinstance(data,dict) and "reason" in data:
+            keys.add("reason")
+        if (not isinstance(data,dict) or set(data)!=keys
                 or type(data["index"]) is not int or data["index"]!=index
                 or type(data["queued"]) is not bool
+                or ("reason" in keys and (data["reason"] not in TRIM_REASONS
+                    or (data["reason"]=="queued")!=data["queued"]))
                 or any(type(data[k]) is not int for k in ("read_us","reply_us"))
                 or not 0 < data["read_us"] <= data["reply_us"] < 2**63
                 or (data["queued"] and not 0 < expiry_us-data["read_us"] <= 50000)):

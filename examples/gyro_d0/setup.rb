@@ -13,13 +13,10 @@ module GyroD0
   end
 
   def self.options(args)
-    if args.include?("--d0-check")
-      raise ArgumentError, "--d0-check は単独で使用してください" unless args.size == 1
-      return Plan.new(d0_check: true)
-    end
-    if args.include?("--pitch-ab")
-      raise ArgumentError, "--pitch-ab は単独で使用してください" unless args.size == 1
-      return Plan.new(pitch_ab: true)
+    %w[--horizontal --d0-check --pitch-ab].each do |flag|
+      next unless args.include?(flag)
+      raise ArgumentError, "#{flag} は単独で使用してください" unless args.size == 1
+      return Plan.new(**{ flag.delete_prefix("--").tr("-", "_").to_sym => true })
     end
     opts = {}
     until args.empty?

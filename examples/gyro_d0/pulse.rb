@@ -4,22 +4,32 @@ require_relative "pitch"
 require_relative "check"
 
 module GyroD0
+  module Horizontal
+    # Keep the original one-based C trial IDs in logs and prompts.
+    ORDER = [1, 2, 9, 10, 11, 12].freeze
+
+    def self.following(trial)
+      ORDER.fetch((ORDER.index(trial) + 1) % ORDER.size)
+    end
+  end
+
   class Plan
     ANGLES = { "right" => 0, "left" => 180, "up" => 90, "down" => 270,
                "up-right" => 45, "down-left" => 225, "up-left" => 135, "down-right" => 315 }.freeze
-    attr_reader :vectors, :duration_us, :observe, :strength, :pitch_ab, :d0_check
+    attr_reader :vectors, :duration_us, :observe, :strength, :pitch_ab, :d0_check, :horizontal
 
     def initialize(direction: "right", strength: 160, ms: 90, flip_x: false, flip_y: false, observe: false,
-                   pitch_ab: false, d0_check: false)
+                   pitch_ab: false, d0_check: false, horizontal: false)
       raise ArgumentError, "strength: 1..800" unless strength.is_a?(Integer) && (1..800).cover?(strength)
       raise ArgumentError, "ms: 5..250" unless ms.is_a?(Integer) && (5..250).cover?(ms)
       @strength, @duration_us, @observe = strength, ms * 1000, observe
-      @pitch_ab, @d0_check = pitch_ab, d0_check
+      @pitch_ab, @d0_check, @horizontal = pitch_ab, d0_check || horizontal, horizontal
       if tabletop?
-        unless direction == "right" && strength == 160 && ms == 90 && !flip_x && !flip_y && !observe && !(pitch_ab && d0_check)
+        unless direction == "right" && strength == 160 && ms == 90 && !flip_x && !flip_y && !observe &&
+               [pitch_ab, d0_check, horizontal].count(true) == 1
           raise ArgumentError, "比較試験は単独で使用してください"
         end
-        @vectors = d0_check ? Check::VECTORS : Array.new(2) { [Pitch::GY, 0].freeze }.freeze
+        @vectors = @d0_check ? Check::VECTORS : Array.new(2) { [Pitch::GY, 0].freeze }.freeze
         return
       end
       angles = if direction == "cycle"
@@ -44,6 +54,11 @@ module GyroD0
 
     def duration_for(index)
       @d0_check ? Check.duration(index + 1) : @duration_us
+    end
+
+    def next_index(index)
+      return Horizontal.following(index + 1) - 1 if @horizontal
+      (index + 1) % @vectors.size
     end
 
     def table_tag(index, step)
@@ -81,7 +96,7 @@ module GyroD0
       state["steps"] = state["steps"].to_i + 1 if @plan.tabletop?
       return if state["accepted"]
       state["accepted"] = true
-      state["next"] = (state.fetch("index") + 1) % @plan.vectors.size
+      state["next"] = @plan.next_index(state.fetch("index"))
     end
 
     def self.add!(out, dy, dz)
@@ -135,6 +150,7 @@ module GyroD0
       return stop(state, base, :conflict) unless alone?(raw, base)
       return stop(state, base, :manual) if tilted?(raw)
       index = edge ? state["next"].to_i : state.fetch("index")
+      return stop(state, base, :fault) if @plan.horizontal && !Horizontal::ORDER.include?(index + 1)
       dy, dz = @plan.vectors.fetch(index)
       return stop(state, base, :manual) if opposing?(raw, dy, dz)
       start = edge ? read_us : state.fetch("start")

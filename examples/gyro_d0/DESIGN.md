@@ -84,6 +84,7 @@ ruby test/gyro_d0_summary_test.rb
 ruby test/gyro_d0_retry_test.rb
 ruby test/gyro_d0_pitch_test.rb
 ruby test/gyro_d0_check_test.rb
+ruby test/gyro_d0_horizontal_test.rb
 ruby test/gyro_d0_pair_test.rb
 ruby test/gyro_d0_pipeline_test.rb
 python3 test/gyro_d0_trial_test.py
@@ -93,6 +94,6 @@ ruby test/tansan_test.rb
 python3 test/forward_roll_trial_test.py
 ```
 
-開発機の合成試験でD0本体265、USB待ち194、縦比較2,530、12回試験7,550チェック、起動の62シナリオ、集計とBPの復号、100組の記録からの復元を確認。既存の前イカロール6,276、タンサン365、起動・集計90が通過。起動試験はsudoとsystemdを模擬し、Ctrl+Cは終了コード130で代用。実機の信号処理やUSB応答は未検証。
+開発機の合成試験でD0本体265、USB待ち194、縦比較2,530、12回試験7,550、水平6回試験3,022チェック、起動の65シナリオ、集計とBPの復号、100組の記録からの復元を確認。既存の前イカロール6,276、タンサン365、起動・集計90が通過。起動試験はsudoとsystemdを模擬し、Ctrl+Cは終了コード130で代用。実機の信号処理やUSB応答は未検証。
 
 D1では同じ感度と背景で無操作を対照に、強度160・240、時間45・90・180msを各方向に反復し、初動、残留、再現性を測る。先に小入力で符号と停止を確かめる。入力時刻の目印と画面を同時撮影し、映像の全フレームの時刻を保存する。照準やHUDを除いた背景が静止時のばらつきを超えて動いた最初の時刻と同期誤差を残す。従来の射撃試験の遅延は転用しない。合格条件は画面の方向が再現し、手動復帰後の補正出力と意図しない射撃・投擲がゼロで、元の操作が戻ること。実機確認後も本線反映は別途承認を待つ。

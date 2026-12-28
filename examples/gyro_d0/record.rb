@@ -1,13 +1,18 @@
 # frozen_string_literal: true
 
-require_relative "check"
+require_relative "pulse"
 
-def check_name(index)
+def check_name(index, horizontal = false)
+  if horizontal
+    order = GyroD0::Horizontal::ORDER
+    return format("%d/%d %s（C%02d）", order.index(index) + 1, order.size, GyroD0::Check.label(index), index)
+  end
   format("%02d/12 %s", index, GyroD0::Check.label(index))
 end
 
 # A separate unprivileged consumer. Never persist unrelated PBM messages.
 STDOUT.sync = true
+horizontal = ARGV[1] == "--horizontal"
 File.open(ARGV.fetch(0), "ab") do |log|
   log.sync = true
   announced = false
@@ -43,10 +48,12 @@ File.open(ARGV.fetch(0), "ab") do |log|
     if !announced && event == "idle" && status == "ok"
       puts "[D0] 受信開始。プロコンを2秒間静置してください。"
       announced = true
-      prompt_at = read.to_i + 2_000_000 if %w[--pitch-ab --d0-check].include?(ARGV[1])
+      prompt_at = read.to_i + 2_000_000 if horizontal || %w[--pitch-ab --d0-check].include?(ARGV[1])
     end
     if prompt_at && read.to_i >= prompt_at && event == "idle" && status == "ok"
-      if ARGV[1] == "--d0-check"
+      if horizontal
+        puts "[D0] 水平6回。次は #{check_name(1, true)}。毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"
+      elsif ARGV[1] == "--d0-check"
         puts "[D0] 次は #{check_name(1)}。十字キー右を約1.5秒押して離す。次まで2秒待ちます。"
       else
         puts "[D0] A/B比較。平置きで十字キー右を約1.5秒押して離し、3秒待つ。4回繰り返します。"
@@ -57,7 +64,15 @@ File.open(ARGV.fetch(0), "ab") do |log|
     down = (raw[10, 2].to_i(16) & 4) != 0
     edge = down && !held
     if held && !down
-      if name
+      if horizontal && current
+        puts "[D0] ##{seq} #{name} 解放。角速度 #{corrections} 件"
+        if current == GyroD0::Horizontal::ORDER.last
+          puts "[D0] 水平6回終了。Macの案内を確認してください。次に押すと1回目から再開します。"
+        else
+          following = GyroD0::Horizontal.following(current)
+          puts "[D0] 次は #{check_name(following, true)}。Macの合図を待ってください。"
+        end
+      elsif name
         span = hold_start && last_hold ? (last_hold - hold_start) / 1000 : 0
         puts "[D0] ##{seq} #{name} 解放。角速度 #{corrections} 件、加速度のみの保持区間 #{span}ms"
         if current
@@ -69,6 +84,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
         end
       else
         puts "[D0] ##{seq} 十字右を解放。今回の補正書込 #{corrections} 件"
+        puts "[D0] 開始未確認。Macの案内を確認してください。" if horizontal
       end
     end
     held = down
@@ -86,7 +102,8 @@ File.open(ARGV.fetch(0), "ab") do |log|
         rescue ArgumentError
           next # preserve the raw line for offline validation
         end
-        label = check_name(trial)
+        next if horizontal && !GyroD0::Horizontal::ORDER.include?(trial)
+        label = check_name(trial, horizontal)
       else
         label = pitch[0]
       end
@@ -110,6 +127,8 @@ File.open(ARGV.fetch(0), "ab") do |log|
     state = "#{label} #{state}" if pitch
     if edge || (success && event == "start")
       puts "[D0] ##{seq} #{edge ? '十字右 ' : ''}#{state}  GY=#{dy} GZ=#{dz}  USB=#{usb}#{detail}"
+    elsif horizontal && success && event == "timeout"
+      next # The pulse normally ends while the operator is still holding right.
     elsif !success || %w[imu stale gap fault retry].include?(event) ||
           (down && %w[manual conflict timeout].include?(event))
       key = [status, disposition, state]

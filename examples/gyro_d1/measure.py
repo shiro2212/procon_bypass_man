@@ -1,0 +1,238 @@
+"""BU113 horizontal step measurement. No controller access or recording."""
+import argparse
+import csv
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+import sys
+import tempfile
+import time
+
+import numpy as np
+
+from chart import draw
+
+# Indices of the corresponding Pi --d0-check commands. Each cue always gets
+# exactly one window, even when there is no visible response.
+ORDER = (1, 2, 9, 10, 11, 12)
+LABELS = ("基準", "強度1.5倍", "時間上限2倍")
+PRE, POST = 0.80, 2.50
+
+
+@dataclass
+class Frame:
+    pts: float
+    received: float
+    x: float
+    y: float
+    quality: float
+    dropped: int
+    t: float = 0.0
+
+
+@dataclass
+class Reading:
+    trial: int
+    reason: str = ""
+    move: float = 0.0
+    vertical: float = 0.0
+    peak: float = 0.0
+    noise: float = 0.0
+    gap: float = 0.0
+    good: float = 0.0
+
+    @property
+    def valid(self):
+        return not self.reason
+
+
+def assess(trial, frames, width):
+    """Estimate settled horizontal background displacement relative to center."""
+    result = Reading(trial)
+    if not frames:
+        result.reason = "映像なし"
+        return result
+    data = np.array([[f.t, f.x, f.y, f.quality] for f in frames], dtype=float)
+    t, x, y, quality = data.T
+    valid = np.isfinite(data).all(axis=1) & (quality >= .5)
+    result.good = float(np.mean(valid))
+    base, tail = t < -.03, t >= POST - .55
+    if (len(t) < 50 or not np.isfinite(t).all() or np.any(np.diff(t) <= 0) or
+            t[0] > -.55 or t[-1] < POST - .1):
+        result.reason = "時刻・枚数不足"
+        return result
+    result.gap = float(np.diff(t).max() * 1000)
+    # Deliberately keep frames with weak estimates in the trace and
+    # suppress ratios when reliable evidence is insufficient.
+    if result.gap > 100 or frames[-1].dropped != frames[0].dropped:
+        result.reason = "映像の欠落"
+        return result
+    if (result.good < .80 or np.count_nonzero(valid & base) < 8 or
+            np.count_nonzero(valid & tail) < 8 or
+            np.diff(t[valid]).max() > .18):
+        result.reason = "背景を追跡できず"
+        return result
+    bx, by = np.median(x[base & valid]), np.median(y[base & valid])
+    # A camera turn to the right translates a static landmark to the left.
+    # Positive vertical means apparent aim up (image background down).
+    sx, sy = bx - x, y - by
+    scale = width / 1920.0
+    jitter = np.hypot(sx[valid & base], sy[valid & base])
+    result.noise = float(np.percentile(jitter, 90))
+    result.move = float(np.median(sx[tail & valid]))
+    result.vertical = float(np.median(sy[tail & valid]))
+    sign = 1 if trial % 2 == 1 else -1
+    aligned = sx[valid & (t >= 0)] * sign
+    result.peak = float(np.percentile(aligned, 98))
+    motion = sign * result.move
+    floor = max(.55, 1.2 * scale, 4 * result.noise)
+    residual = np.hypot(sx[tail & valid] - result.move, sy[tail & valid] - result.vertical)
+    if result.noise > max(1, 2 * scale):
+        result.reason = "押下前に動きあり"
+    elif abs(motion) <= floor:
+        result.reason = "変化が小さい・未検出"
+    elif motion < 0:
+        result.reason = "方向が逆"
+    elif (np.percentile(residual, 90) > max(floor, .15 * motion) or
+          np.percentile(aligned, 2) < -max(floor * 2, .25 * motion) or
+          result.peak > motion + max(floor * 2, .30 * motion)):
+        result.reason = "移動が安定せず"
+    elif abs(result.vertical) > max(2 * scale, .35 * motion, floor):
+        result.reason = "縦方向の動きが大きい"
+    return result
+
+
+def describe(result):
+    direction = "右" if result.trial % 2 else "左"
+    text = f"C{result.trial:02d} {direction}  "
+    if result.reason:
+        return text + "保留（" + result.reason + "）"
+    return text + f"{result.move:+.2f}px  縦{result.vertical:+.2f}px"
+
+
+def group_summary(readings):
+    if tuple(v.trial for v in readings) != ORDER:
+        return ["6回未完了。倍率は保留。"]
+    lines, base = [], None
+    for i, label in enumerate(LABELS):
+        pair = readings[2*i:2*i+2]
+        if not all(r.valid for r in pair):
+            lines.append(f"{label}  保留")
+            continue
+        a, b = (abs(r.move) for r in pair)
+        magnitude = (a + b) / 2
+        if abs(a - b) > max(1.0, .35 * magnitude):
+            lines.append(f"{label}  左右差が大きいため倍率保留")
+            continue
+        if i == 0:
+            base = magnitude
+        ratio = f"  基準比 {magnitude / base:.2f}倍" if base else "  基準比保留"
+        lines.append(f"{label}  左右の絶対値平均 {magnitude:.2f}px" + ratio)
+    return lines
+
+
+def checked_frame(source, previous, shape):
+    pts, received, gray = source.read(timeout=2.0)
+    if not np.isfinite([pts, received]).all() or (previous is not None and pts <= previous):
+        raise RuntimeError("映像時刻が進みません。BU113の入力を確認してください。")
+    if gray.ndim != 2 or gray.dtype != np.uint8 or (shape is not None and gray.shape != shape):
+        raise RuntimeError("試験中に映像形式が変わりました。")
+    return pts, received, gray
+
+
+def run(source, folder, tracker_factory, tell=print, clock=time.monotonic):
+    # Camera PTS are used within each cue. The Mac prompt does not identify
+    # a Pi input time and is never used as a latency measurement.
+    first, _, image = checked_frame(source, None, None)
+    shape = image.shape
+    height, width = shape
+    last = first
+    tell(f"[D1] BU113 {width}×{height}。平置きで待機。緑の「押す」で1回ずつ。")
+    rate = []
+    while last - first < 1.5:
+        pts, _, image = checked_frame(source, last, shape)
+        rate.append(pts - last)
+        last = pts
+    period = float(np.median(rate))
+    if not .002 <= period <= .055:
+        raise RuntimeError("映像の更新頻度が不足しています。")
+    tell(f"[D1] 映像の時刻差の中央値 {period * 1000:.2f}ms。静止した背景の線を追跡します。")
+    readings, groups = [], []
+    with (folder / "frames.csv").open("x", newline="") as fp:
+        writer = csv.writer(fp)
+        writer.writerow(["trial", "width", "height", "pts_s", "received_mono_s", "cue_mono_s",
+                         "relative_pts_s", "background_dx_px", "background_dy_px", "quality", "drops"])
+        for number, trial in enumerate(ORDER, 1):
+            tell(f"[D1] {number}/6  {LABELS[(number-1)//2]} {'右' if trial%2 else '左'}  待機")
+            # A fresh reference just before each press prevents drift across
+            # trials. Discard no frames between this reference and the tail.
+            start, received, image = checked_frame(source, last, shape)
+            last = start
+            tracker = tracker_factory(image)
+            frames = [Frame(start, received, 0, 0, 1, source.dropped)]
+            cue_pts = None
+            released = False
+            while cue_pts is None or last - cue_pts < POST:
+                pts, received, image = checked_frame(source, last, shape)
+                last = pts
+                dx, dy, q = tracker.measure(image)
+                frames.append(Frame(pts, received, dx, dy, q, source.dropped))
+                if cue_pts is None and last - start >= PRE:
+                    if sum(f.quality >= .5 for f in frames) < .80 * len(frames):
+                        raise RuntimeError("背景の特徴が不足。壁や床の模様が左右にある構図でやり直してください。")
+                    if clock() - received > .20:
+                        raise RuntimeError("映像の処理が追いつきません。ほかの録画アプリを終了してください。")
+                    cue_pts = pts
+                    cue_mono = clock()
+                    tell(f"\033[1;32m  ▶ 押す  {number}/6　十字キー右を1回、約0.4秒で離す\033[0m")
+                elif cue_pts is not None and not released and last - cue_pts >= .85:
+                    tell("     離して待機")
+                    released = True
+            for f in frames:
+                f.t = f.pts - cue_pts
+                writer.writerow([trial, width, height, f.pts, f.received, cue_mono, f.t,
+                                 f.x, f.y, f.quality, f.dropped])
+            fp.flush()
+            result = assess(trial, frames, width)
+            readings.append(result)
+            groups.append(frames)
+            tell("     " + describe(result))
+    totals = group_summary(readings)
+    draw(folder, groups, LABELS, readings, totals, f"{width}×{height}")
+    lines = [f"D1 水平移動  {width}×{height}  映像PTS間隔中央値 {1000 * period:.2f}ms",
+             *map(describe, readings), *totals,
+             f"取得側の破棄 {source.dropped} 件  窓内最大PTS間隔 {max(r.gap for r in readings):.1f}ms",
+             "画面の背景移動から推定。各方向1回。Piの入力時刻・遅延は未計測。"]
+    (folder / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return lines
+
+
+def main():
+    parser = argparse.ArgumentParser(description="BU113のみで6回の水平移動を評価")
+    parser.add_argument("--live", action="store_true", required=True)
+    parser.parse_args()
+    import cv2
+    from capture import LiveCapture
+    from tracking import Tracker
+    cv2.setNumThreads(2)
+    print("[D1] BU113のゲーム映像のみを解析。動画・音声は保存しません。")
+    print("Piで --horizontal を起動。キャラを静止させ、模様のある壁や柱を画面左右に入れてください。")
+    input("プロコンを平置きし、十字キー右にはまだ触れず、MacのReturnキーで開始します。")
+    with LiveCapture() as source:
+        root = Path.home() / "pbm-gyro-logs"
+        root.mkdir(mode=0o700, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("d1-%Y%m%d-%H%M%S-"), dir=root))
+        print("[D1] 数値の保存先", folder)
+        lines = run(source, folder, Tracker, tell=lambda text: print(text, flush=True))
+    print("\n" + "\n".join(lines))
+    print("[D1] グラフ", folder / "report.html")
+    print("[D1] Pi側でCtrl+C。Piの番号と件数が一致するかも確認してください。")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("\n[D1] 中止。Pi側も十字キーを離しCtrl+C。")
+    except (OSError, ValueError, RuntimeError, ImportError, TimeoutError) as exc:
+        sys.exit(f"[D1] {exc}\nPi側も十字キーを離しCtrl+C。再試験は必ず1回目から。")

@@ -106,6 +106,27 @@ class Rules(unittest.TestCase):
                 x,y=(simulate(read_patterns()[k]) for k in (name,name[:-7]))
                 np.testing.assert_allclose(x['positions'],y['positions'].conj())
 
+    def test_line_timeline(self):
+        p = read_patterns()['line']
+        self.assertEqual((p['jump'], p['hold'], len(p['angles'])), (14, 2, 17))
+        self.assertEqual(p['angles'][14:], [-49., -49., 0.])
+        self.assertEqual(p['radii'][14:], [1., 1., 1.])
+
+    def test_line_all_timing_and_start_cases(self):
+        for gp, start in product(GEAR, ['max', '1.80', '1.60', '1.45']):
+            self.assertEqual(criteria('line', gp, start)[6:9], [10, 30, 50], (gp, start))
+
+    def test_line_and_perpendicular_do_not_have_identical_limits(self):
+        p = read_patterns()
+        straight = simulate(p['perpendicular'], start=1.8)
+        self.assertLessEqual(straight['age'], 10)
+        self.assertFalse(straight['success'])
+        self.assertTrue(simulate(p['line'], start=1.8)['success'])
+        # A nearly identical landing does not imply a narrower path.
+        a, b = (simulate(p[k]) for k in ('line', 'perpendicular'))
+        self.assertLess(abs(a['land_y']-b['land_y']), .1)
+        self.assertGreater(a['lateral'], b['lateral'])
+
     def test_straight_and_horizon(self):
         d=simulate(pattern([0]*11,0))
         self.assertFalse(d['success'])

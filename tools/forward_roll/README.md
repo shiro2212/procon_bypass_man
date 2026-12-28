@@ -2,7 +2,7 @@
 
 2026-12-28 ｜ 14式竹筒銃・乙、軽量級、イカニンジャなし。試し撃ち場・合意のあるプライベートマッチ向け。**Piの手動試験でY発動と3方式の切り替えを確認。[PBMの出力時間](RESULTS.md)を集計済み。通常起動では新機能は無効。**
 
-まず **short3** で左右のズレを確認し、次に **instant** を試す。short3 は全ギア共通で、準備13Fを使い、Bを3F保持する。instant は最初の出力でBを入れる。速度が足りないときや、浅い入力でも大きく飛び出す実装の場合は不利になる。実測後に選び直す。
+狭い足場での比較は **narrow** を選ぶ。上は今回の試験列 **line**、下は十分な助走で直進しやすかった **perpendicular**、左は発動しやすかった **short3**。入力列を指定しなければ従来の起動設定を維持する。line は実機未確認。
 
 | 読みたい内容 | 参照先 |
 |---|---|
@@ -52,21 +52,21 @@ USBをつなぎ、Switchで有線通信と本体のボタン割り当てを確�
 
 ```bash
 cd ~/pbm-zl-sneak
-bash examples/zl_sneak/roll_trial.sh layers 0 --stopped-only
+bash examples/zl_sneak/roll_trial.sh narrow 0 --stopped-only
 ```
 
-第1引数 `layers` は直近の実機候補3案、`methods` は方式別の3案を比較する。引数を省略したときの試験スクリプトの既定値は `layers`、GP0。通常のPBM起動では有効にならない。
+第1引数で比較する組を選ぶ。試験スクリプトの引数を省略したときの既定値は `layers`、GP0。通常のPBM起動では有効にならない。
 
-| レイヤー | `layers` | Y押下からのB入力予定 | `methods` |
-|---|---|---|---|
-| 上（起動時） | short3 | 13F後から3F | fixed（固定角度） |
-| 下 | instant | 最初の出力から2F | perpendicular（毎フレーム直角の事前計算列） |
-| 左 | short | 13F後から2F | short3（毎フレーム独立最適化） |
-| 右 | 補助なし | 手動 | 補助なし |
+| レイヤー | `narrow` | `narrow` のB予定 | `methods` | `layers` |
+|---|---|---|---|---|
+| 上（起動時） | line | 14F後から2F、−49° | fixed | short3 |
+| 下 | perpendicular | 13F後から2F、−45° | perpendicular | instant |
+| 左 | short3 | 13F後から3F、−58° | short3 | short |
+| 右 | 補助なし | 手動 | 補助なし | 補助なし |
 
 上・下・左は助走をそろえるため、3案比較中だけ同じスニーキング、98%解除、慣性キャンセルの設定を使う。単独パターンや校正、ロール無効時は従来の下・左レイヤーを維持する。表のFは60Hz換算の予定時間。Switch側の入力受付とは同期していない。
 
-第2引数はGP。0 / 3 / 6 / 10 / 20 / 29 / 30 / 57 に対応する。スクリプトが36方向の校正と手動版の重複起動を `--check` で検査する。`Forward roll OK ... virtual clock` は模擬再生の合格を示す。続く `--run --roll layers --roll-gp 0 --roll-log` で機器接続処理を終えると `ProconBypassMan::VERSION: 0.3.11` が表示される。接続タイムアウト後は待機したままになることがある。再試行の前に必ず前の端末で Ctrl+C を押して終了する。
+第2引数はGP。0 / 3 / 6 / 10 / 20 / 29 / 30 / 57 に対応する。スクリプトが36方向の校正と手動版の重複起動を `--check` で検査する。`Forward roll OK ... virtual clock` は模擬再生の合格を示す。上記コマンドでは続く `--run --roll narrow --roll-gp 0 --roll-log` で機器接続処理を終えると `ProconBypassMan::VERSION: 0.3.11` が表示される。接続タイムアウト後は待機したままになることがある。再試行の前に必ず前の端末で Ctrl+C を押して終了する。
 
 - `--stopped-only` は `sudo -n` で必要なRubyコマンドだけを実行する。認証が必要な場合は入力を求めず終了する。`--check` と `--run` の実行可否は個別に確認される。サービスが読み込まれ、`inactive` または `failed` で MainPID と ControlPID が両方0のときだけ手動版を起動する。サービスの停止・開始・失敗状態の解除は行わない。`failed` の原因は必要に応じて `systemctl status pbm.service --no-pager` で別途確認する。
 - `--stopped-only` を省くと、従来どおり稼働中のサービスを一時停止し、終了時に再開を試みる。sudoが認証を求めることがある。元が停止中なら開始しない。
@@ -77,11 +77,20 @@ bash examples/zl_sneak/roll_trial.sh layers 0 --stopped-only
 3. 最初は約1秒直進する。Lと全倒しを維持して**Yを1回押す**。Yを離しても入力列は最後まで続く。長押しや押したままのレイヤー変更では再発動しない。再実行にはYを離して押し直す。
 4. 物理R、ZR、B、両方の潜伏ボタンの解放、レイヤー切替などで中断する。手動射撃にはRを使う。ロール中は自動でRもZRも出さない。既存マクロ実行中やスニーキング固定中はロールを開始しない。
 5. 比較する場合は2秒以上空け、レイヤーを切り替えて同じ方向に泳ぐ。試験ログには実際に使ったパターン名が記録される。終了は Ctrl+C。
-6. 全パターンを順番に比べる場合は `bash examples/zl_sneak/roll_trial.sh probe8 0 --stopped-only` などで単独パターンを選ぶ。この場合だけ上レイヤーでLとZLを離して十字左右で切り替えられる。`auto` は上レイヤーで速度に応じて自動選択する。`layers`、`methods`、`auto` と `--roll-lab` の併用はできない。
+6. 全パターンを順番に比べる場合は `bash examples/zl_sneak/roll_trial.sh probe8 0 --stopped-only` などで単独パターンを選ぶ。この場合だけ上レイヤーでLとZLを離して十字左右で切り替えられる。`auto` は上レイヤーで速度に応じて自動選択する。`layers`、`methods`、`narrow`、`auto` と `--roll-lab` の併用はできない。
+
+### 狭い足場の比較
+
+起動時に `[ROLL] mode=narrow GP0`、上を選択すると `[ROLL] 上 / line` と表示される。前回の比較に戻すには Ctrl+C で終了し、最初の引数を `methods` にして再起動する。
+
+1. 広く塗った平地で床の線や継ぎ目に沿ってカメラを固定し、同じ方向へ泳ぐ。約1秒の助走で下と上を交互に各5回試す。Yに触れた後も同じ方向に全倒しを続ける。
+2. 下で失敗し始める短い助走にそろえ、同じ出発点と目印で下・上・左を各5回試す。順序は交代する。成功、通常ジャンプ、不発、PBM拒否を区別する。分母にはゲームに届いた試行とPBM拒否を混ぜない。
+3. B直前の横位置、ジャンプ後の最大のはみ出し、着地時の横位置を分けて見る。元の直線に対する左右を記録する。測れなければ左右と大小だけでもよい。最後に細い塗りで、踏み切る前にインクから出ていないかを見る。
+4. 記録用CSVはPCの `tools/forward_roll` から `python3 measure.py template --names line perpendicular short3 --repeat 5 --gp 0 --out narrow-gp0.csv` で生成できる。助走条件ごとにファイルを分ける。[測定手順](MEASURE.md)を参照。
 
 ### 3案の動きが同じに見える場合
 
-起動時の `[ROLL] mode=layers GP0` を確認する。スティックを中立にし、**物理ZR・ZL・マイナス（−）** を押したまま十字下を押し、全部離す。マイナスは左スティック近くの小さい「−」ボタン。肩のLを使った ZR＋ZL＋L＋十字下 では切り替わらない。端末に `[ROLL] 下 / instant` と出てから直進してYを押す。試験中は一部のボタンだけ押して十字を押すと、不足しているボタン名を表示する。
+`layers` を例に、起動時の `[ROLL] mode=layers GP0` を確認する。スティックを中立にし、**物理ZR・ZL・マイナス（−）** を押したまま十字下を押し、全部離す。マイナスは左スティック近くの小さい「−」ボタン。肩のLを使った ZR＋ZL＋L＋十字下 では切り替わらない。端末に `[ROLL] 下 / instant` と出てから直進してYを押す。試験中は一部のボタンだけ押して十字を押すと、不足しているボタン名を表示する。
 
 試験スクリプトは動作ごとにパターン名、B開始までの時間、B保持時間、最初のBと同時に出した相対角度、手動復帰までの時間を表示する。過去のログにも対応する。次のコマンドは最新の試験ログを読み、直近12件と全体の集計を表示する。sudoやPBMの再起動は不要。別のログを見るときは `summary` の後ろにログの絶対パスを指定する。
 
@@ -145,11 +154,21 @@ python3 physics.py grace_fast --start 1.6 --ref same
 python3 build_viewer.py
 ```
 
+今回の試験だけを再現するには次を使う。最初のコマンドは別ディレクトリに全列と探索記録を出力する。比較表はリポジトリ内の実際の入力列を読む。HTMLの離陸速度は初期表示で「常に最高速」を仮定する。詳細設定で「最高速×半径」に変更すると、特に short3 の着地の違いが分かる。
+
+```bash
+python3 narrow.py --out next-line
+cmp next-line/roll_patterns.json ../../examples/zl_sneak/roll_patterns.json
+python3 narrow_check.py
+python3 build_viewer.py --out PBM_Narrow_Lab.html
+```
+
 再探索と全表の再計算は次の通り。無指定の探索は作業ツリーの入力列と探索記録を更新するので、別候補だけを見るときは `--out next-experiment` を付ける。HTMLはネットワーク不要で動く。
 
 ```bash
 python3 optimize.py --jobs 3
 python3 evaluate.py
+python3 narrow_check.py
 python3 -m unittest discover -v
 python3 build_viewer.py
 ```

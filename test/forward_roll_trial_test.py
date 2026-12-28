@@ -72,7 +72,7 @@ esac''',
         assert commands == (['stop pbm.service', 'start pbm.service'] if change else []), detail
         pattern = pattern or 'layers'
         opts = f'--roll {pattern} --roll-gp 0'
-        if pattern not in ('auto', 'layers', 'methods'):
+        if pattern not in ('auto', 'layers', 'methods', 'narrow'):
             opts += ' --roll-lab'
         prefix = 'sudo ' + ('-n ' if guarded else '') + f'{base}/ruby examples/zl_sneak/app.rb '
         expected = [] if fault == 'lock' else [prefix + '--check ' + opts]
@@ -105,6 +105,8 @@ esac''',
     trial('failed', guarded=True, pattern='auto')
     trial('failed', guarded=True, pattern='layers')
     trial('failed', guarded=True, pattern='methods')
+    trial('failed', guarded=True, pattern='narrow')
+    trial('failed', guarded=True, pattern='line')
     trial('inactive', pattern=None)
 
     def report(*args, ok=True):

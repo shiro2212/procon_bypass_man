@@ -273,19 +273,19 @@ class RollReplay
     @console.closed = false
   end
 
-  def check_layer(layer, key, id, jump, hold)
+  def check_layer(layer, key, id, jump, hold, steps = jump + hold + 1)
     PBM::Procon.reset!
     packet(0, :zr, :zl, :minus, layer)
     check("prefix #{layer}", @shared["current_layer_key"] == layer.to_s)
     check("#{layer} normal Y", packet(10_000, :y).first == [:y])
     [20_000, 40_000, 60_000].each { |t| packet(t, key) }
     check("#{layer} #{key} L3 passthrough", packet(70_000, key, :thumbl) == [[key, :thumbl].sort, [1480, 0]])
-    (0..jump + hold + 1).each do |i|
+    (0..steps).each do |i|
       keys, xy = packet(80_000 + (i * 1_000_000 + 59) / 60, key, :y)
       expected = (jump...jump + hold).cover?(i) ? [:b, key] : [key]
-      event = i.zero? ? "start" : (i > jump + hold ? "done" : "play")
+      event = i.zero? ? "start" : (i == steps ? "done" : "play")
       check("#{layer} #{key} #{id} frame #{i}", keys == expected && last[3] == id && last[6] == event)
-      check("#{layer} full return", xy == [1480, 0]) if i >= jump + hold
+      check("#{layer} full return", xy == [1480, 0]) if i >= steps - 1
     end
     @shared["zl_sneak"] = { "locked" => true }
     packet(@time + 10_000, key, radius: 800)
@@ -300,7 +300,10 @@ class RollReplay
 
   def layer_replays(path)
     previous = ZlForwardRoll.current
+    line = JSON.parse(File.read(path)).fetch("patterns").fetch("line")
     mappings = {
+      "narrow" => { up: ["line", line.fetch("jump"), line.fetch("hold"), line.fetch("angles").size],
+                    down: ["perpendicular", 13, 2], left: ["short3", 13, 3] },
       "methods" => { up: ["fixed", 20, 2], down: ["perpendicular", 13, 2], left: ["short3", 13, 3] },
       "layers" => { up: ["short3", 13, 3], down: ["instant", 0, 2], left: ["short", 13, 2] }
     }
@@ -311,6 +314,10 @@ class RollReplay
       mapping.each do |layer, pattern|
         [:l, :zl].each { |key| check_layer(layer, key, *pattern) }
       end
+      PBM::Procon.reset!
+      packet(0, :zr, :zl, :minus, :right)
+      [10_000, 30_000, 50_000].each { |t| packet(t, :l) }
+      check("#{mode} right manual", packet(60_000, :l, :y) == [[:l, :y], [1480, 0]] && last[3] == "off")
     end
 
     # The physical L shoulder is not the minus modifier. Keep all original
@@ -360,7 +367,7 @@ class RollReplay
   end
 
   def invalid
-    %w[layers methods].each do |mode|
+    %w[layers methods narrow].each do |mode|
       begin
         select(mode, path: File.join(DIR, "roll_patterns.json"), lab: true)
         raise "accepted #{mode} with lab"

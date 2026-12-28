@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>前イカロールの軌跡比較 | PBM Motion Study 04</title>
+<title>前イカロールの軌跡比較 | PBM Motion Study 05</title>
 <style>
 :root{color-scheme:light;--ink:#162539;--muted:#576b7c;--line:#dbe3e9;--green:#006d61;--pale:#e2f6f0;--navy:#122137;--mono:"SF Mono",Menlo,Consolas,monospace}
 *{box-sizing:border-box}
@@ -96,8 +96,8 @@ td.fail{color:#9e4021}
 <body>
 <main>
 <header>
- <div><div class="eyebrow">PBM &nbsp; / &nbsp; MOTION STUDY &nbsp; 04</div><h1>前イカロールの軌跡比較</h1></div>
- <nav><span class="tag">実機未検証</span><button id="reset">初期設定</button></nav>
+ <div><div class="eyebrow">PBM &nbsp; / &nbsp; MOTION STUDY &nbsp; 05</div><h1>前イカロールの軌跡比較</h1></div>
+ <nav><span class="tag">軌跡は仮説</span><button id="reset">初期設定</button></nav>
 </header>
 <form id="setup" class="card">
  <div class="fields">
@@ -125,6 +125,7 @@ td.fail{color:#9e4021}
   </div>
   <p class="note">猶予は上限を含みます。0で直前のみ、9で10F目を除外。手動初速は選んだギアの最高速まで。「全ての再生列」は旧PBMと時間制御の入力列に同じ送信周期を適用。毎F直角の理想値は常に同期とします。</p>
  </details>
+ <p class="note" id="narrowNote">狭い足場の比較では、◇ B直前の横位置と ○ 着地時の横位置を分けて見てください。初速を 1.800 に下げると助走が短い場合を試せます。離陸速度の仮定は上の詳細設定で切り替えられます。</p>
 </form>
 <div class="stage">
  <article class="card">
@@ -175,7 +176,7 @@ td.fail{color:#9e4021}
  <div class="line"><h2>各方式の予測値</h2><button id="export">全FをCSV保存</button></div>
  <p class="note">方式名で詳細を切り替え、チェックで軌跡を表示。前進差は通常のイカダッシュとの差です。</p>
  <div class="scroll"><table>
-  <thead><tr><th>表示 / 方式</th><th>判定</th><th>B入力</th><th>角度差</th><th>直前速さ</th><th>60F 前進</th><th>前進差</th><th>最大 |Y|</th><th>着地 Y</th><th>着地速さ</th></tr></thead>
+  <thead><tr><th>表示 / 方式</th><th>判定</th><th>B入力</th><th>角度差</th><th>直前速さ</th><th>60F 前進</th><th>前進差</th><th>B直前 Y</th><th>着地 Y</th><th>最大 |Y|</th><th>着地速さ</th></tr></thead>
   <tbody id="scores"></tbody>
  </table></div>
  <p class="note">位置は DU、速さは DU/F。着地は成立時のみ表示します。条件不足のときは地上移動を続けた場合の試算です。通常ジャンプの軌道は含みません。</p>
@@ -185,7 +186,7 @@ td.fail{color:#9e4021}
  <p>竹乙・イカニンジャなし、平地の自インク上でカメラを固定し、初回の床ロールを試算します。0Fが入力前で1F目が最初の入力です。Bが18F目なら17Fの準備後、約283msでBを入力します。アーマー開始とゲーム側の遅延は未計測です。</p>
  <p>速度が1.45 DU/F以上なら適格とし、既定では最後の適格時点を毎回更新します。「初回のみ」では最初の連続した適格区間と現在の速度だけを候補にします。「前歴を補完」を指定すると、その数のサンプルを初速のまま直進していたと仮定して履歴に加えます。既定は0です。猶予は直前の速度サンプルから数え、角度の参照は直前・最後の適格・窓内の最高速（同率なら最新）・平均ベクトル・同一時点での両立を切り替えられます。窓は直前と指定F前の両端を含みます。同一時点方式は両方の窓内で速度も満たすサンプルに限定し、最も角度差の大きいものを表示します。</p>
  <p>入力半径が0.15未満なら中立とし、毎F 0.1 DU/F減速します。加算式は入力方向に0.1×半径を加えて最高速で制限。追従式は入力方向の最高速×半径を目標に、毎F最大0.1 DU/Fだけ速度ベクトルを近づけます。直前または参照ベクトルの速さが0.05 DU/F未満のときは方向不定として不成立にします。</p>
- <p>既定では成立時にB入力を含む22Fを仮の空中区間とし、最初はB方向へ最高速×半径で飛び、その後は入力目標に毎F最大0.20 DU/Fで追従すると仮定します。入力列の後は前方へ全倒しを想定。成立は選んだ仮説の計算結果です。実機での成功率や着地保証は表しません。</p>
+ <p>成立時はB入力を含む22Fを仮の空中区間とします。離陸時の速さは最高速または最高速×半径を選べます。方向はB入力と同じとし、その後は入力目標に毎F最大0.20 DU/Fで追従すると仮定します。入力列の後は前方へ全倒しを想定。成立は選んだ仮説の計算結果です。実機での成功率や着地保証は表しません。</p>
  <p>毎F直角の理想値は実速度の向きに毎F 90°を加え、準備時間とB以降は事前計算列と同じです。旧PBMは＋90°を11回、その後−30°＋Bを2回送信。初回読取から1/60秒間隔で直近の送信を標本化しています。既定ではその他の方式は各入力が想定どおり1Fずつ読まれた場合です。「全ての再生列」では各読取時点で直近の送信時刻から入力列の添字を求めます。送信間隔は一定で、処理の遅れや欠落は含みません。「猶予試験」の名はGP0の最高速から開始した場合の経過Fです。「準備のずれ」は旧PBM以外で準備列の末尾を削るか、最後の準備角を繰り返します。準備がなく遅れる場合は0°です。</p>
  <p>画面の余白にフォーカスがあるとき、スペースで再生・停止、左右キーで1Fずつ移動できます。軌跡上を選ぶと、選択中の方式で近い位置のFに移動します。</p>
 </details>
@@ -199,7 +200,7 @@ const $=id=>document.getElementById(id), RAD=Math.PI/180, EPS=1e-10, N=60, AIR=2
 const fmt=(v,k=2)=>Number.isFinite(v)?v.toFixed(k):"—", deg=v=>v==null?"—":fmt(v,1)+"°";
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const wrap=a=>a>=-180&&a<=180?a:((a+180)%360+360)%360-180;
-const labels={short3:"短時間・Bを3F保持",short56:"独立・短時間（旧）",fixed56:"固定角・比較用",grace_fast:"猶予活用・短時間",instant:"即時・半径に余裕",common:"独立・共通",free:"角度制限なし",low:"低速用",mid:"中速用",grace:"猶予活用",previous:"前回の候補",snap:"即時B",short:"独立・短時間",fixed:"固定角",perpendicular:"直角・事前列"};
+const labels={line:"直角方式に寄せた試験列",short3:"短時間・Bを3F保持",short56:"独立・短時間（旧）",fixed56:"固定角・比較用",grace_fast:"猶予活用・短時間",instant:"即時・半径に余裕",common:"独立・共通",free:"角度制限なし",low:"低速用",mid:"中速用",grace:"猶予活用",previous:"前回の候補",snap:"即時B",short:"独立・短時間",fixed:"固定角",perpendicular:"直角・事前列"};
 function title(id){
  if(labels[id])return labels[id];
  if(id.endsWith("_mirror"))return title(id.slice(0,-7))+"（鏡像）";
@@ -220,7 +221,9 @@ function options(select,values,initial){
  select.value=initial;
 }
 options($("gear"),Object.entries(gear).map(([g,v])=>[g,"GP"+g+"　"+fmt(v,3)]),"0");
-options($("pattern"),Object.keys(patterns).map(id=>[id,title(id)===id?id:title(id)+" · "+id]),"short3");
+const initial=patterns.line?"line":"short3";
+$("narrowNote").hidden=!patterns.line;
+options($("pattern"),Object.keys(patterns).map(id=>[id,title(id)===id?id:title(id)+" · "+id]),initial);
 function settings(){
  for(const e of document.querySelectorAll("#setup input")){
   let v=clamp(e.value===""?+e.defaultValue:+e.value,+e.min,+e.max);
@@ -312,13 +315,18 @@ function trace(mode,p,c){
 }
 
 const tracks=[
- ["dash","イカダッシュ","#b3c6dd"],["old","旧PBM","#ffac6d"],
+ ["dash","イカダッシュ","#b3c6dd"],
+ ...(patterns.line?[["line","上 · line","#ffce66"]]:[]),
+ ["perpendicular",patterns.line?"下 · perpendicular":"直角・事前列","#f79191"],
+ ["short3",patterns.line?"左 · short3":"短時間・Bを3F保持","#54efd0"],
+ ["old","旧PBM","#ffac6d"],
  ["fixed","固定角","#fc8fb8"],["ideal","毎F直角・理想","#79bcff"],
- ["perpendicular","直角・事前列","#f79191"],["previous","前回の候補","#c5a7ff"],
+ ["previous","前回の候補","#c5a7ff"],
  ["common","独立・共通","#ffe991"],["free","角度制限なし","#82c894"],
- ["instant","即時・半径に余裕","#f3abf8"],["short","短時間・Bを2F保持","#6fbfee"],["short3","短時間・Bを3F保持","#54efd0"],["pick","比較列","#fcfd9f"]
+ ["instant","即時・半径に余裕","#f3abf8"],["short","短時間・Bを2F保持","#6fbfee"],["pick","比較列","#fcfd9f"]
 ];
-let focus="short3",hidden=new Set(["common","perpendicular","short","free"]),series,config,at=0;
+const startHidden=patterns.line?["common","old","ideal","fixed","previous","instant","short","free"]:["common","perpendicular","short","free"];
+let focus=initial,hidden=new Set(startHidden),series,config,at=0;
 let raf=null,playing=false,projection=null,zoom=false;
 function calculate(){
  config=settings();
@@ -371,7 +379,7 @@ function table(){
   badge.className=s.land!==null?"pass":s.key!=="dash"?"fail":"";
   const x=s.frames[N].x;
   for(const val of [j?j.f+"F":"—",j?deg(j.test.gap):"—",j?fmt(j.v.speed,3):"—",fmt(x),
-          fmt(x-series.dash.frames[N].x),fmt(s.peak),land?fmt(land.y):"—",land?fmt(land.out.speed,3):"—"]){
+          fmt(x-series.dash.frames[N].x),j?fmt(s.frames[s.jump-1].y):"—",land?fmt(land.y):"—",fmt(s.peak),land?fmt(land.out.speed,3):"—"]){
    tr.insertCell().textContent=val;
   }
   rows.append(tr);
@@ -516,7 +524,10 @@ function play(){
 function seek(n){pause();frame(n)}
 function reset(){
  pause();zoom=false;$("setup").reset();$("rate").value="0.25";
- focus="short3";hidden=new Set(["common","perpendicular","short","free"]);calculate();at=series.short3.jump??0;paint();
+ focus=initial;hidden=new Set(startHidden);
+ $("pattern").value=initial;
+ if(patterns.line)$("launch").value="full";
+ calculate();at=series[focus].jump??0;paint();
 }
 $("setup").onsubmit=e=>e.preventDefault();
 $("setup").onchange=e=>{

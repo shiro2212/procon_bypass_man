@@ -20,7 +20,7 @@ parser = OptionParser.new do |o|
   o.on("--tune-fine", "Include the 8 intermediate directions") { actions << :fine }
   o.on("--fixed") { ENV["PBM_ZL_SNEAK_FIXED"] = "1" }
   o.on("--trace") { trace = true }
-  o.on("--roll NAME", "Forward roll on Y with L or ZL (layers, methods, auto or pattern ID)") { |v| roll_name = v }
+  o.on("--roll NAME", "Forward roll on Y with L or ZL (layers, methods, narrow, auto or pattern ID)") { |v| roll_name = v }
   o.on("--roll-gp GP", "Swim Speed Up GP for speed estimation (default 0)") do |v|
     abort "GP は整数で指定してください。" unless /\A[0-9]+\z/.match?(v)
     roll_gp = v.to_i

@@ -31,7 +31,10 @@ gp=${2:-0}
 priv=(sudo)
 if [[ ${3:-} == --stopped-only ]]; then priv+=(-n); fi
 options=(--roll "$id" --roll-gp "$gp")
-if [[ $id != auto && $id != layers && $id != methods ]]; then options+=(--roll-lab); fi
+case $id in
+  auto|layers|methods|narrow) ;;
+  *) options+=(--roll-lab) ;;
+esac
 "$ruby" -v
 "$ruby" test/forward_roll_test.rb
 exec 9>"$HOME/.pbm-zl-deploy.lock"

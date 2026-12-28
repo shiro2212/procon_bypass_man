@@ -12,7 +12,8 @@ class ZlForwardRoll
   TRIGGER = :y
   LAYER_SETS = {
     "layers" => { up: "short3", down: "instant", left: "short" }.freeze,
-    "methods" => { up: "fixed", down: "perpendicular", left: "short3" }.freeze
+    "methods" => { up: "fixed", down: "perpendicular", left: "short3" }.freeze,
+    "narrow" => { up: "line", down: "perpendicular", left: "short3" }.freeze
   }.freeze
   LAYER_LABELS = { up: "上", down: "下", left: "左", right: "右" }.freeze
   Direction = Struct.new(:relative_x, :relative_y)
@@ -61,7 +62,7 @@ class ZlForwardRoll
       raise ArgumentError, "auto と --roll-lab は併用できません。" if lab
       %W[low mid gp#{gp}].each { |id| @patterns.fetch(id) }
     elsif !@patterns.key?(name)
-      raise ArgumentError, "不明なパターン。layers, methods, auto または #{@names.join(', ')}"
+      raise ArgumentError, "不明なパターン。#{LAYER_SETS.keys.join(', ')}, auto または #{@names.join(', ')}"
     end
   end
 

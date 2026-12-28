@@ -226,7 +226,7 @@ def replay(folder):
                 or data.get("gate_test") != 1 or "shadow_px" not in data):
             raise ValueError("起動時のUSB異常の初回確認と終了集計が一致しません。")
     rows = analyze(groups,size[0],data,cues)
-    if ("trim_step_px" in data or "step_checks" in data) and "trim_pairs" not in data:
+    if ("trim_cross" in data or "trim_step_px" in data or "step_checks" in data) and "trim_pairs" not in data:
         raise ValueError("相対目標は比較試験に限定しています。")
     if "trim_pairs" in data and "trim_test" not in data:
         raise ValueError("微調整の比較試験形式が不正です。")
@@ -234,6 +234,9 @@ def replay(folder):
         if size != (1920,1080) or data.get("gate_test")!=1 or "targets_px" in data:
             raise ValueError("追加補正の記録形式を確認してください。")
         trim = target_module("trim")
+        if "trim_cross" in data:
+            return target_module("cross").score(rows,data,groups,bounds,target_module("shadow"),
+                                                target_module("gate"),trim,target_module("pairs"))
         if "trim_pairs" in data:
             return target_module("pairs").score(rows,data,groups,bounds,
                                                 target_module("shadow"),target_module("gate"),trim)
@@ -268,7 +271,10 @@ def save(folder, data):
         columns, name = STOP_COLUMNS, "stops.csv"
     if "trim_test" in data:
         columns, name = target_module("trim").COLUMNS, "trim.csv"
-        if "trim_pairs" in data:
+        if "trim_cross" in data:
+            columns += target_module("cross").EXTRA
+            name = "cross.csv"
+        elif "trim_pairs" in data:
             columns += target_module("pairs").EXTRA
             name = "pairs.csv"
             if "trim_step_px" in data:
@@ -285,13 +291,17 @@ def save(folder, data):
 
 def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
             taps=False, require_clean=False, targets=False, shadow=False, gate_test=False, trim_test=False,
-            trim_pairs=False, trim_step=False):
-    if sum((trim_pairs,trim_test,trim_step))>1:
+            trim_pairs=False, trim_step=False, trim_cross=False):
+    if sum((trim_pairs,trim_test,trim_step,trim_cross))>1:
         raise ValueError("微調整と比較試験は同時指定できません。")
+    cross = target_module("cross") if trim_cross else None
+    trim_step = trim_step or trim_cross
     trim_pairs = trim_pairs or trim_step
     paired = target_module("pairs") if trim_pairs else None
     enabled = paired.STEP_ACTIVE if trim_step else paired.ACTIVE if paired else ()
     offsets = paired.OFFSETS if trim_step else None
+    if cross:
+        enabled,offsets=cross.ACTIVE,cross.OFFSETS
     step_checks = {}
     trim_test = trim_pairs or trim_test
     if trim_test and (gate_test or shadow or targets or taps):
@@ -418,6 +428,8 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
                 data["trim_pairs"] = list(enabled)
                 if trim_step:
                     data.update(trim_step_px=list(offsets),step_checks=step_checks)
+                    if trim_cross:
+                        data["trim_cross"]=1
     return save(folder,data)
 
 
@@ -429,6 +441,7 @@ def main():
     mode.add_argument("--replay",type=Path)
     parser.add_argument("--ssh",metavar="USER@HOST")
     style=parser.add_mutually_exclusive_group()
+    style.add_argument("--trim-cross",action="store_true",help="試し撃ち限定。12回すべてで順方向または逆方向に1件まで追加を許可")
     style.add_argument("--trim-step",action="store_true",help="試し撃ち限定。初回静止位置から±10pxの対比較、追加はGZ±60の1レポートまで")
     style.add_argument("--trim-pairs",action="store_true",help="試し撃ち限定。6組の対比較、片方で最大1レポートの追加を許可")
     style.add_argument("--trim-test",action="store_true",help="D2 試し撃ちのみ。保持中にGZ絶対値60を最大1レポート追加")
@@ -441,6 +454,8 @@ def main():
     args=parser.parse_args()
     if args.require_clean and not args.live:
         parser.error("--require-clean は --live でのみ指定できます。")
+    if args.trim_cross and not args.live:
+        parser.error("--trim-cross は --live でのみ指定できます。")
     if args.trim_step and not args.live:
         parser.error("--trim-step は --live でのみ指定できます。")
     if args.trim_pairs and not args.live:
@@ -462,7 +477,7 @@ def main():
         return
     if not args.ssh:
         parser.error("--ssh でいつもの接続先を指定してください。")
-    if args.trim_test or args.trim_pairs or args.trim_step:
+    if args.trim_test or args.trim_pairs or args.trim_step or args.trim_cross:
         print("[D2] 試し撃ち・感度＋4専用。水平移動後、十字右を保持中に限りGZ±60を最大1レポート実際に追加します。")
     if args.gate_test:
         print("[D2] 試し撃ち専用。Piに方向候補と期限を送ります。追加の操作は出しません。")
@@ -475,12 +490,14 @@ def main():
         from adaptive import AdaptiveTracker
         from capture import LiveCapture
         cv2.setNumThreads(2)
-        if args.trim_test or args.trim_pairs or args.trim_step:
+        if args.trim_test or args.trim_pairs or args.trim_step or args.trim_cross:
             print("[D2] Piで --trim-test を起動。平置きで「水平6回。次は 1/6」の案内を待ちます。")
         elif args.gate_test:
             print("[D2] Piで更新版 --gate-test を新規起動。平置きで「水平6回。次は 1/6」が出るまで待ちます。")
         else:
             print("Piで --horizontal を新規起動。2秒静置し「水平6回。次は 1/6」を待ちます。")
+        if args.trim_cross:
+            print("[D2] 初回と同じ向き・逆向きを各6回。12回とも追加対象。手順は全て十字右です。")
         if args.trim_step:
             print("[D2] 初回移動が止まった位置から左右10pxの仮目標。6組で追加あり・なしを比較します。")
         if args.trim_pairs:
@@ -502,7 +519,7 @@ def main():
         lines=capture(link,folder,LiveCapture(),AdaptiveTracker,lambda s: print(s,flush=True),
                       taps=args.tap,require_clean=args.require_clean,targets=args.targets,shadow=args.shadow,
                       gate_test=args.gate_test,trim_test=args.trim_test,trim_pairs=args.trim_pairs,
-                      trim_step=args.trim_step)
+                      trim_step=args.trim_step,trim_cross=args.trim_cross)
     print(*lines,sep="\n")
     print("時刻照合終了。十字キーを離してPiでCtrl+C、終了集計を確認してください。")
 

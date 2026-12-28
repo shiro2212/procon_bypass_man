@@ -35,7 +35,7 @@ def endpoint(fs,guess):
     return median(tail)
 
 
-def score(rows,data,groups,bounds,model,gate,*,comparison=None,offsets=None):
+def score(rows,data,groups,bounds,model,gate,*,comparison=None,offsets=None,verified=None):
     plan = model.PLAN if comparison is None else comparison
     guesses,acks,sent = data["observations"],data["acks"],data["forward"]
     if (data.get("trim_test")!=1 or data["version"]!=2 or data["prime"]
@@ -95,6 +95,10 @@ def score(rows,data,groups,bounds,model,gate,*,comparison=None,offsets=None):
                 if not (rec["frame"]<=lo<=hi<=rec["frame"]+.050 and hi-lo<=.004
                         and item["trim_until_neutral_ms"]<=50):
                     raise ValueError("追加または停止時刻が不確実")
+            # A later tracking failure may invalidate only the terminal
+            # result. A short-window score still requires full input checks.
+            if verified is not None and adjusted:
+                verified.add(key)
             # Apply exactly the same video checks to both arms of a pair.
             if adjusted or comparison is not None:
                 end=endpoint(f,rec)

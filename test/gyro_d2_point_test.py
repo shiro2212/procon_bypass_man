@@ -94,6 +94,25 @@ class Rig:
 
 
 class TestPoint(unittest.TestCase):
+    def test_interrupted_diagonal_keeps_first_stop_and_never_scores(self):
+        rig = Rig((32, -29))
+        self.assertEqual(rig.shot.command, (6, -171, 6, -121))
+        original = rig.status
+        def status():
+            s = original()
+            if rig.time-rig.first >= .14:
+                s.update(state="aborted", abort_seq=1317, abort_event="point_stop")
+            return s
+        rig.status = status
+        with self.assertRaisesRegex(ValueError, "#1317 point_stop.*横6件 縦6件.*未判定"):
+            rig.run()
+        self.assertFalse(rig.log["complete"])
+        self.assertEqual(rig.log["pi_abort"]["abort_seq"],1317)
+        self.assertEqual(rig.log["rows"][-1][3], "HOLD")
+        self.assertLess(rig.calls[-1][0],rig.time)
+        with self.assertRaises(ValueError):
+            point.replay(rig.log)
+
     def test_live_algorithm_on_synthetic_1080p_views(self):
         cv2.setNumThreads(2)
         for target in ((30,-19),(-30,16)):

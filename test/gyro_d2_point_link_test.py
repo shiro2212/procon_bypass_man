@@ -60,6 +60,26 @@ def logrow(i, event="idle", button=0):
 
 
 class PointLinkTest(unittest.TestCase):
+    def test_wait_before_click_does_not_consume_a_fresh_frames_budget(self):
+        # Both clocks have the same rate here. Pi -> Mac transit is 0.7ms.
+        initial = (1_000_000_000, 2_000_600_000, 2_000_700_000, 1_001_400_000)
+        new = pl._lease_probe(initial, initial, 22_000_000_000, 21_000_700_000)
+        # At +20s, a permit based on the first probe alone has lost 5ms.
+        self.assertLess(pl._deadline(initial, 21.), 22_045_000)
+        self.assertGreater(pl._deadline(new, 21.), 22_049_000)
+        self.assertLess(pl._deadline(new, 21.), 22_050_000)
+        lag = pl._lease_probe(initial, new, 22_016_000_000, 21_025_000_000)
+        self.assertEqual(lag, new)
+        for stamp in (True, None, 0, 22_020_000_000):
+            with self.assertRaises(pl.PointError):
+                pl._lease_probe(initial, new, stamp, 21_001_000_000)
+        # A video timestamp is the origin even when the reply is newer.
+        for rate in (.9998, 1., 1.0002):
+            for delay in (.0001, .009, .025):
+                pi = int((2 + 20*rate)*1e9)
+                bound = pl._lease_probe(initial, initial, pi, round((21+delay)*1e9))
+                self.assertLess(pl._deadline(bound, 21.), (2 + 20.05*rate)*1e6)
+
     def test_bounds(self):
         self.assertTrue(pl._valid(9999, 12, 160, 0, 0, -60))
         for p in [(True,6,60,0,0,0), (0,3,60,0,0,0), (1,3,200,6,161,0),
@@ -94,8 +114,10 @@ class PointLinkTest(unittest.TestCase):
             r = pl._Reader(log)
             log.write(row)
             if b"point_stop" in row:
+                log.write(logrow(3, "held", 4))
                 r.scan()
                 self.assertEqual(r.s["state"], "aborted")
+                self.assertEqual((r.s["abort_seq"],r.s["abort_event"]), (2,"point_stop"))
             else:
                 with self.assertRaises(ValueError):
                     r.scan()
@@ -224,6 +246,8 @@ _serve(log.parent)
                 s = wait()
                 if s["state"] == "aborted":
                     self.assertEqual(mode, "expiry")
+                    self.assertEqual(s["abort_event"], "point_stop")
+                    self.assertGreater(s["abort_seq"], 2)
                     self.assertLessEqual(s["x"], 6)
                     return
             self.assertEqual((s["state"],s["x"],s["y"]), ("hold",plan[0],plan[2]))

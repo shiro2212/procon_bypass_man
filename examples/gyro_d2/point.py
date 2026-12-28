@@ -160,6 +160,9 @@ def drive(source, link, shot, tracker_factory, ui, log, clock=time.monotonic, te
                    0. if tracker.check_px is None else float(tracker.check_px))
         status = link.status()
         now = clock()
+        if status["state"] == "aborted":
+            # Keep the rejected status separate from accepted decision rows.
+            log["pi_abort"] = status.copy()
         label, pulse = shot.update(f, status, now)
         log['rows'].append((list(vars(f).values()),status,now,label,pulse))
         _check_drops(source, baseline, capture)

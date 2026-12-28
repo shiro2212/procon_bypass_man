@@ -51,6 +51,9 @@ class _Pipe(pi.GatePipe):
 
 class _Reader:
     """Runs on the Pi. Return counts and event times, never raw input."""
+    ABORT_EVENTS = ("point_stop", "manual", "conflict", "imu", "gap", "stale",
+                    "fault", "format", "held", "idle", "release", "other")
+
     def __init__(self, stream):
         self.cursor = c = pi.HeldReader(stream, gate=True, trim=True)
         initial = pi.extract(stream, initial=True, stops=True, gate=True, trim=True, cursor=c)
@@ -106,7 +109,10 @@ class _Reader:
                     if row[7] == "release" and not raw[5] & 4 and s["state"] in ("active", "hold"):
                         s.update(state="release", release=write)
                     elif row[7] != "idle" or raw[5] & 4 or s["state"] in ("active", "hold"):
-                        s.update(state="aborted")
+                        # Preserve only the first cause, even if this scan also
+                        # sees subsequent held/idle reports. Never echo CSV text.
+                        event = row[7] if row[7] in self.ABORT_EVENTS else "other"
+                        s.update(state="aborted", abort_event=event, abort_seq=c.seq+1)
             c.offset, c.seq = offset, c.seq + 1
             c.last_read, c.last_write = read, write
             self.s["seen"] = write
@@ -183,7 +189,9 @@ def _serve(root=None):
         while True:
             reader.scan()
             pi._need(0 <= now()-reader.cursor.last_read <= 50000, "Piの入力更新が停止しています。")
-            reply(reader.s)
+            # Timestamp the response on the Pi. This is a clock bound only,
+            # never a new controller sample or permission to send a command.
+            reply(dict(reader.s, reply_ns=time.monotonic_ns()))
             if not select.select([0], [], [], .020)[0]:
                 continue
             part = os.read(0, 1024)
@@ -224,6 +232,23 @@ def _deadline(probe, received):
     return int(pi_send / 1000 + elapsed * 999750) - 4
 
 
+def _lease_probe(initial, previous, pi_ns, mac_ns):
+    """Tighten only the one-sided bound. Keep the original session lifetime.
+
+    Each Pi reply necessarily preceded its receipt by the Mac. Discard the
+    extra transit slack only if this gives a better bound than the old one.
+    A slow or queued reply cannot shorten an existing clock bound.
+    """
+    sent, pi_received, pi_sent, received = initial
+    if (type(pi_ns) is not int or mac_ns < received or pi_ns < pi_sent or
+            pi_ns > pi_received + (mac_ns-sent)*1.00025 + 4000):
+        raise PointError("Piの応答時刻が初回の時計照合と矛盾しています。")
+    _, _, before_pi, before_mac = previous
+    if pi_ns-before_pi > (mac_ns-before_mac)*.99975:
+        return (None, None, pi_ns, mac_ns)
+    return previous
+
+
 class PointLink:
     def __init__(self, host):
         try:
@@ -234,6 +259,7 @@ class PointLink:
         self.link = latency_link.Link(argv)
         self.opened = False
         self.probe = self.latest = self.plan = None
+        self.lease_probe = None
         self.buf = b""
         self.trim = self.last_frame = 0
 
@@ -256,7 +282,7 @@ class PointLink:
                 raise PointError("接続状態を確認してください。")
             rows = self.link.probes(12)
             self.rtt_ms = clock_bounds.preflight(rows)
-            self.probe = min(rows, key=lambda r: r[3]-r[0])
+            self.lease_probe = self.probe = min(rows, key=lambda r: r[3]-r[0])
             a,b,c,d = self.probe
             self.offset = (a-b+d-c)/2e9
             p = self.link.process
@@ -285,14 +311,24 @@ class PointLink:
                 break
             if not part:
                 raise PointError("Piとの通信が停止しました。")
+            mac_ns = round(time.monotonic() * 1e9)
             self.buf += part
             while b"\n" in self.buf:
                 packet, self.buf = self.buf.split(b"\n", 1)
                 msg = json.loads(packet)
                 if isinstance(msg, dict) and "error" in msg:
                     raise PointError(str(msg["error"])[:160])
+                if isinstance(msg, dict) and "reply_ns" in msg:
+                    self.lease_probe = _lease_probe(self.probe, self.lease_probe,
+                                                    msg.pop("reply_ns"), mac_ns)
                 times = ("first", "last", "stop", "release", "trim_time", "seen")
-                if (not isinstance(msg, dict) or set(msg) != {"id","state","startup","x","y","trim",*times}
+                keys = {"id","state","startup","x","y","trim",*times}
+                if isinstance(msg, dict) and msg.get("state") == "aborted":
+                    keys.update(("abort_event","abort_seq"))
+                    if (msg.get("abort_event") not in _Reader.ABORT_EVENTS
+                            or type(msg.get("abort_seq")) is not int or msg["abort_seq"] < 1):
+                        raise PointError("Piの中断理由が不正です。")
+                if (not isinstance(msg, dict) or set(msg) != keys
                         or msg["state"] not in ("idle","active","hold","release","aborted")
                         or any(type(msg[k]) is not int for k in ("id","startup","x","y","trim","seen"))
                         or not 0 <= msg["startup"] <= 3 or msg["trim"] not in (-60, 0, 60)
@@ -306,6 +342,8 @@ class PointLink:
                     if (msg["startup"] != old["startup"] or msg["id"] < old["id"]
                             or msg["x"] < old["x"] or msg["y"] < old["y"]
                             or (old["state"] in ("release", "aborted") and old["state"] != msg["state"])
+                            or (old["state"] == "aborted" and any(
+                                old[k] != msg[k] for k in ("abort_seq","abort_event")))
                             or any(old[k] is not None and old[k] != msg[k]
                                    for k in ("first", "stop", "release", "trim_time"))):
                         raise PointError("Piの試行状態が逆行しました。")
@@ -355,7 +393,7 @@ class PointLink:
                 or received <= self.last_frame):
             return False
         self.last_frame = received
-        expiry = _deadline(self.probe, received)
+        expiry = _deadline(self.lease_probe, received)
         packet = f"P1 {index} {expiry} {nx} {gz} {ny} {gy} {trim}\n".encode("ascii")
         try:
             if os.write(self.link.process.stdin.fileno(), packet) != len(packet):

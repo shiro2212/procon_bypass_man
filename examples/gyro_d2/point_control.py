@@ -59,9 +59,22 @@ class Shot:
             raise ValueError("試験終了済みです。")
         check_frame(f, self.frames[-1] if self.frames else None, now)
         state = status['state']
-        if (not -.005 <= status["age"] <= .100 or state not in ('idle','active','hold','release')
-                or status['id'] != (0 if state == 'idle' else 1)):
-            raise ValueError("Piの入力が中断したか、押下状態が古くなりました。")
+        if state == "aborted":
+            event = status.get("abort_event", "other")
+            reason = {
+                "point_stop": "操作許可の期限や新しい入力などにより補正を停止",
+                "manual": "手動操作または平置き条件の変化を検出",
+                "conflict": "ボタンや操作設定の競合を検出",
+                "imu": "センサー値の異常または変更を検出",
+                "gap": "コントローラーの受信間隔が範囲外",
+                "stale": "コントローラー入力の遅れや重複を検出",
+            }.get(event, "入力の中断を検出")
+            raise ValueError(f"Pi #{status.get('abort_seq','?')} {event}　{reason}。"
+                             f"初回書込 横{status.get('x',0)}件 縦{status.get('y',0)}件。到達は未判定です。")
+        if not -.005 <= status["age"] <= .100:
+            raise ValueError("Piの押下状態の時刻が範囲外です。")
+        if state not in ('idle','active','hold','release') or status['id'] != (0 if state == 'idle' else 1):
+            raise ValueError("Piの試行番号または状態が不正です。")
         if state == 'idle' and self.first is not None:
             raise ValueError("Piの試行が変わりました。")
         if self.cue is None:

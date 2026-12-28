@@ -1,0 +1,103 @@
+"""Short-baseline screen motion with bounded registration to the initial frame."""
+import numpy as np
+
+from flow import Relative
+from tracking import Tracker
+
+
+class AdaptiveTracker:
+    """Return background dx,dy at the reference center in native pixels.
+
+    Register intermediate views only after measured travel. A stationary
+    interval cannot grow a drift term just because more frames arrived.
+    No requested direction, strength, time, or expected distance is given
+    to the tracker. Each cue gets its own fresh instance.
+    """
+    MAX_LINKS = 16
+
+    def __init__(self, reference_gray):
+        self.fixed = Tracker(reference_gray)
+        # A regular grid can yield excellent optical flow in the wrong
+        # direction. Check that the reference itself has unique matches.
+        dx, dy, q = self.fixed.measure(reference_gray)
+        self.usable = q >= .5 and np.hypot(dx, dy) < 1.
+        self.anchor = Relative(reference_gray)
+        self.to_anchor = np.eye(3)
+        self.height, self.width = reference_gray.shape
+        self.center = np.array([self.width / 2, self.height / 2, 1.0])
+        self.origin = np.zeros(2)
+        self.threshold = max(5., 9. * self.width / 1920)
+        self.steps = 0
+        self.level = 1.0
+        self.count = 0
+        self.method = "initial"
+        self.reason = "ok"
+        self.check_px = None
+        self._conflicts = 0
+
+    def _position(self, h):
+        point = h @ self.center
+        if not np.isfinite(point).all() or abs(point[2]) < 1e-6:
+            return None
+        xy = point[:2] / point[2] - self.center[:2]
+        return xy if np.linalg.norm(xy) <= .25 * self.width else None
+
+    def _direct(self, gray, reason):
+        # This result is independent of the keyframes. It can fill a gap,
+        # but it cannot overwrite the last confirmed registration.
+        x, y, q = self.fixed.measure(gray)
+        self.reason = reason
+        self.method = "fixed" if q >= .5 else "lost"
+        return x, y, q
+
+    def measure(self, gray):
+        self.count += 1
+        self.check_px = None
+        if not self.usable:
+            self.method, self.reason = "lost", "ambiguous"
+            return 0., 0., 0.
+        self.method, self.reason = "local", "ok"
+        link, q, reason = self.anchor.estimate(gray)
+        if link is None or q < .5:
+            # A positive indication of incompatible motions is stronger
+            # than a plausible partial match from the fixed reference.
+            if reason in ("split", "geometry", "consensus", "shape", "opencv"):
+                self.method, self.reason = "lost", reason
+                return 0., 0., 0.
+            return self._direct(gray, reason)
+
+        cumulative = link @ self.to_anchor
+        xy = self._position(cumulative)
+        if xy is None or abs(cumulative[2, 2]) < 1e-6:
+            return self._direct(gray, "warp")
+        travel = np.linalg.norm(xy - self.origin)
+        promote = travel >= self.threshold and self.steps < self.MAX_LINKS and q >= .56
+        # On a new keyframe, and occasionally while settled, compare against
+        # the separate wide search when its original reference still matches.
+        if promote or (self.steps and self.count % 24 == 0) or self._conflicts:
+            dx, dy, direct_q = self.fixed.measure(gray)
+            if direct_q >= .5:
+                self.check_px = float(np.linalg.norm(xy - (dx, dy)))
+                if self.check_px > max(3.0, .11 * np.linalg.norm(xy)):
+                    self._conflicts += 1
+                    self.method, self.reason = "lost", "disagreement"
+                    return 0., 0., 0.
+                self._conflicts = 0
+            elif self._conflicts:
+                # An isolated disagreement is diagnostic. Repeated disagreement
+                # invalidates this window, even if the absolute reference is lost.
+                if self._conflicts >= 2:
+                    self.method, self.reason = "lost", "disagreement"
+                    return 0., 0., 0.
+                self._conflicts = 0
+
+        if promote:
+            candidate = Relative(gray)
+            if candidate.ready:
+                self.anchor = candidate
+                self.to_anchor = cumulative / cumulative[2, 2]
+                self.origin = xy
+                self.level = min(self.level, q)
+                self.steps += 1
+                self.method = "advance"
+        return float(xy[0]), float(xy[1]), float(min(self.level, q))

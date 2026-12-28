@@ -104,11 +104,11 @@ class VideoTests(unittest.TestCase):
 
     def test_pts_queue_drop_timeout_and_copy(self):
         with self.frames as source:
-            for i in range(6):
+            for i in range(10):
                 source._sample(0.25 + i / 60, 7.5 + i / 60)
             self.assertEqual(source.dropped, 2)
             self.buf[:] = bytes(16)
-            for i in range(2, 6):
+            for i in range(2, 10):
                 pts, received, gray = source.read()
                 self.assertEqual((pts, received), (0.25 + i / 60, 7.5 + i / 60))
                 self.assertEqual(gray.dtype, np.uint8)

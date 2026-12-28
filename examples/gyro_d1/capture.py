@@ -10,6 +10,9 @@ import weakref
 import numpy as np
 
 NAME = "Live Streamer CAP 4K"
+# D1 measures only. Absorb occasional processing stalls without blocking
+# the capture thread. The prompt independently checks frame freshness.
+QUEUE_SIZE = 8
 PERMISSION = ("カメラの使用が許可されていません。Macの「システム設定」→「プライバシーと"
               "セキュリティ」→「カメラ」で実行元のターミナルを許可し、ターミナルを"
               "終了・再起動して --live をもう一度実行してください。マイクの許可は不要です。")
@@ -128,7 +131,7 @@ class LiveCapture:
     """read() returns (sample PTS in seconds, monotonic receive time, gray uint8 HxW)."""
 
     def __init__(self):
-        self._frames = queue.Queue(maxsize=4)
+        self._frames = queue.Queue(maxsize=QUEUE_SIZE)
         self._session = self._output = self._delegate = self._queue = None
         self._accepting = self._failed = False
         self.dropped = 0
@@ -227,7 +230,7 @@ class LiveCapture:
             except Exception:
                 pass
         self._session = self._output = self._delegate = self._queue = None
-        self._frames = queue.Queue(maxsize=4)
+        self._frames = queue.Queue(maxsize=QUEUE_SIZE)
         self._failed = False
 
     def __exit__(self, *_):

@@ -1,0 +1,144 @@
+"""D1 integration with synthetic views, tracker failures and v1 numeric logs."""
+from pathlib import Path
+import sys
+import tempfile
+from time import perf_counter_ns
+import unittest
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples" / "gyro_d1"))
+from gyro_d1_tracking_test import background, overlays, rotate_view, shift
+from adaptive import AdaptiveTracker
+from measure import Frame, evaluate, group_summary
+from evidence import evidence
+from review import review
+
+cv2.setNumThreads(2)
+
+
+def series():
+    return [Frame(i/60, i/60, -min(max(0, i-15), 5)*4., 0, 1., 0, i/60)
+            for i in range(-48, 151)]
+
+
+class AdaptiveTest(unittest.TestCase):
+    def test_lost_initial_reference_and_stable_tail(self):
+        bg = background(2026)
+        for sign in (-1, 1):
+            tracker = AdaptiveTracker(overlays(bg.copy()))
+            tracker.fixed.measure = lambda _: (0., 0., 0.)
+            for dx in range(0, 61, 6):
+                frame = overlays(rotate_view(bg, 90, sign*dx, 0), moved=True)
+                x, y, q = tracker.measure(frame)
+                self.assertGreaterEqual(q, .5, (sign, dx, tracker.reason))
+                self.assertLess(np.hypot(x - sign*dx, y), 1.0)
+            count = tracker.steps
+            self.assertTrue(3 <= count <= tracker.MAX_LINKS)
+            self.assertEqual(tracker.measure(np.zeros_like(frame))[2], 0.)
+            self.assertEqual(tracker.measure(background(15))[2], 0.)
+            for _ in range(35):
+                x, y, q = tracker.measure(frame)
+                self.assertGreaterEqual(q, .5)
+                self.assertLess(np.hypot(x - sign*60, y), 1.)
+            self.assertEqual(count, tracker.steps)
+
+    def test_split_and_conflicts(self):
+        bg = background(44)
+        tracker = AdaptiveTracker(bg)
+        split = shift(bg, 6, 0)
+        split[:, 960:] = shift(bg, -6, 0)[:, 960:]
+        self.assertEqual(tracker.measure(split)[2], 0.)
+        self.assertEqual(tracker.reason, "split")
+        tracker.fixed.measure = lambda _: (-14., 0., .9)
+        for _ in range(2):
+            self.assertEqual(tracker.measure(shift(bg, 14, 0))[2], 0.)
+            self.assertEqual(tracker.reason, "disagreement")
+        self.assertEqual(tracker.steps, 0)
+        frames = series()
+        for f in frames[80:82]:
+            f.quality, f.reason = 0, "disagreement"
+        self.assertEqual(evaluate(1, frames, 1920).reason, "追跡方式の不一致")
+
+    def test_repeated_pattern_has_no_unique_match(self):
+        tile = np.random.default_rng(42).integers(0, 255, (24, 32), dtype=np.uint8)
+        reference = np.tile(tile, (45, 60))
+        tracker = AdaptiveTracker(reference)
+        self.assertEqual(tracker.measure(np.roll(reference, 9, axis=1))[2], 0.)
+        self.assertEqual(tracker.reason, "ambiguous")
+
+    def test_fixed_fallback_does_not_promote(self):
+        bg = background(45)
+        tracker = AdaptiveTracker(bg)
+        tracker.anchor.estimate = lambda _: (None, 0., "forward")
+        x, y, q = tracker.measure(shift(bg, 16, 0))
+        self.assertGreaterEqual(q, .5)
+        self.assertAlmostEqual(x, 16., delta=.25)
+        self.assertEqual((tracker.steps, tracker.method), (0, "fixed"))
+
+    def test_missing_tail_and_motion_before_cue(self):
+        frames = series()
+        self.assertTrue(evaluate(1, frames, 1920).valid)
+        self.assertIn("+240px/s", evaluate(1, frames, 1920).note)
+        for f in frames[-12:]:
+            f.quality = 0
+        item = evaluate(1, frames, 1920)
+        self.assertFalse(item.valid)
+        self.assertIn("欠測", item.note)
+        frames = series()
+        for f in frames:
+            if f.t >= -4/60:
+                f.x = -20
+        self.assertFalse(evaluate(1, frames, 1920).valid)
+        self.assertIn("欠測", evidence(frames, 1920))
+
+    def test_old_csv_unmodified_and_invalid_rows(self):
+        header = ("trial,width,height,pts_s,received_mono_s,cue_mono_s,relative_pts_s,"
+                  "background_dx_px,background_dy_px,quality,drops\n")
+        rows = "".join(f"1,1920,1080,{f.pts},{f.received},0,{f.t},{f.x},0,"
+                       f"{0 if .7 < f.t < 1.4 else 1},0\n" for f in series())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frames.csv"
+            path.write_text(header+rows)
+            results = review(path)
+            self.assertEqual(path.read_text(), header+rows)
+            self.assertIn("+20.00px", results[0].note)
+            self.assertFalse(results[0].valid)
+            self.assertIn("保留", group_summary(results)[0])
+            for text in ("", rows.replace("1920", "0", 1), rows.replace("1,", "9,", 1),
+                         rows.replace("-20.0,", "nan,", 1), rows.replace("1080,", "1080,1", 1)):
+                path.write_text(header+text)
+                with self.assertRaises(ValueError):
+                    review(path)
+
+
+def benchmark():
+    bg = background(2026)
+    ref = overlays(bg.copy())
+    views = {dx: overlays(rotate_view(bg, 90, dx, 0), moved=True)
+             for dx in range(-60, 61, 6)}
+    times, errors, updates = [], [], []
+    for end in (-24, 24, -42, 42, -60, 60):
+        tracker = AdaptiveTracker(ref)
+        for i in range(-48, 151):
+            dx = int(np.sign(end)) * min(abs(end), 6*max(0, i-20))
+            start = perf_counter_ns()
+            x, y, q = tracker.measure(views[dx])
+            times.append((perf_counter_ns()-start)/1e6)
+            if tracker.method == "advance":
+                updates.append(times[-1])
+            if q >= .5:
+                errors.append(np.hypot(x-dx, y))
+    print(f"1920x1080 six synthetic pans, 90 deg FOV, valid {len(errors)}/{len(times)}, "
+          f"center error mean {np.mean(errors):.3f} max {max(errors):.3f} px")
+    for label, data in (("all", times), ("new anchors", updates)):
+        print(f"{label} n={len(data)} p50/p95/max ms", np.round(np.percentile(data, [50,95,100]), 3))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--benchmark"]:
+        benchmark()
+    else:
+        unittest.main()

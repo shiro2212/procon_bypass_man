@@ -10,6 +10,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples" / "gyro_d1"))
 from measure import Frame, assess, run, ORDER, group_summary, Reading
 from tracking import Tracker
+from adaptive import AdaptiveTracker
+from review import review
 
 
 class Simulator:
@@ -44,11 +46,11 @@ class Simulator:
         return 20 + now, 1000 + now, self.images[pos]
 
 
-def run_series(motion):
-    s = Simulator(motion)
+def run_series(motion, factory=Tracker, hz=30):
+    s = Simulator(motion, hz)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        lines = run(s, folder, Tracker, s.message, lambda: 1000 + s.n * s.dt)
+        lines = run(s, folder, factory, s.message, lambda: 1000 + s.n * s.dt)
         assert (folder / "summary.txt").read_text().strip() == "\n".join(lines)
         with (folder / "frames.csv").open() as fp:
             trace = list(csv.DictReader(fp))
@@ -59,6 +61,10 @@ def run_series(motion):
         assert tuple(dict.fromkeys(int(row["trial"]) for row in trace)) == ORDER
         assert all(float(a["pts_s"]) < float(b["pts_s"]) for a, b in zip(trace, trace[1:]))
         assert all("gyro" not in row and "image" not in row for row in trace)
+        assert group_summary(review(folder / "frames.csv")) == lines[7:10]
+        if factory == AdaptiveTracker:
+            assert any(row["method"] == "advance" for row in trace)
+            assert all(row["reason"] and row["anchor_count"] for row in trace)
         print("\n".join(lines))
         return lines
 
@@ -71,6 +77,12 @@ def verify():
         # estimated center by a fraction of one source pixel.
         measured = float(lines[n+1].split()[2].removesuffix("px"))
         assert abs(measured - dx) < .15, lines
+    assert "1.50倍" in lines[8] and "2.00倍" in lines[9]
+    motions = (16, -16, 24, -24, 32, -32)
+    lines = run_series(motions, AdaptiveTracker, 60)
+    for n, dx in enumerate(motions):
+        measured = float(lines[n+1].split()[2].removesuffix("px"))
+        assert abs(measured - dx) < .5, lines
     assert "1.50倍" in lines[8] and "2.00倍" in lines[9]
     # Missing input does not reassign the next movement to an earlier cue.
     lines = run_series((14, -14, 0, -21, 28, -28))

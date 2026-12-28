@@ -69,6 +69,9 @@ small{display:block;color:#40616e;margin-top:10px}footer{padding-bottom:18px}
                 prev = t
             dash = ' stroke-dasharray="7 4"' if j else ""
             parts.append(f'<path d="{" ".join(path)}" fill="none" stroke="{colors[j]}" stroke-width="2.6"{dash}/>')
-        parts.append('</svg><small>右は実線、左は破線。追跡できなかった区間は線を切っています。</small></section>')
+        parts.append('</svg><small>右は実線、左は破線。追跡できなかった区間は線を切っています。</small>')
+        for r in results[2*i:2*i+2]:
+            parts.append(f'<small>C{r.trial:02d}　{safe(r.diagnostic)} {safe(r.note)}</small>')
+        parts.append('</section>')
     parts.append('<footer>Pi側の押下番号と補正件数を照合してから結果を採用してください。保留の回は倍率に使用しません。</footer></main></html>')
     Path(folder, "report.html").write_text("".join(parts), encoding="utf-8")

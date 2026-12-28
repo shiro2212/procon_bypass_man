@@ -1,5 +1,6 @@
 """BU113 horizontal step measurement. No controller access or recording."""
 import argparse
+from collections import Counter
 import csv
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,6 +29,10 @@ class Frame:
     quality: float
     dropped: int
     t: float = 0.0
+    method: str = "initial"
+    reason: str = "ok"
+    anchors: int = 0
+    check_px: float = None
 
 
 @dataclass
@@ -40,6 +45,8 @@ class Reading:
     noise: float = 0.0
     gap: float = 0.0
     good: float = 0.0
+    note: str = ""
+    diagnostic: str = ""
 
     @property
     def valid(self):
@@ -62,14 +69,24 @@ def assess(trial, frames, width):
         result.reason = "時刻・枚数不足"
         return result
     result.gap = float(np.diff(t).max() * 1000)
+    tail_valid = int(np.count_nonzero(valid & tail))
+    missing = Counter(f.reason for f in frames if f.quality < .5)
+    ratio = f"{np.count_nonzero(valid)}/{len(t)}"
+    result.diagnostic = (f"有効 {ratio}、終盤 {tail_valid}/{int(tail.sum())}、"
+                         f"基準更新 {max(f.anchors for f in frames)}回")
+    if missing:
+        result.diagnostic += "、棄却 " + " ".join(f"{k}={v}" for k, v in missing.most_common(3))
+    if missing["disagreement"] >= 2:
+        result.reason = "追跡方式の不一致"
+        return result
     # Deliberately keep frames with weak estimates in the trace and
     # suppress ratios when reliable evidence is insufficient.
     if result.gap > 100 or frames[-1].dropped != frames[0].dropped:
         result.reason = "映像の欠落"
         return result
     if (result.good < .80 or np.count_nonzero(valid & base) < 8 or
-            np.count_nonzero(valid & tail) < 8 or
-            np.diff(t[valid]).max() > .18):
+            tail_valid < 8 or np.diff(t[valid]).max() > .18 or
+            t[-1] - t[valid][-1] > .18):
         result.reason = "背景を追跡できず"
         return result
     bx, by = np.median(x[base & valid]), np.median(y[base & valid])
@@ -87,7 +104,10 @@ def assess(trial, frames, width):
     motion = sign * result.move
     floor = max(.55, 1.2 * scale, 4 * result.noise)
     residual = np.hypot(sx[tail & valid] - result.move, sy[tail & valid] - result.vertical)
-    if result.noise > max(1, 2 * scale):
+    before = valid & (t < 0)
+    # A change in just the last few frames can escape the baseline p90.
+    if (result.noise > max(1, 2 * scale) or t[before][-1] < -.10 or
+            np.hypot(sx[before][-1], sy[before][-1]) > floor):
         result.reason = "押下前に動きあり"
     elif abs(motion) <= floor:
         result.reason = "変化が小さい・未検出"
@@ -99,6 +119,14 @@ def assess(trial, frames, width):
         result.reason = "移動が安定せず"
     elif abs(result.vertical) > max(2 * scale, .35 * motion, floor):
         result.reason = "縦方向の動きが大きい"
+    return result
+
+
+def evaluate(trial, frames, width):
+    result = assess(trial, frames, width)
+    if result.valid or result.reason == "背景を追跡できず":
+        from evidence import evidence
+        result.note = evidence(frames, width, speed_only=result.valid)
     return result
 
 
@@ -161,14 +189,17 @@ def run(source, folder, tracker_factory, tell=print, clock=time.monotonic):
     with (folder / "frames.csv").open("x", newline="") as fp:
         writer = csv.writer(fp)
         writer.writerow(["trial", "width", "height", "pts_s", "received_mono_s", "cue_mono_s",
-                         "relative_pts_s", "background_dx_px", "background_dy_px", "quality", "drops"])
+                         "relative_pts_s", "background_dx_px", "background_dy_px", "quality", "drops",
+                         "method", "reason", "anchor_count", "direct_error_px"])
         for number, trial in enumerate(ORDER, 1):
             tell(f"[D1] {number}/6  {LABELS[(number-1)//2]} {'右' if trial%2 else '左'}  待機")
-            # A fresh reference just before each press prevents drift across
+            # Each trial has its own independent starting frame to avoid drift across
             # trials. Discard no frames between this reference and the tail.
             start, received, image = checked_frame(source, last, shape)
             last = start
             tracker = tracker_factory(image)
+            if not getattr(tracker, "usable", True):
+                raise RuntimeError("背景を区別できません。繰り返し模様を避け、左右に異なる柱や壁を入れてください。")
             frames = [Frame(start, received, 0, 0, 1, source.dropped)]
             cue_pts = None
             released = False
@@ -176,7 +207,11 @@ def run(source, folder, tracker_factory, tell=print, clock=time.monotonic):
                 pts, received, image = checked_frame(source, last, shape)
                 last = pts
                 dx, dy, q = tracker.measure(image)
-                frames.append(Frame(pts, received, dx, dy, q, source.dropped))
+                frames.append(Frame(pts, received, dx, dy, q, source.dropped,
+                                    method=getattr(tracker, "method", "fixed"),
+                                    reason=getattr(tracker, "reason", "ok" if q >= .5 else "fixed"),
+                                    anchors=getattr(tracker, "steps", 0),
+                                    check_px=getattr(tracker, "check_px", None)))
                 if cue_pts is None and last - start >= PRE:
                     if sum(f.quality >= .5 for f in frames) < .80 * len(frames):
                         raise RuntimeError("背景の特徴が不足。壁や床の模様が左右にある構図でやり直してください。")
@@ -191,18 +226,21 @@ def run(source, folder, tracker_factory, tell=print, clock=time.monotonic):
             for f in frames:
                 f.t = f.pts - cue_pts
                 writer.writerow([trial, width, height, f.pts, f.received, cue_mono, f.t,
-                                 f.x, f.y, f.quality, f.dropped])
+                                 f.x, f.y, f.quality, f.dropped, f.method, f.reason, f.anchors, f.check_px])
             fp.flush()
-            result = assess(trial, frames, width)
+            result = evaluate(trial, frames, width)
             readings.append(result)
             groups.append(frames)
-            tell("     " + describe(result))
+            tell("     " + describe(result) + "  " + result.diagnostic)
+            if result.note:
+                tell("     " + result.note)
     totals = group_summary(readings)
     draw(folder, groups, LABELS, readings, totals, f"{width}×{height}")
     lines = [f"D1 水平移動  {width}×{height}  映像PTS間隔中央値 {1000 * period:.2f}ms",
              *map(describe, readings), *totals,
              f"取得側の破棄 {source.dropped} 件  窓内最大PTS間隔 {max(r.gap for r in readings):.1f}ms",
-             "画面の背景移動から推定。各方向1回。Piの入力時刻・遅延は未計測。"]
+             "画面の背景移動から推定。各方向1回。Piの入力時刻・遅延は未計測。",
+             *[f"C{r.trial:02d} {r.diagnostic} {r.note}".strip() for r in readings]]
     (folder / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return lines
 
@@ -213,9 +251,9 @@ def main():
     parser.parse_args()
     import cv2
     from capture import LiveCapture
-    from tracking import Tracker
+    from adaptive import AdaptiveTracker
     cv2.setNumThreads(2)
-    print("[D1] BU113のゲーム映像のみを解析。動画・音声は保存しません。")
+    print("[D1] 背景追跡 v2。BU113のゲーム映像のみを解析。動画・音声は保存しません。")
     print("Piで --horizontal を起動。キャラを静止させ、模様のある壁や柱を画面左右に入れてください。")
     input("プロコンを平置きし、十字キー右にはまだ触れず、MacのReturnキーで開始します。")
     with LiveCapture() as source:
@@ -223,7 +261,7 @@ def main():
         root.mkdir(mode=0o700, exist_ok=True)
         folder = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("d1-%Y%m%d-%H%M%S-"), dir=root))
         print("[D1] 数値の保存先", folder)
-        lines = run(source, folder, Tracker, tell=lambda text: print(text, flush=True))
+        lines = run(source, folder, AdaptiveTracker, tell=lambda text: print(text, flush=True))
     print("\n" + "\n".join(lines))
     print("[D1] グラフ", folder / "report.html")
     print("[D1] Pi側でCtrl+C。Piの番号と件数が一致するかも確認してください。")

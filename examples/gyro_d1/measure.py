@@ -1,4 +1,4 @@
-"""BU113 horizontal step measurement. No controller access or recording."""
+"""BU113 horizontal and vertical step measurement. No controller access or recording."""
 import argparse
 from collections import Counter
 import csv
@@ -187,9 +187,11 @@ def checked_frame(source, previous, shape):
     return pts, received, gray
 
 
-def collect(source, folder, tracker_factory, tell, clock, order, label, complete, previous=None, shape=None):
+def collect(source, folder, tracker_factory, tell, clock, order, label, complete, previous=None, shape=None,
+            *, vertical=False):
     # Camera PTS are used within each cue. The Mac prompt does not identify
     # a Pi input time and is never used as a latency measurement.
+    post, release_at = (4., 1.55) if vertical else (POST, .85)
     first, _, image = checked_frame(source, previous, shape)
     shape = image.shape
     height, width = shape
@@ -222,7 +224,7 @@ def collect(source, folder, tracker_factory, tell, clock, order, label, complete
             frames = [Frame(start, received, 0, 0, 1, source.dropped)]
             cue_pts = None
             released = False
-            while cue_pts is None or last - cue_pts < POST:
+            while cue_pts is None or last - cue_pts < post:
                 pts, received, image = checked_frame(source, last, shape)
                 last = pts
                 dx, dy, q = tracker.measure(image)
@@ -239,9 +241,15 @@ def collect(source, folder, tracker_factory, tell, clock, order, label, complete
                         raise RuntimeError("映像の処理が追いつきません。ほかの録画アプリを終了してください。")
                     cue_pts = pts
                     cue_mono = clock()
-                    tell(f"\033[1;32m  ▶ 押す  {number}/{len(order)}　十字キー右を1回、約0.4秒で離す\033[0m")
-                elif cue_pts is not None and not released and last - cue_pts >= .85:
-                    tell("     離して待機")
+                    instruction = "十字キー右を押し続ける" if vertical else "十字キー右を1回、約0.4秒で離す"
+                    tell(f"\033[1;32m  ▶ 押す  {number}/{len(order)}　{instruction}\033[0m")
+                elif cue_pts is not None and not released and last - cue_pts >= release_at:
+                    if vertical:
+                        tell("\033[1;33m  ■ 離す　十字キー右を離して待機\033[0m")
+                        if clock() - received > .20 or last - cue_pts > release_at + .15:
+                            raise RuntimeError("離す合図が遅れました。")
+                    else:
+                        tell("     離して待機")
                     released = True
             for f in frames:
                 f.t = f.pts - cue_pts
@@ -296,7 +304,7 @@ def run(source, folder, tracker_factory, tell=print, clock=time.monotonic, repea
 
 
 def main():
-    parser = argparse.ArgumentParser(description="BU113で水平移動を評価")
+    parser = argparse.ArgumentParser(description="BU113で水平と縦の移動を評価")
     parser.add_argument("--live", action="store_true", required=True)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--low-strength", action="store_true", help="低強度とゼロ対照を20回測定")
@@ -304,6 +312,7 @@ def main():
     modes.add_argument("--threshold", action="store_true", help="強度12〜18とゼロ対照を20回測定")
     modes.add_argument("--micro", action="store_true", help="強度20で1〜4件の短い水平入力を測定")
     modes.add_argument("--repeat-three", action="store_true", help="強度20・3件固定で左右各8回と対照4回")
+    modes.add_argument("--vertical", action="store_true", help="縦12回。保持中の高さと解除後の残りを計測")
     args = parser.parse_args()
     screening = args.low_strength or args.threshold or args.micro or args.repeat_three
     import cv2
@@ -311,7 +320,12 @@ def main():
     from adaptive import AdaptiveTracker
     cv2.setNumThreads(2)
     print("[D1] 背景追跡 v2.1。BU113のゲーム映像のみを解析。動画・音声は保存しません。")
-    if screening:
+    if args.vertical:
+        from vertical import run_vertical
+        print("縦12回。Piの --vertical を起動し、2秒静置後のV01の案内を待ってください。")
+        print("緑の「押す」で十字キー右を押し続け、黄色の「離す」で離します。補正なしでも同じ操作です。")
+        print("合図が止まったらすぐに離し、両方でCtrl+C。")
+    elif screening:
         from low_strength import run_low
         if args.repeat_three:
             mode, marker = "反復20回。Piの --repeat-three", "D1反復"
@@ -337,14 +351,18 @@ def main():
         def tell(text):
             print(text, flush=True)
 
-        if screening:
+        if args.vertical:
+            lines = run_vertical(collect, source, folder, AdaptiveTracker, tell, time.monotonic)
+        elif screening:
             lines = run_low(collect, source, folder, AdaptiveTracker, tell, time.monotonic,
                             edge=args.threshold, short=args.micro, three=args.repeat_three)
         else:
             lines = run(source, folder, AdaptiveTracker, tell=tell, repeat=args.repeat)
     print("\n" + "\n".join(lines))
     print("[D1] グラフ", folder / "report.html")
-    if screening:
+    if args.vertical:
+        print("[D1] 十字キーを離してPiでCtrl+C。終了集計の「D1縦」行を確認してください。")
+    elif screening:
         print(f"[D1] 十字キーを離してPiでCtrl+C。終了集計の「{marker}」行を確認してください。")
     else:
         print("[D1] Pi側でCtrl+C。Piの番号と件数が一致するかも確認してください。")

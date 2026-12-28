@@ -4,6 +4,7 @@
 require "zlib"
 require_relative "check"
 require_relative "low"
+require_relative "pitch"
 
 module GyroD0
   module Pair
@@ -41,14 +42,14 @@ module GyroD0
 
     # Bit 3 records an acceleration rotation attempt, even if rounding
     # leaves a sample unchanged. The summary checks its angle using the CSV.
-    def diagnostic(tag, event, dy, dz)
+    def diagnostic(tag, event, dy, dz, raw, out)
       series = SERIES[tag[0]]
       if series
         index, step = series.parse(tag)
         raise ArgumentError if event == "start" && step != 1
         raise ArgumentError if event == "active" && step < 2
         vector = series.vector(index)
-        rotated = series == Check && (3..8).cover?(index)
+        rotated = !vector.first.zero?
       else
         rotated = /\AB[1-6]\z/.match?(tag)
         raise ArgumentError unless rotated || tag == "A"
@@ -58,6 +59,15 @@ module GyroD0
         raise ArgumentError unless rotated && dy.zero? && dz.zero?
       else
         raise ArgumentError unless %w[start active].include?(event) && [dy, dz] == vector
+      end
+      raise ArgumentError unless samples_match?(raw, out, dy, dz, rotated)
+      # BP loses the step and sign of a hold. Check both while the V tag
+      # still identifies the exact tilt, including a shortened pulse.
+      if series == Vertical && rotated
+        expected = Pitch.rotate!(raw.dup, step, event == "pitch_hold", vector.first)
+        Pitch::OFFSETS.each do |offset|
+          raise ArgumentError unless expected.byteslice(offset, 6) == out.byteslice(offset, 6)
+        end
       end
       rotated
     end
@@ -89,10 +99,9 @@ module GyroD0
       raise ArgumentError unless [dy, dz].all? { |v| /\A-?[0-9]{1,3}\z/.match?(v) && v.to_i.abs <= 800 }
       mask = (dy.to_i.zero? ? 0 : 1) | (dz.to_i.zero? ? 0 : 2)
       if tag
-        # Only a correctly tagged L/T/M control may start or continue at zero.
+        # Only a correctly tagged zero control may start or continue at zero.
         # Its BP gyro mask stays clear. Retain CSV to identify the control.
-        rotated = diagnostic(tag, event, dy.to_i, dz.to_i)
-        raise ArgumentError unless samples_match?(raw, out, dy.to_i, dz.to_i, rotated)
+        rotated = diagnostic(tag, event, dy.to_i, dz.to_i, raw, out)
         mask |= 8 if rotated
       else
         raise ArgumentError if event == "pitch_hold"

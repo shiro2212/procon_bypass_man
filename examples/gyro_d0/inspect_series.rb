@@ -5,6 +5,8 @@ require_relative "pair"
 
 module GyroD0
   class SeriesInspection
+    class VerticalLog < ArgumentError; end
+
     Row = Struct.new(:seq, :us, :event, :result, :gz, :down, :id)
     MAX_GAP = 50_000
 
@@ -53,6 +55,8 @@ module GyroD0
       raw = packet[:raw]
       down = (raw.getbyte(5) & 4) != 0
       if tag
+        # Even the first V control has the same zero gyro vector as L/T/M/R.
+        raise VerticalLog if tag[0] == Vertical::PREFIX
         @series ||= SERIES_BY_PREFIX.fetch(tag[0])
         index, step = @series.parse(tag)
         raise ArgumentError unless down && (event == "start" || event == "active")
@@ -136,6 +140,8 @@ if $PROGRAM_NAME == __FILE__
   begin
     raise ArgumentError unless File.file?(ARGV.first)
     puts File.open(ARGV.first, "rb") { |io| GyroD0::SeriesInspection.new(io).report }
+  rescue GyroD0::SeriesInspection::VerticalLog
+    abort "D1 縦試験は水平用の生GZ診断の対象外です。縦試験の集計を確認してください。"
   rescue ArgumentError, KeyError, IOError, SystemCallError
     abort "D1 診断中止。単一セッションの全20回のログか、順番・欠落・形式を確認してください。"
   end

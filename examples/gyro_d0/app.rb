@@ -50,6 +50,9 @@ else
   abort "[D0] サービス稼働中" if system("systemctl", "is-active", "--quiet", "pbm.service")
   if plan.observe
     puts "[D0] 記録のみ。十字キーは通常どおりです。"
+  elsif plan.vertical
+    puts "[D1] 縦12回。プロコンは平置きのまま。4回は補正なしの比較用です。"
+    puts "[D1] #{GyroD0::Vertical::PROMPT}傾きの保持は押下から最長2秒です。"
   elsif plan.series
     puts "[D1] #{plan.series::TITLE}20回。プロコンは平置きのまま。4回は補正なしの比較用です。"
     puts "[D1] 毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"

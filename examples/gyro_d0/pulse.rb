@@ -18,24 +18,25 @@ module GyroD0
     ANGLES = { "right" => 0, "left" => 180, "up" => 90, "down" => 270,
                "up-right" => 45, "down-left" => 225, "up-left" => 135, "down-right" => 315 }.freeze
     attr_reader :vectors, :duration_us, :observe, :strength, :pitch_ab, :d0_check, :horizontal,
-                :low_strength, :threshold, :micro, :repeat_three, :series
+                :low_strength, :threshold, :micro, :repeat_three, :vertical, :series
 
     def initialize(direction: "right", strength: 160, ms: 90, flip_x: false, flip_y: false, observe: false,
                    pitch_ab: false, d0_check: false, horizontal: false, low_strength: false, threshold: false,
-                   micro: false, repeat_three: false)
+                   micro: false, repeat_three: false, vertical: false)
       raise ArgumentError, "strength: 1..800" unless strength.is_a?(Integer) && (1..800).cover?(strength)
       raise ArgumentError, "ms: 5..250" unless ms.is_a?(Integer) && (5..250).cover?(ms)
       @strength, @duration_us, @observe = strength, ms * 1000, observe
       @pitch_ab, @d0_check, @horizontal = pitch_ab, d0_check || horizontal, horizontal
       @low_strength, @threshold, @micro = low_strength, threshold, micro
-      @repeat_three = repeat_three
+      @repeat_three, @vertical = repeat_three, vertical
       @series = Low if low_strength
       @series = Threshold if threshold
       @series = Micro if micro
       @series = RepeatThree if repeat_three
+      @series = Vertical if vertical
       if tabletop?
         unless direction == "right" && strength == 160 && ms == 90 && !flip_x && !flip_y && !observe &&
-               [pitch_ab, d0_check, horizontal, low_strength, threshold, micro, repeat_three].count(true) == 1
+               [pitch_ab, d0_check, horizontal, low_strength, threshold, micro, repeat_three, vertical].count(true) == 1
           raise ArgumentError, "比較試験は単独で使用してください"
         end
         if @series
@@ -70,7 +71,7 @@ module GyroD0
     end
 
     def next_index(index)
-      return index + 1 if @series # stop after 20, never wrap within one run
+      return index + 1 if @series # stop at the end, never wrap within one run
       return Horizontal.following(index + 1) - 1 if @horizontal
       (index + 1) % @vectors.size
     end

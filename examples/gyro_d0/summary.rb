@@ -70,7 +70,14 @@ class GyroD0Summary
     @dispositions[disposition] += 1 if disposition
     @causes[cause] += 1 if cause && cause != "-"
     if status != "ok" && disposition != "superseded" && @failures.size < 3
-      @failures << "##{seq} #{disposition || status} 試行=#{attempts || '?'} 原因=#{cause || '?'}"
+      phase = if down || @current[session]
+                "押下中・解放時"
+              elsif @presses.empty?
+                "初回前"
+              else
+                "解放後"
+              end
+      @failures << "##{seq} #{phase} #{event} #{disposition || status} 試行=#{attempts || '?'} 原因=#{cause || '?'}"
     end
     @counts[:started] += 1 if event == "start" && status == "ok"
     @events[event] += 1
@@ -81,7 +88,9 @@ class GyroD0Summary
     corrected = !dy.zero? || !dz.zero?
     # A successful control packet participates in timing and step counts,
     # but it cannot contribute to the angular correction count.
-    sample = corrected || low
+    # Vertical holds are tagged to validate acceleration, but have no
+    # angular step of their own. The first hold ends the timing window.
+    sample = corrected || (low && event != "pitch_hold")
     @counts[:corrected] += 1 if corrected && status == "ok"
     contiguous = !previous || (gap.zero? && (1..50_000).cover?(read - previous[1]) && lost == previous[2])
     # Read timestamps bound the interval between reports. USB write time and
@@ -113,13 +122,20 @@ class GyroD0Summary
         press[:tagged] ||= 0
         expected_step = press[:tagged] + (sample ? 1 : 0)
         press[:interrupted] = true if press[key] != index || step != expected_step
-        if low && (press[:elapsed] || press[:check] || press[:pitch] || press[:reason] != "start")
-          press[:interrupted] = true
+        if low
+          press[:interrupted] = true if press[:check] || press[:pitch] || press[:reason] != "start"
+          if event == "pitch_hold"
+            press[:interrupted] = true unless contiguous && press[:stop] == "pitch_hold" &&
+                                               read - press[:first_sample] < GyroD0::Pitch::LIMIT_US
+          elsif press[:elapsed]
+            press[:interrupted] = true
+          end
         end
         if sample && status == "ok"
           press[:tagged] += 1
           if press[:tagged] == 1
             press[:first_sample] = read
+            press[:control] = true if low == GyroD0::Vertical && !corrected
             @timing[session] = press
           elsif low && read - press[:first_sample] >= low.duration_us
             press[:interrupted] = true
@@ -129,7 +145,11 @@ class GyroD0Summary
         press[:pitch] = pitch[0]
       end
       press[:interrupted] = true if status != "ok" || %w[manual stale gap conflict imu fault].include?(event)
-      if press[:low] && !low && !(event == "timeout" || (event == "held" && press[:stop] == "timeout"))
+      if press[:low] && !low
+        normal = event == "timeout" || (event == "held" && press[:stop] == "timeout")
+        press[:interrupted] = true if !normal || press[:stop] == "pitch_hold"
+      end
+      if press[:control] && read - press[:first_sample] >= GyroD0::Pitch::LIMIT_US
         press[:interrupted] = true
       end
       if event == "pitch_hold" && status == "ok"
@@ -138,7 +158,19 @@ class GyroD0Summary
       end
     else
       finished = @current.delete(session)
-      finished[:released] = true if finished && status == "ok"
+      # A zero control ends its tagged window on timeout, then remains
+      # unmodified until physical release. Measure that press independently.
+      if finished && finished[:control]
+        us = read - finished[:first_sample]
+        finished[:control_us] = us
+        finished[:interrupted] = true unless contiguous && status == "ok" && us < GyroD0::Pitch::LIMIT_US
+      end
+      if finished && status == "ok"
+        finished[:released] = true
+        if @low_mode == GyroD0::Vertical && finished[:stop] == "pitch_hold"
+          finished[:interrupted] = true unless contiguous && event == "release"
+        end
+      end
     end
     expected = input.dup
     if tilt
@@ -253,7 +285,7 @@ class GyroD0Summary
     "D0チェック 角速度書込成功/受信時刻差（初回加算→初回加算なし、成功行のみ）  " + recent.join("  ")
   end
 
-  # Never silently take the last 20 after a duplicate, restart or dropped
+  # Never silently take the last block after a duplicate, restart or dropped
   # press. Keep a single one-based slot for each Mac cue, even if absent.
   def low_rows
     slots = {}
@@ -268,14 +300,28 @@ class GyroD0Summary
       p = slots[i + 1] || {}
       count = p[:tagged].to_i
       duration = p[:elapsed] ? "#{p[:elapsed] / 1000}ms" : "?"
+      vertical = @low_mode == GyroD0::Vertical
+      tilt = vertical && !@low_mode::ORDER[i].zero?
+      if vertical
+        span = p[:first_hold] ? (p[:last_hold] - p[:first_hold]) / 1000 : 0
+        duration += p.empty? ? "/?" : "/#{span}ms"
+      end
+      normal_end = tilt ? %w[pitch_hold release] : %w[timeout release]
       marker = if p.empty?
                  "不足"
-               elsif bad || p[:interrupted] || !p[:released] || !%w[timeout release].include?(p[:stop])
+               elsif bad || p[:interrupted]
+                 "中断"
+               elsif p[:control] && p[:control_us].to_i < GyroD0::Vertical::MIN_HOLD_MS * 1000
+                 "不足"
+               elsif !p[:released] || !normal_end.include?(p[:stop])
                  "中断"
                elsif count < @low_mode.limit(i + 1)
-                 p[:stop] == "timeout" ? "時間上限" : "不足"
+                 p[:stop] == "release" ? "不足" : "時間上限"
+               elsif tilt && span < GyroD0::Vertical::MIN_HOLD_MS
+                 "不足"
                end
-      [format("%s%02d=%d件/%s%s", @low_mode::PREFIX, i + 1, count, duration, marker), marker.nil? || marker == "時間上限"]
+      valid = marker.nil? || (!vertical && marker == "時間上限")
+      [format("%s%02d=%d件/%s%s", @low_mode::PREFIX, i + 1, count, duration, marker), valid]
     end
   end
 

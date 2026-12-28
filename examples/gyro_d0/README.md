@@ -12,6 +12,8 @@
 
 強度20・3件に固定した反復では `bash "$D0/examples/gyro_d0/trial.sh" --repeat-three` を指定。R01の案内後、Macで `bash examples/gyro_d1/run_mac.sh --live --repeat-three` を使う。緑の合図ごとに物理の十字キー右を1回ずつ押す。[反復の手順](../gyro_d1/README.md) を参照。
 
+縦の保持と解除は `bash "$D0/examples/gyro_d0/trial.sh" --vertical` を指定。V01の案内後、Macで `bash examples/gyro_d1/run_mac.sh --live --vertical` を実行する。12回すべてで緑の「押す」から黄色の「離す」まで物理の十字キー右を押し続ける。合図が止まったら直ちに離す。終了後の集計は `D1縦`。[測定手順と集計方法](../gyro_d1/README.md) を参照。
+
 ## 最初の1回
 
 1. ゲーム内のジャイロを先にONにする。感度と反転設定を控える。14式竹筒銃・乙で試し撃ち場に入り、静止した背景の縦線に照準を合わせる。以前の手動試験が動いていたら終了する。

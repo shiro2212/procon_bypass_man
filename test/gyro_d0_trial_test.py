@@ -160,6 +160,7 @@ def exercise(home):
         trial(initial, options=['--threshold'])
         trial(initial, options=['--micro'])
         trial(initial, options=['--repeat-three'])
+        trial(initial, options=['--vertical'])
         for error in ('denied', 'runtime', 'record', 'summary', 'interrupt'):
             trial(initial, error)
         for error in ('lock', 'check', 'test', 'query'):

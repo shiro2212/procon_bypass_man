@@ -135,8 +135,8 @@ end
 VECTORS = [[0, -160], [0, 160], [-160, 0], [160, 0], [-113, -113], [113, 113],
            [-113, 113], [113, -113], [0, -240], [0, 240], [0, -160], [0, 160]].freeze
 
-def check_row(index, step, hold: false)
-  y, z = VECTORS.fetch(index - 1)
+def check_row(index, step, hold: false, prefix: "C", vector: VECTORS.fetch(index - 1))
+  y, z = vector
   event = hold ? "pitch_hold" : (step == 1 ? "start" : "active")
   fields = row(index.odd? ? 49 : 64).chomp.split(",")
   raw = [fields[10]].pack("H*")
@@ -149,7 +149,7 @@ def check_row(index, step, hold: false)
     out[i + 8, 4] = [7 + y, -5 + z].pack("s<2") unless hold
   end
   fields[7, 5] = [event, hold ? 0 : y, hold ? 0 : z, raw.unpack1("H*"), out.unpack1("H*")]
-  (fields + [1, "-", "direct", format("C%02d.%d", index, step)]).join(",")
+  (fields + [1, "-", "direct", format("%s%02d.%d", prefix, index, step)]).join(",")
 end
 
 (1..12).each do |i|
@@ -178,6 +178,36 @@ reject { Pair.encode(check_row(3, 1, hold: true).sub("pitch_hold", "idle")) }
 reject { Pair.encode(diag.sub("-113,-113", "113,113").sub("C05.2", "C06.2")) }
 reject { Pair.encode(check_row(4, 2).sub("160,0", "-160,0").sub("C04.2", "B2")) }
 reject { Pair.encode(check_row(9, 1).sub("C09.1", "C01.1")) }
+
+# Independent screen-up to GY signs, including direction changes in block two.
+vertical = [0, 160, -160, 0, -160, 160, 0, 160, -160, 0, -160, 160]
+vertical_limits = [3, 3, 3, 3, 6, 6, 3, 6, 6, 3, 3, 3]
+vertical.each_with_index do |value, i|
+  limit = vertical_limits.fetch(i)
+  args = { prefix: "V", vector: [-value, 0] }
+  (1..limit).each do |step|
+    line = check_row(i + 1, step, **args)
+    packet = Pair.decode(Pair.encode(line))
+    raise unless packet[:mask] == (value.zero? ? 4 : 13)
+    held = check_row(i + 1, step, hold: true, **args)
+    if value.zero?
+      raise unless packet[:raw][13, 36] == packet[:out][13, 36]
+      reject { Pair.encode(held) }
+    else
+      raise unless Pair.decode(Pair.encode(held))[:mask] == 12
+    end
+  end
+  reject { Pair.encode(check_row(i + 1, limit + 1, **args)) }
+end
+up = check_row(3, 2).sub("C03.2", "V02.2")
+%w[V02.1 V02.3 V03.2 V01.2 V13.2 V2.2 V02.02].each do |bad|
+  reject { Pair.encode(up.sub("V02.2", bad)) }
+end
+reject { Pair.encode(check_row(1, 1).sub("C01.1", "V02.1")) }
+held_up = check_row(3, 3, hold: true).sub("C03.3", "V02.3")
+reject { Pair.encode(held_up.sub("V02.3", "V03.3")) }
+reject { Pair.encode(held_up.sub("V02.3", "V02.2")) }
+reject { Pair.encode(held_up.sub("pitch_hold", "active")) }
 
 # Recompute a valid CRC after injecting an impossible axis mask, altered
 # AY, mixed signs across samples or non-diagnostic gyro magnitudes.
@@ -264,4 +294,4 @@ out, _, status = Open3.capture3(RbConfig.ruby, cli, stdin_data: row(event: "star
 raise unless status.success? && out.b == a
 out, _, status = Open3.capture3(RbConfig.ruby, cli, stdin_data: "D0,truncated\n")
 raise if status.success? || !out.empty?
-puts "D0 BP v1 layout, statuses, pitch A/B, 12-press diagnostics, low strength, threshold and micro, CRC, stream (385 splits), validation and CLI passed"
+puts "D0 BP v1 layout, statuses, pitch A/B, 12-press diagnostics, low strength, threshold, micro, vertical, CRC, stream (385 splits), validation and CLI passed"

@@ -14,6 +14,7 @@ end
 STDOUT.sync = true
 horizontal = ARGV[1] == "--horizontal"
 series = GyroD0::SERIES_BY_FLAG[ARGV[1]]
+vertical = series == GyroD0::Vertical
 File.open(ARGV.fetch(0), "ab") do |log|
   log.sync = true
   announced = false
@@ -41,7 +42,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
     _, session, seq, read, _, _, status, event, dy, dz, raw, _, _, attempts, cause, disposition, pitch = fields
     next unless raw.match?(/\A30(?:[0-9a-fA-F]{96}|[0-9a-fA-F]{126})\z/)
     if previous != session
-      puts "[D1] セッション再開。20回の対応が崩れたため、集計は保留です。" if series && previous
+      puts "[D1] セッション再開。#{series::ORDER.size}回の対応が崩れたため、集計は保留です。" if series && previous
       previous = session
       held = false
       announced = false
@@ -57,7 +58,8 @@ File.open(ARGV.fetch(0), "ab") do |log|
     end
     if prompt_at && read.to_i >= prompt_at && event == "idle" && status == "ok"
       if series
-        puts "[D1] #{series::TITLE}20回。次は #{series.label(1)}。毎回Macの合図を待ち、十字キー右だけを約0.4秒押して離します。"
+        prompt = vertical ? series::PROMPT : "毎回Macの合図を待ち、十字キー右だけを約0.4秒押して離します。"
+        puts "[D1] #{series::TITLE}#{series::ORDER.size}回。次は #{series.label(1)}。#{prompt}"
       elsif horizontal
         puts "[D0] 水平6回。次は #{check_name(1, true)}。毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"
       elsif ARGV[1] == "--d0-check"
@@ -73,10 +75,18 @@ File.open(ARGV.fetch(0), "ab") do |log|
     if held && !down
       if series && current
         note = tagged < series.limit(current) ? (timed_out ? " 時間上限" : " 不足・中断") : ""
+        if vertical
+          span = hold_start && last_hold ? (last_hold - hold_start) / 1000 : 0
+          if series::ORDER[current - 1] != 0
+            note = " 不足" if span < series::MIN_HOLD_MS && note.empty?
+            note = " 中断" if event != "release" || status != "ok"
+          end
+          note = "、加速度のみの保持区間 #{span}ms#{note}"
+        end
         puts "[D1] ##{seq} #{name} 解放。試験書込 #{tagged} 件、角速度補正 #{corrections} 件#{note}"
         expected = current + 1
         if current == series::ORDER.size
-          puts "[D1] #{series::TITLE}20回終了。追加の押下は無効です。Macの案内を確認してください。"
+          puts "[D1] #{series::TITLE}#{series::ORDER.size}回終了。追加の押下は無効です。Macの案内を確認してください。"
         else
           puts "[D1] 次は #{series.label(expected)}。Macの合図を待ってください。"
         end
@@ -125,8 +135,12 @@ File.open(ARGV.fetch(0), "ab") do |log|
         end
         label = series.label(trial)
         if success
-          puts "[D1] 試験番号または書込順が不一致です。集計は保留です。" if trial != expected || step != tagged + 1
-          tagged += 1
+          if vertical && event == "pitch_hold"
+            timed_out = true if tagged < series.limit(trial)
+          else
+            tagged += 1
+          end
+          puts "[D1] 試験番号または書込順が不一致です。集計は保留です。" if trial != expected || step != tagged
         end
       elsif pitch.start_with?("C")
         begin

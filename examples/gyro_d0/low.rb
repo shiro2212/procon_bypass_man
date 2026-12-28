@@ -103,7 +103,32 @@ module GyroD0
     DURATION_US = Micro::DURATION_US
   end
 
+  # Positive screen displacement goes up. GY has the opposite sign.
+  # A hold repeats the final step number with the physical gyro untouched.
+  module Vertical
+    extend StrengthSeries
+    PREFIX = "V"
+    TITLE = "縦"
+    ORDER = [0, 160, -160, 0, -160, 160, 0, 160, -160, 0, -160, 160].freeze
+    VECTORS = ORDER.map { |value| [-value, 0].freeze }.freeze
+    LIMITS = [3, 3, 3, 3, 6, 6, 3, 6, 6, 3, 3, 3].freeze
+    DURATION_US = 90_000
+    MIN_HOLD_MS = 900
+    PROMPT = "Macの「押す」で十字キー右だけを押し、「離す」まで約1.5秒保持します。"
+
+    def self.label(index)
+      value = -vector(index).first
+      direction = value.zero? ? "補正なし" : "#{value.positive? ? '上' : '下'}#{value.abs}"
+      format("V%02d %s %d件", index, direction, limit(index))
+    end
+
+    def self.interval_ms(_index)
+      1..140
+    end
+  end
+
   SERIES_BY_FLAG = { "--low-strength" => Low, "--threshold" => Threshold,
-                     "--micro" => Micro, "--repeat-three" => RepeatThree }.freeze
+                     "--micro" => Micro, "--repeat-three" => RepeatThree,
+                     "--vertical" => Vertical }.freeze
   SERIES_BY_PREFIX = SERIES_BY_FLAG.values.to_h { |series| [series::PREFIX, series] }.freeze
 end

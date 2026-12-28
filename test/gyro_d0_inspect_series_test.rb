@@ -113,6 +113,20 @@ class InspectSeriesTest
     reject(change(micro, m + 1, 7 => "start"))
     reject(change(micro, 50, 16 => "T01.1"))
     reject(micro.dup.tap { |l| l.delete_at(m) })
+    # Reject the first vertical control even before a nonzero GY or hold.
+    vertical = change(micro.first(51), 50, 16 => "V01.1")
+    begin
+      inspect_log(vertical)
+      raise "vertical control accepted by horizontal inspection"
+    rescue GyroD0::SeriesInspection::VerticalLog
+      check(true)
+    end
+    Tempfile.create("vertical") do |io|
+      io.write(vertical.join)
+      io.flush
+      stdout, stderr, status = Open3.capture3(RbConfig.ruby, SCRIPT, io.path)
+      check(!status.success? && stdout.empty? && stderr.include?("縦試験") && !stderr.include?(io.path))
+    end
     { threshold: "T", low_strength: "L" }.each do |mode, prefix|
       lines = generate(mode)
       output = inspect_log(lines)

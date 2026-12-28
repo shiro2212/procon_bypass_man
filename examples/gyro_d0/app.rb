@@ -4,12 +4,16 @@ require_relative "setup"
 mode, profile = ARGV.shift(2)
 abort "trial.sh から起動してください。" unless %w[--check --run].include?(mode) && profile&.start_with?("/")
 begin
+  point_test = ARGV.first == "--aim-point"
   duo = ARGV.first == "--trim-duo"
   trim_test = duo || ARGV.first == "--trim-test"
   gate_test = trim_test || ARGV.first == "--gate-test"
-  gate_path = ARGV.pop if gate_test && mode == "--run" && ARGV.size == 2
+  gate_path = ARGV.pop if (gate_test || point_test) && mode == "--run" && ARGV.size == 2
   plan = GyroD0.options(ARGV)
-  if gate_test
+  if point_test
+    require_relative "../gyro_d2/point"
+    point = GyroD2::Point.open(gate_path) if mode == "--run"
+  elsif gate_test
     require_relative "../gyro_d2/gate"
     gate = GyroD2::Gate.open(gate_path, trim: trim_test, duo: duo) if mode == "--run"
   end
@@ -44,7 +48,7 @@ abort "[D0] 設定復旧ファイルが残っています。" if File.exist?(Pro
 end
 
 settings = GyroD0.settings(profile)
-GyroD0.build = -> { GyroD0::Bridge.new(plan, gate: gate) }
+GyroD0.build = -> { GyroD0::Bridge.new(plan, gate: gate, point: point) }
 ProconBypassMan::Bypass::ProconToSwitch.prepend(GyroD0::Hook)
 if mode == "--check"
   config = ProconBypassMan::ButtonsSettingConfiguration::Loader.load(setting_path: settings)
@@ -56,7 +60,10 @@ else
   abort "[D0] trial.sh を通常ユーザーで実行してください。" unless Process.euid.zero?
   ShellRunner.singleton_class.prepend(GyroD0::PreservePermissions)
   abort "[D0] サービス稼働中" if system("systemctl", "is-active", "--quiet", "pbm.service")
-  if plan.observe
+  if point_test
+    puts "[D2] 指定座標。平置きでMacの緑で十字右を押し、黄で離す。異常時はすぐ離す。"
+    puts "[D2] 保持は最大1.6秒。初回移動の後に水平微調整が最大1件。射撃なし。"
+  elsif plan.observe
     puts "[D0] 記録のみ。十字キーは通常どおりです。"
   elsif plan.vertical
     puts "[D1] 縦12回。プロコンは平置きのまま。4回は補正なしの比較用です。"

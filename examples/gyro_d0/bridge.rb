@@ -59,10 +59,12 @@ module GyroD0
 
     def initialize(plan, shared: -> { BlueGreenProcess::SharedVariable.instance.data },
                    clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :microsecond) },
-                   log: STDERR, wait: Bridge.method(:wait_for_port), gate: nil)
+                   log: STDERR, wait: Bridge.method(:wait_for_port), gate: nil, point: nil)
       raise ArgumentError, "D2試験は水平試験のみです。" if gate && !plan.horizontal
       @gate = gate
-      @pulse = Pulse.new(plan)
+      raise ArgumentError, "座標試験は単独で使用してください。" if point && (gate || !plan.observe)
+      @point = point
+      @pulse = point || Pulse.new(plan)
       @plan, @wait = plan, wait
       @clock, @shared, @log = clock, shared, log
       @session = SecureRandom.hex(8)
@@ -93,6 +95,9 @@ module GyroD0
       if @candidate
         @result = @gate.before_write(@state, @raw, @result, @candidate, @read_us, @clock, input)
       end
+      if @point && @result.pitch
+        @result = @point.before_write(@state, base, @result, @read_us, @clock, input)
+      end
       packet = @result.bytes
       begin
         @attempts += 1
@@ -107,7 +112,7 @@ module GyroD0
         @cause = e.class.name
         # Each individual trim is one-shot. Never repeat a correction
         # while the user may already have released the physical button.
-        @disposition = if %i[trim_r trim_l duo_r duo_l].include?(@result.event)
+        @disposition = if (@point && @result.pitch) || %i[trim_r trim_l duo_r duo_l].include?(@result.event)
                          :limit
                        else
                          wait_decision(input, output)
@@ -132,6 +137,7 @@ module GyroD0
       end
       unless Pulse.report?(@raw)
         @state.delete("d2_gate") if @gate
+        Pulse.cancel(@state) if @point
         if @raw.getbyte(0) == 0x30 && !@format_warning
           @format_warning = true
           @log.write_nonblock("[D0] 未対応の0x30長 #{@raw.bytesize} バイト。補正なし。\n", exception: false)
@@ -147,8 +153,8 @@ module GyroD0
                end
       dropped = @state["dropped"].to_i
       event = @result.event
-      if @gate
-        event = @gate.record(@state, @result, @read_us, @ended, status == "ok", @candidate,
+      if @gate || @point
+        event = (@gate || @point).record(@state, @result, @read_us, @ended, status == "ok", @candidate,
                              raw: @raw, status: status, disposition: @disposition, cause: @cause)
       end
       fields = ["D0", @session, @seq, @read_us, @ended || @clock.call, @written || -1,

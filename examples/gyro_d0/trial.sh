@@ -77,9 +77,10 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-if [[ ( ${1:-} == --gate-test || ${1:-} == --trim-test || ${1:-} == --trim-duo ) && $# == 1 ]]; then
+if [[ ( ${1:-} == --aim-point || ${1:-} == --gate-test || ${1:-} == --trim-test || ${1:-} == --trim-duo ) && $# == 1 ]]; then
   # Only the unprivileged owner creates or removes the sibling FIFO.
   suffix=gate
+  if [[ $1 == --aim-point ]]; then suffix=point; fi
   if [[ $1 == --trim-test ]]; then suffix=trim; fi
   if [[ $1 == --trim-duo ]]; then suffix=duo; fi
   mkfifo -m 600 "$log.$suffix" || die "試験用FIFOを作成できません。"

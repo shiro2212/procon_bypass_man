@@ -49,13 +49,21 @@ class GyroD0Summary
     return invalid unless [raw, out].all? { |h| h.match?(/\A30(?:[0-9a-fA-F]{96}|[0-9a-fA-F]{126})\z/) }
     return invalid unless raw.size == out.size && valid_write?(len, out.size / 2, status)
     down = (raw[10, 2].to_i(16) & 4) != 0
-    if pitch
+    point = pitch&.match?(/\AA\d/) || false
+    if point
+      require_relative "../gyro_d2/point_audit"
+      @points ||= GyroD2::PointAudit.new
+      return invalid unless down && attempts == "1" && (status != "ok" || disposition == "direct")
+      simulated = @points.add(pitch, event, read, write, [raw].pack("H*"), dy, dz, status == "ok", !@current[session])
+      return invalid unless simulated
+    elsif pitch
       trial = parse_trial(pitch, event, dy, dz, low)
       return invalid unless down && trial
       index, step, tilt = trial
-    elsif event == "pitch_hold"
+    elsif event == "pitch_hold" || %w[point_r point_l point_hold].include?(event)
       return invalid
     end
+    @points&.stop(event, !down && status == "ok") unless point
 
     if event == "gate_ready"
       return invalid if @ready_errors || down || pitch || status != "ok" || !dy.zero? || !dz.zero? ||
@@ -179,7 +187,7 @@ class GyroD0Summary
             press[:interrupted] = true
           end
         end
-      elsif pitch
+      elsif pitch && !point
         press[:pitch] = pitch[0]
       end
       press[:interrupted] = true if status != "ok" || %w[manual stale gap conflict imu fault].include?(event)
@@ -212,7 +220,9 @@ class GyroD0Summary
       end
     end
     expected = input.dup
-    if tilt
+    if point
+      expected = simulated.byteslice(13, 36).unpack("s<*")
+    elsif tilt
       simulated = GyroD0::Pitch.rotate!([raw].pack("H*"), step, event == "pitch_hold", tilt)
       expected = simulated.byteslice(13, 36).unpack("s<*")
     end
@@ -237,6 +247,7 @@ class GyroD0Summary
       "開始 #{c[:started]} 回  補正書込 #{c[:corrected]} 件  判定内訳 " + totals(@events),
       press_report,
       pitch_report,
+      @points&.report,
       check_report,
       trim_report,
       ("D2 起動時の書込失敗 #{@ready_errors} 件  復帰後の書込失敗 #{c['error'] - @ready_errors} 件" \
@@ -253,7 +264,9 @@ class GyroD0Summary
   def clean?
     @counts["ok"].positive? && @counts.values_at("short", "error", :invalid, :mismatch, :missing).all?(&:zero?) &&
       @drops.values.sum.zero? && @events.values_at("fault", "retry").all?(&:zero?) &&
-      (!@low_mode || low_rows.all?(&:last))
+      (!@low_mode || low_rows.all?(&:last)) && @events["point_stop"].zero? &&
+      (!@points || (@last.size == 1 && @points.trials.size == @presses.size &&
+                    @points.trials.all? { |trial| @points.complete?(trial) }))
   end
 
   private

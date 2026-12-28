@@ -12,9 +12,10 @@ end
 
 # A separate unprivileged consumer. Never persist unrelated PBM messages.
 STDOUT.sync = true
+point = ARGV[1] == "--aim-point"
 duo = ARGV[1] == "--trim-duo"
 trim = duo || ARGV[1] == "--trim-test"
-gate = trim || ARGV[1] == "--gate-test"
+gate = point || trim || ARGV[1] == "--gate-test"
 require_relative "../gyro_d2/gate" if gate
 horizontal = gate || ARGV[1] == "--horizontal"
 series = GyroD0::SERIES_BY_FLAG[ARGV[1]]
@@ -70,7 +71,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
       elsif phase == :waiting && status == "error"
         puts "[D2] 起動時のUSB書込失敗を記録。押さずに1秒以上の連続成功を待ちます。"
       elsif phase == :ready
-        puts "[D2] 復帰確認。起動時の失敗は記録に残ります。水平試験の案内を待ってください。"
+        puts "[D2] 復帰確認。起動時の失敗は記録に残ります。#{point ? '座標試験' : '水平試験'}の案内を待ってください。"
       end
     end
     if !announced && event == "idle" && status == "ok"
@@ -81,7 +82,9 @@ File.open(ARGV.fetch(0), "ab") do |log|
     if prompt_at && read.to_i >= prompt_at && status == "ok" &&
        (event == "idle" || (gate && event == "gate_ready")) &&
        !gate_blocked && (!boot["errors"] || boot["ready"])
-      if series
+      if point
+        puts "[D2] 座標試験の準備完了。Macの合図に合わせて十字右だけを操作してください。"
+      elsif series
         prompt = vertical ? series::PROMPT : "毎回Macの合図を待ち、十字キー右だけを約0.4秒押して離します。"
         puts "[D1] #{series::TITLE}#{series::ORDER.size}回。次は #{series.label(1)}。#{prompt}"
       elsif horizontal
@@ -105,7 +108,9 @@ File.open(ARGV.fetch(0), "ab") do |log|
 
     edge = down && !held
     if held && !down
-      if series && current
+      if point
+        puts "[D2] ##{seq} #{name} 解放。初回補正 #{corrections} 件。"
+      elsif series && current
         note = tagged < series.limit(current) ? (timed_out ? " 時間上限" : " 不足・中断") : ""
         if vertical
           span = hold_start && last_hold ? (last_hold - hold_start) / 1000 : 0
@@ -156,11 +161,13 @@ File.open(ARGV.fetch(0), "ab") do |log|
     end
     success = status == "ok"
     timed_out = true if series && success && event == "timeout"
-    trimming = (trim && %w[trim_r trim_l].include?(event)) || (duo && %w[duo_r duo_l].include?(event))
+    trimming = (point && %w[point_r point_l].include?(event)) || (trim && %w[trim_r trim_l].include?(event)) || (duo && %w[duo_r duo_l].include?(event))
     corrections += 1 if down && success && !trimming && (dy.to_i != 0 || dz.to_i != 0)
 
     if pitch
-      if series
+      if point
+        label = pitch.split(".").first
+      elsif series
         begin
           trial, step = series.parse(pitch)
         rescue ArgumentError
@@ -207,6 +214,8 @@ File.open(ARGV.fetch(0), "ab") do |log|
     state = "#{label} #{state}" if pitch
     if edge || (success && event == "start")
       puts "[D0] ##{seq} #{edge ? '十字右 ' : ''}#{state}  GY=#{dy} GZ=#{dz}  USB=#{usb}#{detail}"
+    elsif point && event == "point_stop"
+      puts "[D2] ##{seq} 座標補正の受付を停止。十字右を離してください。"
     elsif trimming
       suffix = event.start_with?("duo_") ? "・2件目" : ""
       puts "[D2] ##{seq} 微調整 #{event.end_with?('_r') ? '右' : '左'}#{suffix} GZ=#{dz}  USB=#{usb}#{detail}"

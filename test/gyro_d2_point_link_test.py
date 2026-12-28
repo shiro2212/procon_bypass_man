@@ -1,0 +1,225 @@
+"""Offline P1 transport. Local subprocesses, synthetic 0x30 reports, no network."""
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "examples/gyro_d2"))
+import point_link as pl
+
+RUBY = r"""
+require_relative "examples/gyro_d0/bridge"
+require_relative "examples/gyro_d2/point"
+io=File.open(ARGV[0],File::RDONLY | File::NONBLOCK)
+log=File.open(ARGV[1],"ab")
+state={"current_layer_key"=>"up"}
+now=0
+bridge=GyroD0::Bridge.new(GyroD0::Plan.new(observe: true),
+  point: GyroD2::Point.new(io), wait: ->(*) { :timeout },
+  shared: -> {state},clock: -> {now},log: log)
+STDOUT.sync=true
+puts "ok"
+STDIN.each_line.with_index do |s,i|
+  t,button,permit=s.split.map(&:to_i)
+  if permit==1 && !IO.select([io],nil,nil,1)
+    abort "no request"
+  end
+  raw="\x30".b+"\0".b*63
+  raw.setbyte(1,i%256)
+  raw.setbyte(5,button)
+  raw[6,6]="\x00\x08\x80".b*2
+  raw[13,36]=[i%30,-150,4095,-11,-7,3].pack("s<*")*3
+  now=t
+  bridge.receive(raw)
+  now=t+800
+  bridge.transmit(raw) do |out|
+    raise IO::EAGAINWaitWritable if ARGV[2]=="warm" && i==6
+    out.bytesize
+  end
+  bridge.finish
+  puts "ok"
+end
+"""
+
+
+def logrow(i, event="idle", button=0):
+    a = bytearray(64)
+    a[0], a[5] = 48, button
+    t = 1000000 + i*13000
+    return (f"D0,abcdef0123456789,{i},{t},{t+500},64,ok,{event},0,0,"
+            f"{a.hex()},{a.hex()},0,1,-,direct\n").encode()
+
+
+class PointLinkTest(unittest.TestCase):
+    def test_bounds(self):
+        self.assertTrue(pl._valid(9999, 12, 160, 0, 0, -60))
+        for p in [(True,6,60,0,0,0), (0,3,60,0,0,0), (1,3,200,6,161,0),
+                  (1,12,161,3,-60,0), (1,0,0,0,0,0), (1,3,60,0,0,-61)]:
+            self.assertFalse(pl._valid(*p))
+        with self.assertRaises(pl.PointError):
+            pl.PointLink("a@x; echo")
+        for elapsed in (.01, 1, 30, 60):
+            stamp = pl._deadline((0, 0, 3000000000, 2000000000), 2+elapsed)
+            self.assertLess(stamp, 3000000 + (elapsed+.050)*999800)
+            self.assertGreater(stamp, 3000000 + elapsed*1000000 + 34000)
+
+    def test_bad_serial_and_early_press(self):
+        for row in (logrow(2,"point_stop",4), logrow(4),
+                    logrow(2).replace(b",ok,",b",error,"), logrow(2).replace(b",0,1,-",b",1,1,-")):
+            log = io.BytesIO(logrow(1))
+            r = pl._Reader(log)
+            log.write(row)
+            if b"point_stop" in row:
+                r.scan()
+                self.assertEqual(r.s["state"], "aborted")
+            else:
+                with self.assertRaises(ValueError):
+                    r.scan()
+
+    def test_fifo_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)/"d0-abcdefgh"
+            p.write_bytes(logrow(1))
+            fifo = p.with_suffix(".point")
+            os.mkfifo(fifo, 0o600)
+            fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                with p.open("rb") as log:
+                    pipe = pl._Pipe(log, tmp)
+                    try:
+                        r = pl._Reader(log)
+                        for packet in (b"P1 1 1063001 3 66 0 0 0\n", b"P1 1 1013000 3 66 0 0 0\n",
+                                       b"P1 1 1063000 3 66 0 0 60\n", b"P1 1 1063000 3 0 0 0 0\n"):
+                            with self.assertRaises(ValueError):
+                                r.permit(packet, pipe, lambda: 1013000)
+                        fifo.unlink()
+                        os.mkfifo(fifo, 0o600)
+                        with self.assertRaises(ValueError):
+                            r.permit(b"P1 1 1063000 3 66 0 0 0\n", pipe, lambda: 1013000)
+                    finally:
+                        pipe.close()
+            finally:
+                os.close(fd)
+
+    @unittest.skipUnless(shutil.which("ruby"), "Ruby interop")
+    def test_worker_and_ruby(self):
+        for warm, plan, mode in [(False, (6,-160,3,-157), "point"),
+                                 (True, (6,-160,3,-130), "trim"),
+                                 (False, (3,155,6,160), "early"),
+                                 (False, (12,160,0,0), "expiry"),
+                                 (False, (0,0,6,150), "hold")]:
+            with self.subTest(plan=plan, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp)/"d0-01234567"
+                log.touch(mode=0o600)
+                fifo = log.with_suffix(".point")
+                os.mkfifo(fifo, 0o600)
+                with subprocess.Popen(["ruby","-e",RUBY,str(fifo),str(log),"warm" if warm else "clean"],
+                                      text=True, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+                    self.assertEqual(proc.stdout.readline(), "ok\n")
+                    self.run_local(proc, log, plan, mode, warm)
+
+    def run_local(self, proc, log, plan, mode, warm):
+        # Simulated monotonic time progresses only on a synthetic HID read.
+        # No wall-clock sleep is relied on for 50ms expiry tests.
+        t = 8000000
+
+        def emit(button, permit=False, delta=13000):
+            nonlocal t
+            t += delta
+            proc.stdin.write(f"{t} {button} {int(permit)}\n")
+            proc.stdin.flush()
+            self.assertEqual(proc.stdout.readline(), "ok\n")
+
+        for _ in range(160 if warm else 2):
+            emit(0)
+        agent = pl._source() + """
+from types import SimpleNamespace
+log=Path(sys.argv[1])
+def clock():
+    return int(log.read_bytes().splitlines()[-1].split(b',')[4])*1000
+time=SimpleNamespace(monotonic_ns=clock)
+_serve(log.parent)
+"""
+        link = pl.PointLink("test@pi")
+        link.link.argv = [sys.executable,"-I","-B","-u","-c",agent,str(log)]
+        def probes(_):
+            return [(n-10000,n,n,n+10000) for n in range(t*1000-200000,t*1000,40000)]
+        link.link.probes = probes
+        clock = SimpleNamespace(monotonic=lambda: (t+1000)/1e6)
+
+        def wait():
+            end = time.monotonic()+1
+            while time.monotonic() < end:
+                s = link.status()
+                if s["seen"] >= (t+790)/1e6:
+                    return s
+                time.sleep(.001)
+            self.fail("no Pi status")
+
+        with patch.object(pl, "time", clock), link:
+            self.assertEqual(link.attach()["startup"], int(warm))
+            if mode == "point":
+                # Complete single shot with 60 Hz frames, independent controller
+                # cadence, lagged XY motion and one actual FIFO trim. No device.
+                from point_control import Shot, Sample
+                shot = Shot((30,-19))
+                self.assertEqual(shot.command,plan)
+                for frame in range(135):
+                    s = wait()
+                    received = clock.monotonic()-.0004
+                    travel = min(1.,max(0.,(frame-49)/5))
+                    sample = Sample(received-.009,received,24*travel,-19*travel,.95)
+                    label, grant = shot.update(sample,s,clock.monotonic())
+                    if shot.done:
+                        self.assertEqual((s["x"],s["y"],s["trim"]), (6,3,-60))
+                        self.assertEqual(shot.score(s)["error"],6)
+                        self.assertFalse(shot.score(s)["hit"])
+                        break
+                    if grant is not None:
+                        self.assertTrue(link.send(received,1,*plan,grant))
+                    down = 42 <= frame < 115
+                    # One pair of short reports in every five video frames.
+                    if frame % 5 == 3:
+                        emit(4 if down else 0,grant is not None,8333)
+                        emit(4 if down else 0,False,8334)
+                    else:
+                        emit(4 if down else 0,grant is not None,16667)
+                self.assertTrue(shot.done)
+                return
+            if mode == "early":
+                emit(4)
+                self.assertEqual(wait()["state"], "aborted")
+                return
+            self.assertFalse(link.send(clock.monotonic()-.080,1,*plan))
+            for step in range(26):
+                grant = -60 if mode == "trim" and step == 22 else 0
+                authorized = mode != "expiry" or step < 4
+                if authorized:
+                    self.assertTrue(link.send(clock.monotonic()-.0004, 1, *plan, grant))
+                emit(4 if step else 0, authorized)
+                s = wait()
+                if s["state"] == "aborted":
+                    self.assertEqual(mode, "expiry")
+                    self.assertLessEqual(s["x"], 6)
+                    return
+            self.assertEqual((s["state"],s["x"],s["y"]), ("hold",plan[0],plan[2]))
+            self.assertLess(s["first"],s["last"])
+            self.assertLess(s["last"],s["stop"])
+            self.assertEqual(s["trim"], -60 if mode == "trim" else 0)
+            emit(0)
+            self.assertEqual(wait()["state"], "release")
+            self.assertTrue(link.send(clock.monotonic()-.0004, 1, *plan))
+            emit(0)
+            self.assertEqual(wait()["state"], "release")
+
+
+if __name__ == "__main__":
+    unittest.main()

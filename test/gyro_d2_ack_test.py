@@ -3,7 +3,6 @@ import io
 from pathlib import Path
 import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import MagicMock
 
@@ -173,11 +172,17 @@ class CheckHeldTest(unittest.TestCase):
             path=Path(d)/"d0-0123abcd"
             argv=local_command()
             argv[-1]=argv[-1].replace("stream = open_current()",f"stream = open_current({d!r})")
+            # Drive this local child from synthetic input timestamps. Scheduler
+            # pauses must not age the fixture past the real 40 ms guard.
+            argv[-1] = ("from pathlib import Path\n"
+                        f"def synthetic_ns():\n    return (int(Path({str(path)!r}).read_bytes()"
+                        ".splitlines()[-1].split(b',')[4])+2100)*1000\n"
+                        + argv[-1].replace("time.monotonic_ns()", "synthetic_ns()"))
             rows=records()
             with Link(argv) as link:
                 with self.assertRaises(ValueError):
                     link.check_held(1)
-                base=time.monotonic_ns()//1000-12000
+                base=1_000_000
                 for i,row in enumerate(rows):
                     t=base+1000*i
                     row[3:5]=[str(t),str(t+900)]
@@ -190,6 +195,7 @@ class CheckHeldTest(unittest.TestCase):
                     f.write(serialize(rows[2:10]))
                 result=link.check_held(1)
                 self.assertTrue(result["held"])
+                self.assertEqual(result["reply_us"]-result["seen_us"],3000)
                 self.assertEqual(result["stop_us"],int(rows[8][4]))
                 self.assertEqual(set(result),{"index","held","seen_us","stop_us","read_us","reply_us"})
                 with path.open("ab") as f:
@@ -198,7 +204,7 @@ class CheckHeldTest(unittest.TestCase):
                 self.assertEqual(len(link.probes(2)),2)
                 with path.open("ab") as f:
                     f.write(serialize(rows[11:]))
-                time.sleep(max(0,int(rows[-1][3])/1e6-time.monotonic()+.01))
+
                 self.assertEqual(len(link.snapshot(False)["events"]),12)
 
     def test_reply_validation(self):

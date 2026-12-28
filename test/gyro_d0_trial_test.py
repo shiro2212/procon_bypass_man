@@ -63,7 +63,7 @@ case "$1" in
       run)
         [[ $(cat "$HOME/state") != active ]] || exit 92
         case "$2" in
-          --trim-duo|--trim-test|--gate-test) [[ -p "$3" ]] || exit 98;;
+          --aim-point|--trim-duo|--trim-test|--gate-test) [[ -p "$3" ]] || exit 98;;
         esac
         echo 'D0,mock-report' >&2
         [[ $FAULT != interrupt ]] || exit 130
@@ -136,7 +136,7 @@ def exercise(home):
                 assert 'run' not in calls, detail
             else:
                 assert calls.count('run') == 1, detail
-                suffix = {'--trim-duo':'duo','--trim-test':'trim','--gate-test':'gate'}.get(options[0] if options else '')
+                suffix = {'--aim-point':'point','--trim-duo':'duo','--trim-test':'trim','--gate-test':'gate'}.get(options[0] if options else '')
                 assert (home / 'check.args').read_text().strip() == ' '.join([str(home/'tmp/zl_sneak'), *options]), detail
                 assert (home / 'record.args').read_text().strip() == (options[0] if options else ''), detail
                 args = [str(home / 'tmp/zl_sneak'), *options]
@@ -162,9 +162,10 @@ def exercise(home):
         trial(initial, options=['--d0-check'])
         trial(initial, options=['--pitch-ab'])
         trial(initial, options=['--horizontal'])
-        for flag in ('--trim-duo','--trim-test','--gate-test'):
+        for flag in ('--aim-point','--trim-duo','--trim-test','--gate-test'):
             trial(initial, options=[flag])
         trial(initial, 'interrupt', options=['--trim-duo'])
+        trial(initial, 'interrupt', options=['--aim-point'])
         trial(initial, options=['--low-strength'])
         trial(initial, options=['--threshold'])
         trial(initial, options=['--micro'])

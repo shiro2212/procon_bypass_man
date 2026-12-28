@@ -170,6 +170,14 @@ module GyroD0
       return stop(state, base, :held) unless edge || state["start"]
       return stop(state, base, :conflict) unless alone?(raw, base)
       return stop(state, base, :manual) if tilted?(raw)
+      apply_down(state, raw, base, read_us, now_us, edge)
+    rescue StandardError
+      stop(state, base, :fault)
+    end
+
+    private
+
+    def apply_down(state, raw, base, read_us, now_us, edge)
       index = edge ? state["next"].to_i : state.fetch("index")
       return stop(state, base, :fault) if @plan.horizontal && !Horizontal::ORDER.include?(index + 1)
       if @plan.series
@@ -210,11 +218,7 @@ module GyroD0
         state.delete("accepted")
       end
       Result.new(out, state["accepted"] ? :active : :start, dy, dz, tag)
-    rescue StandardError
-      stop(state, base, :fault)
     end
-
-    private
 
     def stop(state, base, event)
       Pulse.cancel(state)

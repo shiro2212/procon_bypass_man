@@ -44,9 +44,13 @@ module GyroD2
     end
 
     def self.open(path, trim: false, duo: false)
+      suffix = duo ? "duo" : (trim ? "trim" : "gate")
+      open_fifo(path, suffix) { |io| new(io, trim: trim, duo: duo) }
+    end
+
+    def self.open_fifo(path, suffix)
       uid = ENV.fetch("SUDO_UID", "")
       raise ArgumentError, "試験用FIFOの所有者を確認してください。" unless uid.match?(/\A[1-9][0-9]*\z/)
-      suffix = duo ? "duo" : (trim ? "trim" : "gate")
       unless path && path.match?(%r{\A/[^\r\n]*/pbm-gyro-logs/d0-[0-9a-zA-Z]{8}\.#{suffix}\z})
         raise ArgumentError, "試験用FIFOのパスを確認してください。"
       end
@@ -58,7 +62,7 @@ module GyroD2
              stat.nlink == 1 && stat.dev == before.dev && stat.ino == before.ino
         raise ArgumentError, "試験用FIFOの種類・所有者・権限を確認してください。"
       end
-      new(io.binmode, trim: trim, duo: duo)
+      yield io.binmode
     rescue StandardError
       io&.close
       raise

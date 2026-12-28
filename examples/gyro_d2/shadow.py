@@ -19,12 +19,20 @@ def classify(residual):
 
 class Detector:
     """A one-shot decision on an observed prefix. Time is in seconds."""
-    def __init__(self, target):
+    def __init__(self, target, *, offset=None):
+        # In the calibration trial the coarse target supplies only its sign.
+        # The new local origin is frozen exactly once, at the first plateau.
+        self.offset = offset
+        self.reason = ""
         self.sign = 1 if target > 0 else -1
         self.target = target
         self.ready = False
         self.done = False
         self.moves = self.still = 0
+
+    def reject(self, reason):
+        self.done = True
+        self.reason = reason
 
     def update(self, frames, cue):
         if self.done:
@@ -33,8 +41,7 @@ class Detector:
         if not self.ready:
             base = [v for v in frames if v.pts < cue-.03]
             if len(base)<8 or base[-1].pts-base[0].pts < .45:
-                self.done = True
-                return None
+                return self.reject("開始前の映像不足")
             self.x0 = median(v.x for v in base)
             self.y0 = median(v.y for v in base)
             self.prev = None
@@ -44,21 +51,23 @@ class Detector:
             window = [f]
         for v in window:
             p = self.prev
+            if v.reason=="disagreement":
+                return self.reject("背景追跡の不一致")
             if (v.dropped or not .5 <= v.quality <= 1 or v.method=="lost"
-                    or v.reason=="disagreement" or abs(v.y-self.y0)>2
-                    or not all(map(isfinite,(v.pts,v.received,v.x,v.y)))
-                    or (p and not (.010 < v.pts-p.pts < .024 and
-                                    .005 < v.received-p.received < .028))
-                    or (v.pts<=cue and abs(v.x-self.x0)>1.2)):
-                self.done = True
-                return None
+                    or abs(v.y-self.y0)>2 or not all(map(isfinite,(v.pts,v.received,v.x,v.y)))):
+                return self.reject("背景追跡・縦変化・取得を確認")
+            if p and not .010 < v.pts-p.pts < .024:
+                return self.reject(f"映像PTS間隔 {(v.pts-p.pts)*1000:.1f}ms")
+            if p and not .005 < v.received-p.received < .028:
+                return self.reject(f"映像受信間隔 {(v.received-p.received)*1000:.1f}ms")
+            if v.pts<=cue and abs(v.x-self.x0)>1.2:
+                return self.reject("合図前の移動")
             self.prev = v
             if v.pts <= cue or not p:
                 continue
             # Do not start a late decision close to the yellow release cue.
             if v.pts-cue > .78:
-                self.done = True
-                return None
+                return self.reject("静止判定が780msの期限を超過")
             step = self.sign*(p.x-v.x)
             if not self.moves and abs(v.x-self.x0) <= 1.2:
                 continue
@@ -68,37 +77,38 @@ class Detector:
                     self.first = v.received
                     self.step = step
                 elif abs(step/self.step-1)>.40 or self.moves>13:
-                    self.done = True
-                    return None
+                    return self.reject("移動速度または区間数が範囲外")
             elif abs(step)<=.65 and self.moves>=3:
                 self.still += 1
                 if self.still==3:
                     self.done = True
                     pos = self.x0-v.x
-                    residual = self.target-pos
+                    residual = self.target-pos if self.offset is None else self.offset
                     return dict(frame=v.received,first=self.first,x=pos,
                                 residual=residual,decision=classify(residual))
             else:
-                self.done = True
-                return None
+                return self.reject("移動方向・静止条件を確認")
         return None
 
 
-def simulate(frames, target):
+def simulate(frames, target, *, offset=None, failures=None):
     """Rebuild the decision from prefixes only. No clock or network simulation."""
-    detector = Detector(target)
+    detector = Detector(target,offset=offset)
     cue = min(frames,key=lambda f:abs(f.t)).pts
     for i,f in enumerate(frames):
         if f.pts >= cue:
             result = detector.update(frames[:i+1],cue)
             if result is not None or detector.done:
+                if result is None and failures is not None:
+                    failures.append(detector.reason)
                 return result
 
 
 class Watch:
-    def __init__(self,survey,clock,distances=PLAN):
+    def __init__(self,survey,clock,distances=PLAN,*,offsets=None):
         self.survey, self.clock = survey,clock
-        self.detectors = {k:Detector(t) for k,t in zip(KEYS,distances)}
+        self.detectors = {k:Detector(t,offset=None if offsets is None else offsets[i])
+                          for i,(k,t) in enumerate(zip(KEYS,distances))}
         self.decisions = {}
         self.arm = None
 

@@ -1,4 +1,4 @@
-"""D1 timing and D2 tabletop trials. Only --trim-test requests a single additional GZ report."""
+"""D1 timing and D2 tabletop trials. Only explicit trim modes allow a single extra GZ report."""
 import argparse
 import csv
 from datetime import datetime
@@ -226,6 +226,8 @@ def replay(folder):
                 or data.get("gate_test") != 1 or "shadow_px" not in data):
             raise ValueError("起動時のUSB異常の初回確認と終了集計が一致しません。")
     rows = analyze(groups,size[0],data,cues)
+    if ("trim_step_px" in data or "step_checks" in data) and "trim_pairs" not in data:
+        raise ValueError("相対目標は比較試験に限定しています。")
     if "trim_pairs" in data and "trim_test" not in data:
         raise ValueError("微調整の比較試験形式が不正です。")
     if "trim_test" in data:
@@ -269,6 +271,9 @@ def save(folder, data):
         if "trim_pairs" in data:
             columns += target_module("pairs").EXTRA
             name = "pairs.csv"
+            if "trim_step_px" in data:
+                columns += target_module("pairs").STEP_COLUMNS
+                name = "step.csv"
     with (folder/name).open("x",newline="",encoding="utf8") as f:
         writer=csv.DictWriter(f,fieldnames=columns)
         writer.writeheader()
@@ -280,10 +285,14 @@ def save(folder, data):
 
 def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
             taps=False, require_clean=False, targets=False, shadow=False, gate_test=False, trim_test=False,
-            trim_pairs=False):
-    if trim_pairs and trim_test:
+            trim_pairs=False, trim_step=False):
+    if sum((trim_pairs,trim_test,trim_step))>1:
         raise ValueError("微調整と比較試験は同時指定できません。")
+    trim_pairs = trim_pairs or trim_step
     paired = target_module("pairs") if trim_pairs else None
+    enabled = paired.STEP_ACTIVE if trim_step else paired.ACTIVE if paired else ()
+    offsets = paired.OFFSETS if trim_step else None
+    step_checks = {}
     trim_test = trim_pairs or trim_test
     if trim_test and (gate_test or shadow or targets or taps):
         raise ValueError("追加補正は専用試験のみです。")
@@ -325,13 +334,22 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
         raise ValueError("Piのログ時刻が時計照合より新しくなっています。")
     # Fail closed if the stream, observer or survey has stopped while waiting for SSH.
     def live_guard(index,frame,direction):
-        return ((not paired or index in paired.ACTIVE) and
-                not survey.done.is_set() and survey.error is None and
-                observer.allows(index,frame,direction) and
-                source.trim_ready(frame,clock()))
+        # Controls face the same freshness checks in the local calibration.
+        # The final permission check always prevents sending on controls.
+        if paired and not trim_step and index not in enabled:
+            return False
+        ready = (not survey.done.is_set() and survey.error is None and
+                 observer.allows(index,frame,direction) and source.trim_ready(frame,clock()))
+        if trim_step:
+            at=clock()
+            ready=ready and frame<=at<=frame+.049
+            step_checks[IDS[index-1]]=dict(ok=ready,time=at)
+        return ready and (not paired or index in enabled)
     with Survey(link,clock,gate,live_guard=live_guard if trim_test else None) as survey, camera as source:
         distances = paired.PLAN if paired else model.PLAN if shadow else plan.PLAN if targets else None
-        observer = model.Watch(survey,clock,distances) if shadow else None
+        if trim_step:
+            distances = paired.REFERENCE
+        observer = model.Watch(survey,clock,distances,offsets=offsets) if shadow else None
         class Guard:
             @property
             def dropped(self):
@@ -351,11 +369,16 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
             nonlocal cue_index
             # There is only one actionable cue per button edge.
             if msg.endswith("  待機"):
+                if trim_step and cue_index==0:
+                    tell("[D2] まもなく最初の緑です。まだ押さずに待機。")
                 return
             if "▶" in msg:
                 action = "十字キー右を軽く1回、すぐ離す" if taps else "十字キー右を押し続ける"
                 if targets or shadow:
-                    action += "　目標 " + plan.label(distances[cue_index])
+                    if trim_step:
+                        action += "　静止位置から " + plan.label(offsets[cue_index])
+                    else:
+                        action += "　目標 " + plan.label(distances[cue_index])
                     cue_index += 1
                     if gate_test and not trim_test:
                         survey.prepare(cue_index)
@@ -392,7 +415,9 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
         if trim_test:
             data["trim_test"] = 1
             if paired:
-                data["trim_pairs"] = list(paired.ACTIVE)
+                data["trim_pairs"] = list(enabled)
+                if trim_step:
+                    data.update(trim_step_px=list(offsets),step_checks=step_checks)
     return save(folder,data)
 
 
@@ -404,6 +429,7 @@ def main():
     mode.add_argument("--replay",type=Path)
     parser.add_argument("--ssh",metavar="USER@HOST")
     style=parser.add_mutually_exclusive_group()
+    style.add_argument("--trim-step",action="store_true",help="試し撃ち限定。初回静止位置から±10pxの対比較、追加はGZ±60の1レポートまで")
     style.add_argument("--trim-pairs",action="store_true",help="試し撃ち限定。6組の対比較、片方で最大1レポートの追加を許可")
     style.add_argument("--trim-test",action="store_true",help="D2 試し撃ちのみ。保持中にGZ絶対値60を最大1レポート追加")
     style.add_argument("--gate-test",action="store_true",help="D2 判定をPiに渡して受理を記録。追加操作なし")
@@ -415,6 +441,8 @@ def main():
     args=parser.parse_args()
     if args.require_clean and not args.live:
         parser.error("--require-clean は --live でのみ指定できます。")
+    if args.trim_step and not args.live:
+        parser.error("--trim-step は --live でのみ指定できます。")
     if args.trim_pairs and not args.live:
         parser.error("--trim-pairs は --live でのみ指定できます。")
     if args.trim_test and not args.live:
@@ -434,7 +462,7 @@ def main():
         return
     if not args.ssh:
         parser.error("--ssh でいつもの接続先を指定してください。")
-    if args.trim_test or args.trim_pairs:
+    if args.trim_test or args.trim_pairs or args.trim_step:
         print("[D2] 試し撃ち・感度＋4専用。水平移動後、十字右を保持中に限りGZ±60を最大1レポート実際に追加します。")
     if args.gate_test:
         print("[D2] 試し撃ち専用。Piに方向候補と期限を送ります。追加の操作は出しません。")
@@ -447,12 +475,14 @@ def main():
         from adaptive import AdaptiveTracker
         from capture import LiveCapture
         cv2.setNumThreads(2)
-        if args.trim_test or args.trim_pairs:
+        if args.trim_test or args.trim_pairs or args.trim_step:
             print("[D2] Piで --trim-test を起動。平置きで「水平6回。次は 1/6」の案内を待ちます。")
         elif args.gate_test:
             print("[D2] Piで更新版 --gate-test を新規起動。平置きで「水平6回。次は 1/6」が出るまで待ちます。")
         else:
             print("Piで --horizontal を新規起動。2秒静置し「水平6回。次は 1/6」を待ちます。")
+        if args.trim_step:
+            print("[D2] 初回移動が止まった位置から左右10pxの仮目標。6組で追加あり・なしを比較します。")
         if args.trim_pairs:
             print("[D2] 2周とも左右37・52・68px。各組1回だけ微調整を許可。両方とも操作は同じです。")
         if args.shadow:
@@ -471,7 +501,8 @@ def main():
         print("[D1] 数値の保存先",folder)
         lines=capture(link,folder,LiveCapture(),AdaptiveTracker,lambda s: print(s,flush=True),
                       taps=args.tap,require_clean=args.require_clean,targets=args.targets,shadow=args.shadow,
-                      gate_test=args.gate_test,trim_test=args.trim_test,trim_pairs=args.trim_pairs)
+                      gate_test=args.gate_test,trim_test=args.trim_test,trim_pairs=args.trim_pairs,
+                      trim_step=args.trim_step)
     print(*lines,sep="\n")
     print("時刻照合終了。十字キーを離してPiでCtrl+C、終了集計を確認してください。")
 

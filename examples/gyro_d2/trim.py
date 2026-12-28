@@ -35,7 +35,7 @@ def endpoint(fs,guess):
     return median(tail)
 
 
-def score(rows,data,groups,bounds,model,gate,*,comparison=None):
+def score(rows,data,groups,bounds,model,gate,*,comparison=None,offsets=None):
     plan = model.PLAN if comparison is None else comparison
     guesses,acks,sent = data["observations"],data["acks"],data["forward"]
     if (data.get("trim_test")!=1 or data["version"]!=2 or data["prime"]
@@ -50,10 +50,14 @@ def score(rows,data,groups,bounds,model,gate,*,comparison=None):
     for i,(key,goal,e,base) in enumerate(zip(model.KEYS,plan,data["pi"]["events"],rows),1):
         f=groups[key]
         rec,ack,msg=guesses.get(key),acks.get(key),sent.get(key)
-        reconstructed=model.simulate(f,goal)
+        failures=[]
+        offset=offsets[i-1] if offsets is not None else None
+        reconstructed=model.simulate(f,goal,offset=offset,failures=failures)
         if ((rec is None)!=(reconstructed is None)
                 or (rec and any(rec[k]!=v for k,v in reconstructed.items()))):
             raise ValueError(f"{key} 保存した判定を再現できません。")
+        if offsets is not None:
+            goal=rec["x"]+offset if rec else None
         adjusted="gate_dir" in e
         if (adjusted!=("trim_stop_us" in e) or (adjusted and not msg)
                 or (msg and (not rec or not ack or not 5<abs(rec["residual"])<=15))):
@@ -76,6 +80,8 @@ def score(rows,data,groups,bounds,model,gate,*,comparison=None):
             if e["end"]!="timeout" or e["count"]!=(6 if e["trial"]<=10 else 12):
                 raise ValueError("途中解除または件数未達")
             if not rec or not ack:
+                if offsets is not None:
+                    raise ValueError(failures[0] if failures else "映像判定または押下照会なし")
                 raise ValueError("映像判定または照会なし")
             reason=model.check(rec,ack,e,bounds(data,e["stop_us"]),bounds(data,e["write_us"]),
                                bounds(data,e["release_read_us"]),i)
@@ -100,7 +106,7 @@ def score(rows,data,groups,bounds,model,gate,*,comparison=None):
             diff=abs(rec["residual"])-abs(residual)
             item.update(pos_px=rec["x"],endpoint_px=end,residual_px=rec["residual"],
                         end_residual_px=residual,improvement_px=diff)
-            lines.append(f'{key} 目標 {goal:+d}  {state}  残差 {rec["residual"]:+.2f} → {residual:+.2f}  縮小量 {diff:+.2f}')
+            lines.append(f'{key} 目標 {goal:+g}  {state}  残差 {rec["residual"]:+.2f} → {residual:+.2f}  縮小量 {diff:+.2f}')
         except ValueError as exc:
             item["reason"]=str(exc)
             lines.append(f"{key} {state}  保留  {exc}")

@@ -165,6 +165,8 @@ class LowTest(unittest.TestCase):
             lines, _ = summarize(flagged, size[0], True)
             self.assertTrue(any("強度 16　保留" in s and "右1/1・左2/2" in s for s in lines))
             self.assertFalse(any("14 は判定幅内、16" in s for s in lines))
+            self.assertFalse(any("最小値は" in s for s in lines))
+            self.assertTrue(any("下限の判定は保留" in s for s in lines))
             rows[3]["move"] *= -1
             lines, _ = summarize(rows, size[0], True)
             self.assertTrue(any("ばらつきあり" in s and "右1/2・左2/2" in s for s in lines))

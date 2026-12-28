@@ -9,6 +9,7 @@ import numpy as np
 
 from measure import assess
 from review import read_groups
+from response_tail import response_lines
 
 # Positive values command camera movement to the right. Each command has
 # its own label, including every zero control, even when there is no motion.
@@ -142,7 +143,9 @@ def summarize(rows, width, matched=False):
             sides = "　" + "・".join(counts)
         lines.append(f"強度 {level}　{state}　有効 {len(group)}/4{displayed}{sides}")
     stable = [k for k in levels if all(states[j] == "左右で再現" for j in levels if j >= k)]
-    if stable:
+    if edge and any(state == "保留" for state in states.values()):
+        lines.append("有効数が不足する強度があるため、連続して反応する下限の判定は保留。")
+    elif stable:
         low = min(stable)
         lines.append(f"今回、これ以上の全試験強度で左右が再現した最小値は {low}。")
         if edge and low > min(levels) and all(states[j] == "判定幅内" for j in levels if j < low):
@@ -151,6 +154,7 @@ def summarize(rows, width, matched=False):
     lines.append("判定幅内には映像で区別できない小さな動きも含みます。デッドゾーンの境界や入力遅延は未確定です。")
     if len(good) != len(rows):
         lines.append("除外　" + "　".join(r["id"] + " " + r["reason"] for r in rows if r["reason"]))
+    lines.extend(response_lines(rows, threshold, levels))
     return lines, threshold
 
 

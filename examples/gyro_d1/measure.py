@@ -118,7 +118,7 @@ def assess(trial, frames, width, *, endpoint_only=False):
     # A change in just the last few frames can escape the baseline p90.
     if (result.noise > max(1, 2 * scale) or t[before][-1] < -.10 or
             np.hypot(sx[before][-1], sy[before][-1]) > floor):
-        result.reason = "押下前に動きあり"
+        result.reason = "合図前に動きあり" if endpoint_only else "押下前に動きあり"
     elif endpoint_only:
         # Low-strength controls need a measured zero and a sign-independent
         # endpoint. The caller checks stability and the control noise floor.

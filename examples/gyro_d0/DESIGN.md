@@ -10,6 +10,8 @@
 
 追加測定の `--threshold` は同じ上限と停止条件で、水平強度12、14、16、18を左右各2回、加算ゼロを4回使う。T01〜T20を専用に割り当て、T20で停止する。各タグの指令とGZの符号を検証する。集計ではゼロ対照も含めてLとTの混在を拒否し、Macとの照合には同じセッションの「D1境界」行を使う。
 
+[終了後の診断](inspect_series.rb) は保存されたL・T列のいずれか1セッションを対象に、書込失敗の受信連番と発生区間、各試行の受信間隔と補正前GZを表示する。元の合格判定やUSB再試行条件は変更しない。[事後診断の手順](../gyro_d1/README.md) を参照。
+
 ## どこで操作が変わるか
 
 - [入力処理](../../lib/procon_bypass_man/bypass/procon_to_switch.rb) はプロコンから最大64バイトを読み、[受信バイナリ](../../lib/procon_bypass_man/procon/value_objects/binary/inbound_procon_binary.rb) で先頭が 0x30 なら操作と判定する。[表示用の要約](../../lib/procon_bypass_man/procon/value_objects/procon_reader.rb) はボタンと左スティックだけなので、センサーの計測には使わない。
@@ -95,6 +97,7 @@ ruby test/gyro_d0_check_test.rb
 ruby test/gyro_d0_horizontal_test.rb
 ruby test/gyro_d0_low_test.rb
 ruby test/gyro_d0_threshold_test.rb
+ruby test/gyro_d0_inspect_series_test.rb
 ruby test/gyro_d0_pair_test.rb
 ruby test/gyro_d0_pipeline_test.rb
 python3 test/gyro_d0_trial_test.py

@@ -1,6 +1,6 @@
 # PBM 前イカロール実験キット
 
-2026-12-28 ｜ 14式竹筒銃・乙、軽量級、イカニンジャなし。試し撃ち場・合意のあるプライベートマッチ向け。**Piへの導入とSwitchでの確認は未実施。通常起動では新機能は無効。**
+2026-12-28 ｜ 14式竹筒銃・乙、軽量級、イカニンジャなし。試し撃ち場・合意のあるプライベートマッチ向け。**Piで short3 GP0 の模擬再生まで確認済み。USB接続とSwitchでの発動は未確認。通常起動では新機能は無効。**
 
 まず **short3** で左右のズレを確認し、次に **instant** を試す。short3 は全ギア共通で、準備13Fを使い、Bを3F保持する。instant は最初の出力でBを入れる。速度が足りないときや、浅い入力でも大きく飛び出す実装の場合は不利になる。実測後に選び直す。
 
@@ -24,9 +24,8 @@ git remote get-url origin
 git rev-parse HEAD
 /home/tommy/.rbenv/versions/3.0.1/bin/ruby -v
 systemctl is-active pbm.service
-systemctl show pbm.service -p FragmentPath -p WorkingDirectory -p ExecStart
+systemctl show pbm.service -p FragmentPath -p WorkingDirectory -p ExecStart -p MainPID -p ControlPID
 readlink -f /usr/share/pbm/current
-sudo ls -l tmp/zl_sneak/full_tilt.json
 ```
 
 リモートが shiro2212/procon_bypass_man で、起動中のサービスがこの開発ディレクトリを直接参照していないことを確認する。未コミットの編集や別ブランチの手動プロセスがある状態では切り替えない。既存の作業を消す操作は不要。
@@ -35,7 +34,11 @@ sudo ls -l tmp/zl_sneak/full_tilt.json
 cd ~/pbm-zl-sneak &&
 git diff --quiet HEAD -- &&
 git fetch origin refs/heads/codex/pbm-forward-roll:refs/remotes/origin/codex/pbm-forward-roll &&
-git switch codex/pbm-forward-roll &&
+if git show-ref --verify --quiet refs/heads/codex/pbm-forward-roll; then
+  git switch codex/pbm-forward-roll
+else
+  git switch --no-track -c codex/pbm-forward-roll origin/codex/pbm-forward-roll
+fi &&
 git merge --ff-only origin/codex/pbm-forward-roll &&
 test "$(git rev-parse HEAD)" = "$(git rev-parse origin/codex/pbm-forward-roll)" &&
 git log -1 --oneline
@@ -45,14 +48,18 @@ git log -1 --oneline
 
 ## 2　一時試験
 
-USBをつなぎ、Switchで有線通信と本体のボタン割り当てを確認する。物理Lがセンプク、Rがメイン、ZRがサブ、Bがジャンプ、左スティック押し込みが発動。ZLもPBMの受付対象だが、本体の割り当ては変換しない。
+USBをつなぎ、Switchで有線通信と本体のボタン割り当てを確認する。物理Lがセンプク、Rがメイン、ZRがサブ、Bがジャンプ、左スティック押し込みが発動。ZLもPBMの受付対象だが、本体の割り当ては変換しない。サービスを操作せずに試す場合は次のコマンドを使う。
 
 ```bash
 cd ~/pbm-zl-sneak
-bash examples/zl_sneak/roll_trial.sh short3 0
+bash examples/zl_sneak/roll_trial.sh short3 0 --stopped-only
 ```
 
-最後の数値はGP。0 / 3 / 6 / 10 / 20 / 29 / 30 / 57 に対応する。自動試験と `--check` が通り `Forward roll OK` が出てから、稼働中だったサービスを一時停止して `--run --roll short3 --roll-gp 0 --roll-lab --roll-log` を起動する。出力先は `~/pbm-roll-logs/` の新規ファイル。サービス定義と本番ディレクトリは変更しない。Ctrl+C で終了し、元が稼働中なら再開を試みる。終了後に `systemctl is-active pbm.service` を確認する。sudo認証が切れたときは再入力が必要になる場合がある。
+第2引数はGP。0 / 3 / 6 / 10 / 20 / 29 / 30 / 57 に対応する。スクリプトが36方向の校正と手動版の重複起動を `--check` で検査する。`Forward roll OK ... virtual clock` は模擬再生の合格を示す。続く `--run --roll short3 --roll-gp 0 --roll-lab --roll-log` で機器接続処理を終えると `ProconBypassMan::VERSION: 0.3.11` が表示される。接続タイムアウト後は待機したままになることがある。再試行の前に必ず前の端末で Ctrl+C を押して終了する。
+
+- `--stopped-only` は `sudo -n` で必要なRubyコマンドだけを実行する。認証が必要な場合は入力を求めず終了する。`--check` と `--run` の実行可否は個別に確認される。サービスが読み込まれ、`inactive` または `failed` で MainPID と ControlPID が両方0のときだけ手動版を起動する。サービスの停止・開始・失敗状態の解除は行わない。`failed` の原因は必要に応じて `systemctl status pbm.service --no-pager` で別途確認する。
+- `--stopped-only` を省くと、従来どおり稼働中のサービスを一時停止し、終了時に再開を試みる。sudoが認証を求めることがある。元が停止中なら開始しない。
+- どちらも `~/pbm-roll-logs/` に新規ログを作成する。サービス定義と本番ディレクトリは変更しない。Ctrl+C で終了し、終了後に `systemctl is-active pbm.service` を確認する。
 
 1. 上レイヤーを使う。必要なら物理ZR＋ZL＋マイナスを押しながら十字上を押し、一度すべて離す。
 2. 試し撃ち場で平らな床を広く塗り、カメラを固定する。スティックを先に進行方向へ全倒しで安定させ、Lを押して潜る。Lを先に押して急に全倒しにすると既存の慣性キャンセルが動くことがある。

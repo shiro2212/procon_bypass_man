@@ -127,6 +127,10 @@ if !ENV["PBM_ZL_SNEAK_RADIUS"] && (tuning || File.file?(speed_path))
 end
 puts "ZL sneak 固定半径 #{ENV.fetch('PBM_ZL_SNEAK_RADIUS', '1172')}" unless tuning || speed&.active?
 if roll_name
+  # Check before the trial launcher stops a service. PBM checks again at startup.
+  if check_only && (pid = ProconBypassMan.pid) && ProconBypassMan::ProcessChecker.running?(pid)
+    abort "[ROLL] 手動版が起動中です。先に終了してください。"
+  end
   require_relative "forward_roll"
   roll_options = { path: File.join(__dir__, "roll_patterns.json"), calibration: ZlSneakCalibration.current,
                    name: roll_name, gp: roll_gp || 0, lab: roll_lab, log: roll_log }

@@ -4,7 +4,17 @@ import csv
 import math
 from pathlib import Path
 
-from measure import Frame, ORDER, describe, evaluate, group_summary
+from measure import CANDIDATES, Frame, ORDER, describe, evaluate, group_summary
+
+
+def _optional(row, name):
+    value = row.get(name)
+    if value is None or value == "":
+        return None
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("照合情報が不正")
+    return number
 
 
 def review(path):
@@ -29,7 +39,8 @@ def review(path):
                           float(row["background_dx_px"]), float(row["background_dy_px"]),
                           float(row["quality"]), int(row["drops"]), float(row["relative_pts_s"]),
                           row.get("method", "fixed"), row.get("reason", "fixed"),
-                          int(row.get("anchor_count", 0)))
+                          int(row.get("anchor_count", 0)), _optional(row, "direct_error_px"),
+                          tuple(_optional(row, key) for key in CANDIDATES))
             if (not all(map(math.isfinite, (frame.pts, frame.received, frame.x, frame.y,
                                             frame.quality, frame.t))) or
                     not 0 <= frame.quality <= 1 or frame.dropped < 0 or frame.anchors < 0 or

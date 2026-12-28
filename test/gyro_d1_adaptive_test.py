@@ -25,6 +25,48 @@ def series():
 
 
 class AdaptiveTest(unittest.TestCase):
+    def test_signed_candidates_survive_disagreement_and_reset_each_frame(self):
+        bg = background(19)
+        tracker = AdaptiveTracker(bg)
+
+        def candidates():
+            return (tracker.local_dx, tracker.local_dy, tracker.local_quality,
+                    tracker.direct_dx, tracker.direct_dy, tracker.direct_quality, tracker.check_px)
+
+        self.assertEqual(candidates(), (None,) * 7)
+        # Simulate a previous anchor. The desired observation is cumulative
+        # native background displacement, not the most recent link alone.
+        tracker.to_anchor[0, 2] = -10.
+        tracker.origin = np.array([-10., 0.])
+        tracker.level = .7
+        link = np.eye(3)
+        link[:2, 2] = (-12., 3.)
+        tracker.anchor.estimate = lambda _: (link, .9, "ok")
+        tracker.fixed.measure = lambda _: (-19., -1., .8)
+        self.assertEqual(tracker.measure(bg), (0., 0., 0.))
+        self.assertEqual(tracker.reason, "disagreement")
+        self.assertEqual(candidates(), (-22., 3., .9, -19., -1., .8, 5.))
+
+        # A failed retry has quality zero and no measured coordinates.
+        link[:2, 2] = (2., -1.)
+        tracker.fixed.measure = lambda _: (0., 0., 0.)
+        self.assertEqual(tracker.measure(bg), (-8., -1., .7))
+        self.assertEqual(candidates(), (-8., -1., .9, None, None, 0., None))
+        # A skipped probe has no quality value either.
+        self.assertEqual(tracker.measure(bg), (-8., -1., .7))
+        self.assertEqual(candidates(), (-8., -1., .9, None, None, None, None))
+
+        tracker.anchor.estimate = lambda _: (None, 0., "forward")
+        tracker.fixed.measure = lambda _: (0., 0., .95)
+        self.assertEqual(tracker.measure(bg), (0., 0., .95))
+        self.assertEqual(candidates(), (None, None, 0., 0., 0., .95, None))
+        tracker.anchor.estimate = lambda _: (None, 0., "split")
+        self.assertEqual(tracker.measure(bg), (0., 0., 0.))
+        self.assertEqual(candidates(), (None, None, 0., None, None, None, None))
+        tracker.usable = False
+        self.assertEqual(tracker.measure(bg), (0., 0., 0.))
+        self.assertEqual(candidates(), (None,) * 7)
+
     def test_lost_initial_reference_and_stable_tail(self):
         bg = background(2026)
         for sign in (-1, 1):

@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from kinematics import initial_segment
+
 
 def _spread(t, span):
     # Avoid treating one burst of observations as a settled position.
@@ -32,33 +34,11 @@ def _settled(t, x, y, middle, tail, scale, floor):
 
 
 def _initial(t, x, y, period, floor):
-    # Require an observed stationary anchor and at least three same-sign
-    # intervals. Allow one skipped frame, using actual PTS throughout.
-    moving = np.flatnonzero(np.abs(x) > floor)
-    if not moving.size or moving[0] == 0:
+    segment = initial_segment(t, x, y, period, floor)
+    if segment is None:
         return ""
-    start = moving[0] - 1
-    gap = min(.075, 2.25 * period)
-    if t[0] > gap or t[start] > 1.5 or np.any(np.diff(t[:start + 2]) > gap):
-        return ""
-    sign = np.sign(x[start + 1])
-    end = start
-    while end + 1 < len(t) and t[end + 1] - t[start] <= .20:
-        if (t[end + 1] - t[end] > gap or
-                sign * (x[end + 1] - x[end]) <= floor):
-            break
-        end += 1
-    if end - start < 3 or t[end] - t[start] < .04:
-        return ""
-    u, v, w = (a[start:end + 1] for a in (t, x, y))
-    if np.ptp(w) > max(floor, .25 * np.ptp(v)):
-        return ""
-    # Theil-Sen slope of observed points, never a per-frame displacement.
-    i, j = np.triu_indices(len(u), 1)
-    slope = np.median((v[j] - v[i]) / (u[j] - u[i]))
-    if np.any(np.abs(np.diff(v) / np.diff(u) - slope) > .30 * abs(slope)):
-        return ""
-    return f"  初動参考 {slope:+.0f}px/s（{len(u)}点）"
+    start, end, slope = segment
+    return f"  初動参考 {slope:+.0f}px/s（{end - start + 1}点）"
 
 
 def evidence(frames, width, *, speed_only=False):

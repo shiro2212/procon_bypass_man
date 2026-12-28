@@ -12,12 +12,17 @@ import time
 import numpy as np
 
 from chart import draw
+from evidence import evidence
+from kinematics import Motion, motion
+from repeat import pair_mean, write_comparison
 
 # Indices of the corresponding Pi --d0-check commands. Each cue always gets
 # exactly one window, even when there is no visible response.
 ORDER = (1, 2, 9, 10, 11, 12)
 LABELS = ("基準", "強度1.5倍", "時間上限2倍")
 PRE, POST = 0.80, 2.50
+CANDIDATES = ("local_dx", "local_dy", "local_quality",
+              "direct_dx", "direct_dy", "direct_quality")
 
 
 @dataclass
@@ -33,6 +38,7 @@ class Frame:
     reason: str = "ok"
     anchors: int = 0
     check_px: float = None
+    candidates: tuple = (None,) * len(CANDIDATES)
 
 
 @dataclass
@@ -47,6 +53,7 @@ class Reading:
     good: float = 0.0
     note: str = ""
     diagnostic: str = ""
+    movement: Motion = None
 
     @property
     def valid(self):
@@ -76,6 +83,9 @@ def assess(trial, frames, width):
                          f"基準更新 {max(f.anchors for f in frames)}回")
     if missing:
         result.diagnostic += "、棄却 " + " ".join(f"{k}={v}" for k, v in missing.most_common(3))
+    comparisons = [f.check_px for f in frames if f.check_px is not None]
+    if comparisons:
+        result.diagnostic += f"、直接照合成立 {len(comparisons)}枚（最大差 {max(comparisons):.2f}px）"
     if missing["disagreement"] >= 2:
         result.reason = "追跡方式の不一致"
         return result
@@ -125,8 +135,14 @@ def assess(trial, frames, width):
 def evaluate(trial, frames, width):
     result = assess(trial, frames, width)
     if result.valid or result.reason == "背景を追跡できず":
-        from evidence import evidence
         result.note = evidence(frames, width, speed_only=result.valid)
+    if result.valid:
+        movement = motion(frames, width)
+        if movement is not None and movement.speed * result.move > 0:
+            result.movement = movement
+            result.note = (f"映像初動 {movement.steps}区間/{movement.duration_ms:.1f}ms、"
+                           f"{movement.speed:+.0f}px/s、平均{movement.per_step:+.2f}px/区間、"
+                           f"初動終了から終盤まで{movement.settle_delta:+.2f}px")
     return result
 
 
@@ -147,9 +163,8 @@ def group_summary(readings):
         if not all(r.valid for r in pair):
             lines.append(f"{label}  保留")
             continue
-        a, b = (abs(r.move) for r in pair)
-        magnitude = (a + b) / 2
-        if abs(a - b) > max(1.0, .35 * magnitude):
+        magnitude = pair_mean(pair)
+        if magnitude is None:
             lines.append(f"{label}  左右差が大きいため倍率保留")
             continue
         if i == 0:
@@ -168,10 +183,10 @@ def checked_frame(source, previous, shape):
     return pts, received, gray
 
 
-def run(source, folder, tracker_factory, tell=print, clock=time.monotonic):
+def _block(source, folder, tracker_factory, tell, clock, previous=None, shape=None):
     # Camera PTS are used within each cue. The Mac prompt does not identify
     # a Pi input time and is never used as a latency measurement.
-    first, _, image = checked_frame(source, None, None)
+    first, _, image = checked_frame(source, previous, shape)
     shape = image.shape
     height, width = shape
     last = first
@@ -190,7 +205,7 @@ def run(source, folder, tracker_factory, tell=print, clock=time.monotonic):
         writer = csv.writer(fp)
         writer.writerow(["trial", "width", "height", "pts_s", "received_mono_s", "cue_mono_s",
                          "relative_pts_s", "background_dx_px", "background_dy_px", "quality", "drops",
-                         "method", "reason", "anchor_count", "direct_error_px"])
+                         "method", "reason", "anchor_count", "direct_error_px", *CANDIDATES])
         for number, trial in enumerate(ORDER, 1):
             tell(f"[D1] {number}/6  {LABELS[(number-1)//2]} {'右' if trial%2 else '左'}  待機")
             # Each trial has its own independent starting frame to avoid drift across
@@ -211,7 +226,8 @@ def run(source, folder, tracker_factory, tell=print, clock=time.monotonic):
                                     method=getattr(tracker, "method", "fixed"),
                                     reason=getattr(tracker, "reason", "ok" if q >= .5 else "fixed"),
                                     anchors=getattr(tracker, "steps", 0),
-                                    check_px=getattr(tracker, "check_px", None)))
+                                    check_px=getattr(tracker, "check_px", None),
+                                    candidates=tuple(getattr(tracker, key, None) for key in CANDIDATES)))
                 if cue_pts is None and last - start >= PRE:
                     if sum(f.quality >= .5 for f in frames) < .80 * len(frames):
                         raise RuntimeError("背景の特徴が不足。壁や床の模様が左右にある構図でやり直してください。")
@@ -226,7 +242,8 @@ def run(source, folder, tracker_factory, tell=print, clock=time.monotonic):
             for f in frames:
                 f.t = f.pts - cue_pts
                 writer.writerow([trial, width, height, f.pts, f.received, cue_mono, f.t,
-                                 f.x, f.y, f.quality, f.dropped, f.method, f.reason, f.anchors, f.check_px])
+                                 f.x, f.y, f.quality, f.dropped, f.method, f.reason, f.anchors, f.check_px,
+                                 *f.candidates])
             fp.flush()
             result = evaluate(trial, frames, width)
             readings.append(result)
@@ -242,26 +259,44 @@ def run(source, folder, tracker_factory, tell=print, clock=time.monotonic):
              "画面の背景移動から推定。各方向1回。Piの入力時刻・遅延は未計測。",
              *[f"C{r.trial:02d} {r.diagnostic} {r.note}".strip() for r in readings]]
     (folder / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return lines
+    return lines, readings, last, shape
+
+
+def run(source, folder, tracker_factory, tell=print, clock=time.monotonic, repeat=False):
+    if not repeat:
+        return _block(source, folder, tracker_factory, tell, clock)[0]
+    blocks = []
+    previous = shape = None
+    for i in (1, 2):
+        dest = folder / f"round-{i}"
+        dest.mkdir(mode=0o700)
+        tell(f"[D1] {i}周目/2　C01から6回。緑の合図まで押さずに待機。")
+        _, readings, previous, shape = _block(source, dest, tracker_factory, tell, clock, previous, shape)
+        blocks.append(readings)
+    return write_comparison(folder, blocks, ORDER, LABELS, shape, source.dropped)
 
 
 def main():
     parser = argparse.ArgumentParser(description="BU113のみで6回の水平移動を評価")
     parser.add_argument("--live", action="store_true", required=True)
-    parser.parse_args()
+    parser.add_argument("--repeat", action="store_true", help="6回を2周。計12回の再現性を測定")
+    args = parser.parse_args()
     import cv2
     from capture import LiveCapture
     from adaptive import AdaptiveTracker
     cv2.setNumThreads(2)
-    print("[D1] 背景追跡 v2。BU113のゲーム映像のみを解析。動画・音声は保存しません。")
+    print("[D1] 背景追跡 v2.1。BU113のゲーム映像のみを解析。動画・音声は保存しません。")
     print("Piで --horizontal を起動。キャラを静止させ、模様のある壁や柱を画面左右に入れてください。")
+    if args.repeat:
+        print("6回を2周、計12回。1周目の終了後もPiはそのまま、Macの次の合図まで待ちます。")
     input("プロコンを平置きし、十字キー右にはまだ触れず、MacのReturnキーで開始します。")
     with LiveCapture() as source:
         root = Path.home() / "pbm-gyro-logs"
         root.mkdir(mode=0o700, exist_ok=True)
         folder = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("d1-%Y%m%d-%H%M%S-"), dir=root))
         print("[D1] 数値の保存先", folder)
-        lines = run(source, folder, AdaptiveTracker, tell=lambda text: print(text, flush=True))
+        lines = run(source, folder, AdaptiveTracker, tell=lambda text: print(text, flush=True),
+                    repeat=args.repeat)
     print("\n" + "\n".join(lines))
     print("[D1] グラフ", folder / "report.html")
     print("[D1] Pi側でCtrl+C。Piの番号と件数が一致するかも確認してください。")

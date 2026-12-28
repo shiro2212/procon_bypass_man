@@ -32,32 +32,48 @@ class AdaptiveTracker:
         self.count = 0
         self.method = "initial"
         self.reason = "ok"
-        self.check_px = None
+        self._clear_candidates()
         self._conflicts = 0
+
+    def _clear_candidates(self):
+        # None means no observation. A successful zero displacement is data.
+        self.check_px = None
+        self.local_dx = self.local_dy = self.local_quality = None
+        self.direct_dx = self.direct_dy = self.direct_quality = None
 
     def _position(self, h):
         point = h @ self.center
         if not np.isfinite(point).all() or abs(point[2]) < 1e-6:
             return None
         xy = point[:2] / point[2] - self.center[:2]
+        self.local_dx, self.local_dy = map(float, xy)
         return xy if np.linalg.norm(xy) <= .25 * self.width else None
+
+    def _probe(self, gray):
+        x, y, q = self.fixed.measure(gray)
+        self.direct_quality = float(q) if q >= .5 else 0.0
+        if q >= .5:
+            self.direct_dx, self.direct_dy = float(x), float(y)
+        return x, y, q
 
     def _direct(self, gray, reason):
         # This result is independent of the keyframes. It can fill a gap,
         # but it cannot overwrite the last confirmed registration.
-        x, y, q = self.fixed.measure(gray)
+        x, y, q = self._probe(gray)
         self.reason = reason
         self.method = "fixed" if q >= .5 else "lost"
         return x, y, q
 
     def measure(self, gray):
         self.count += 1
-        self.check_px = None
+        self._clear_candidates()
         if not self.usable:
             self.method, self.reason = "lost", "ambiguous"
             return 0., 0., 0.
         self.method, self.reason = "local", "ok"
         link, q, reason = self.anchor.estimate(gray)
+        # Log the individual fit before the anchor-chain confidence cap.
+        self.local_quality = float(q)
         if link is None or q < .5:
             # A positive indication of incompatible motions is stronger
             # than a plausible partial match from the fixed reference.
@@ -75,7 +91,7 @@ class AdaptiveTracker:
         # On a new keyframe, and occasionally while settled, compare against
         # the separate wide search when its original reference still matches.
         if promote or (self.steps and self.count % 24 == 0) or self._conflicts:
-            dx, dy, direct_q = self.fixed.measure(gray)
+            dx, dy, direct_q = self._probe(gray)
             if direct_q >= .5:
                 self.check_px = float(np.linalg.norm(xy - (dx, dy)))
                 if self.check_px > max(3.0, .11 * np.linalg.norm(xy)):

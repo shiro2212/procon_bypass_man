@@ -150,6 +150,15 @@ def summary(rows, data):
     return lines
 
 
+def target_module():
+    from importlib.util import spec_from_file_location, module_from_spec
+    path = Path(__file__).resolve().parents[1] / "gyro_d2" / "targets.py"
+    spec = spec_from_file_location("gyro_d2_targets", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def replay(folder):
     groups,size=read_groups(folder/"frames.csv",IDS,key=str)
     if tuple(groups)!=IDS or any(groups[a][-1].received >= groups[b][0].received
@@ -165,6 +174,10 @@ def replay(folder):
             if not math.isfinite(t) or cues.setdefault(r["trial"],t)!=t:
                 raise ValueError("合図の時刻が不正です。")
     rows = analyze(groups,size[0],data,cues)
+    if "targets_px" in data:
+        if size != (1920,1080):
+            raise ValueError("D2の距離比較には1920×1080が必要です。")
+        return rows,target_module().describe(rows,data)
     if data["version"] == 2:
         from stop_timing import stop_summary
         return rows,stop_summary(rows,data)
@@ -188,8 +201,21 @@ def save(folder, data):
     return lines
 
 
-def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *, taps=False):
-    first = link.snapshot(True,taps=True) if taps else link.snapshot(True)
+def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
+            taps=False, require_clean=False, targets=False):
+    if taps and targets:
+        raise ValueError("短押しと距離比較は同時に使用できません。")
+    plan = target_module() if targets else None
+    if targets:
+        require_clean = True
+    stops = taps or targets
+    first = link.snapshot(True,taps=True) if stops else link.snapshot(True)
+    if first["idle_errors"]:
+        warning = f'Piの開始前にUSB書込失敗が{first["idle_errors"]}件。セッション全体は保留。'
+        if require_clean:
+            raise ValueError(warning + " 映像取得と合図を中止しました。十字キーを押さず、"
+                             "PiでCtrl+C後に終了集計を確認し、再測定時はMacとPiの試験を新規起動してください。")
+        tell("[D1] 注意　" + warning + " 診断用に測定を続けます。")
     before = link.probes()
     preflight(before)
     if first["last_us"]*1000 >= before[0][1]:
@@ -204,25 +230,40 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *, taps=F
                 survey.check()
                 return source.read(timeout=timeout)
 
+        def make_tracker(image):
+            if targets and image.shape != (1080,1920):
+                raise ValueError("D2の距離比較には1920×1080が必要です。")
+            return tracker(image)
+
+        cue_index = 0
         def prompt(msg):
+            nonlocal cue_index
             # There is only one actionable cue per button edge.
             if msg.endswith("  待機"):
                 return
             if "▶" in msg:
                 action = "十字キー右を軽く1回、すぐ離す" if taps else "十字キー右を押し続ける"
+                if targets:
+                    action += "　目標 " + plan.label(plan.PLAN[cue_index])
+                    cue_index += 1
                 msg=msg.replace("十字キー右を1回、約0.4秒で離す", action)
             elif msg.strip()=="離して待機":
                 if taps:
                     return
                 msg="\033[1;33m  ■ 離す　そのまま待機\033[0m"
             tell(msg)
-        collect(Guard(),folder,tracker,prompt,clock,IDS,str,lambda *args:None)
+        collect(Guard(),folder,make_tracker,prompt,clock,IDS,str,lambda *args:None)
     tell("12回終了。十字キーを離したままPiを終了せず、時刻照合を待ってください。")
     after = link.probes()
     result = link.snapshot(False)
     if result["last_us"]<=first["last_us"]:
         raise ValueError("Piのログが更新されていません。")
-    return save(folder,dict(version=2 if taps else 1,before=before,middle=survey.middle,after=after,pi=result))
+    if result["idle_errors"] < first["idle_errors"]:
+        raise ValueError("PiのUSB書込失敗件数が開始時より減っています。ログを確認してください。")
+    data = dict(version=2 if stops else 1,before=before,middle=survey.middle,after=after,pi=result)
+    if targets:
+        data["targets_px"] = list(plan.PLAN)
+    return save(folder,data)
 
 
 def main():
@@ -232,8 +273,16 @@ def main():
     mode.add_argument("--check",action="store_true",help="SSH時刻往復のみ。ログとカメラは開かない")
     mode.add_argument("--replay",type=Path)
     parser.add_argument("--ssh",metavar="USER@HOST")
-    parser.add_argument("--tap",action="store_true",help="短く押して離す試験。解除と時間上限を別集計")
+    style=parser.add_mutually_exclusive_group()
+    style.add_argument("--targets",action="store_true",help="D2 水平の単発距離比較、開始時USB失敗で中止")
+    style.add_argument("--tap",action="store_true",help="短く押して離す試験。解除と時間上限を別集計")
+    parser.add_argument("--require-clean",action="store_true",
+                        help="開始時のPiログにUSB書込失敗があれば映像取得と合図の前に停止")
     args=parser.parse_args()
+    if args.require_clean and not args.live:
+        parser.error("--require-clean は --live でのみ指定できます。")
+    if args.targets and not args.live:
+        parser.error("--targets は --live でのみ指定できます。再集計は自動判別します。")
     if args.tap and not args.live:
         parser.error("--tap は --live でのみ指定できます。再集計は自動判別します。")
     if args.replay:
@@ -253,6 +302,8 @@ def main():
         from capture import LiveCapture
         cv2.setNumThreads(2)
         print("Piで --horizontal を新規起動。2秒静置し「水平6回。次は 1/6」を待ちます。")
+        if args.targets:
+            print("[D2] 1920×1080・感度＋4。左右30・45・60px。目標に関係なく十字キー右のみ操作。")
         if args.tap:
             print("緑の合図で十字キー右を軽く1回、すぐに離す。黄色は出ません。6回を2周、計12回。")
         else:
@@ -263,7 +314,8 @@ def main():
         root.mkdir(mode=0o700,exist_ok=True)
         folder=Path(tempfile.mkdtemp(prefix=datetime.now().strftime("d1-latency-%Y%m%d-%H%M%S-"),dir=root))
         print("[D1] 数値の保存先",folder)
-        lines=capture(link,folder,LiveCapture(),AdaptiveTracker,lambda s: print(s,flush=True),taps=args.tap)
+        lines=capture(link,folder,LiveCapture(),AdaptiveTracker,lambda s: print(s,flush=True),
+                      taps=args.tap,require_clean=args.require_clean,targets=args.targets)
     print(*lines,sep="\n")
     print("時刻照合終了。十字キーを離してPiでCtrl+C、終了集計を確認してください。")
 

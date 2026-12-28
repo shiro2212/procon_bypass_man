@@ -6,13 +6,14 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import MagicMock, patch
 import numpy as np
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"examples"/"gyro_d1"))
 from gyro_d1_pi_times_test import fixture, serialize
 from latency_link import command, Link
-from latency import capture, replay, TRIALS, Survey
+from latency import capture, replay, TRIALS, Survey, main
 from clock_bounds import preflight
 
 
@@ -70,16 +71,58 @@ class Tracker:
 
 
 class FakeLink:
-    def __init__(self,camera):
+    def __init__(self,camera,errors=(0,0)):
         self.cam=camera
+        self.errors=errors
     def probes(self,count=24):
         return probes(self.cam.clock()-.03)
-    def snapshot(self,initial):
-        return dict(idle_errors=0,events=self.cam.events.copy(),
+    def snapshot(self,initial,*,taps=False):
+        return dict(idle_errors=self.errors[0 if initial else 1],events=self.cam.events.copy(),
                     last_us=int((self.cam.clock()-7-.04)*1e6))
 
 
 class LatencyTest(unittest.TestCase):
+    def test_require_clean_stops_before_camera_and_cues(self):
+        for taps in (False,True):
+            with self.subTest(taps=taps), tempfile.TemporaryDirectory() as tmp:
+                cam=Camera()
+                device=MagicMock()
+                link=MagicMock(wraps=FakeLink(cam,(1,1)))
+                with self.assertRaisesRegex(ValueError,"1件.*Ctrl.C"):
+                    capture(link,Path(tmp),device,Tracker,cam.tell,cam.clock,
+                            taps=taps,require_clean=True)
+                device.__enter__.assert_not_called()
+                link.snapshot.assert_called_once()
+                link.probes.assert_not_called()
+                self.assertFalse(cam.messages)
+                self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_initial_warning_and_late_failure(self):
+        for strict,counts in ((False,(1,1)),(True,(0,1)),(True,(0,0))):
+            with self.subTest(errors=counts), tempfile.TemporaryDirectory() as tmp:
+                cam=Camera()
+                lines=capture(FakeLink(cam,counts),Path(tmp),cam,Tracker,cam.tell,cam.clock,
+                              require_clean=strict)
+                self.assertEqual(cam.trials,12)
+                self.assertEqual("注意" in cam.messages[0],bool(counts[0]))
+                self.assertEqual(any("セッション全体" in m and "保留" in m for m in lines),
+                                 bool(counts[1]))
+                self.assertEqual(lines,replay(Path(tmp))[1])
+
+    def test_failure_counter_cannot_decrease(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cam=Camera()
+            with self.assertRaisesRegex(ValueError,"件数が開始時より減"):
+                capture(FakeLink(cam,(1,0)),Path(tmp),cam,Tracker,cam.tell,cam.clock)
+
+    def test_require_clean_only_with_live(self):
+        for mode in (["--check","--ssh","user@host"],["--replay","/unused"]):
+            with patch.object(sys,"argv",["latency.py","--require-clean",*mode]), \
+                    patch("sys.stderr") as err, self.assertRaises(SystemExit) as ex:
+                main()
+            self.assertEqual(ex.exception.code,2)
+            self.assertIn("--require-clean は --live",str(err.write.call_args))
+
     def test_command(self):
         for invalid in ("host","-oBad=foo","u@host something","u@-h","u@host:22","u@host\n","a@@host"):
             with self.assertRaises(ValueError):

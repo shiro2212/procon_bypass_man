@@ -7,10 +7,11 @@ app=examples/zl_sneak/app.rb
 unit=pbm.service
 die() { echo "[ROLL] $*" >&2; exit 1; }
 summary=examples/zl_sneak/roll_summary.awk
-[[ -r $summary ]] || die "roll_summary.awk がありません。"
+require_summary() { [[ -r $summary ]] || die "roll_summary.awk がありません。"; }
 # An existing session can be inspected without sudo, Ruby or the deploy lock.
 if [[ ${1:-} == summary ]]; then
   [[ $# -le 2 ]] || die "usage: bash $0 summary [LOG]"
+  require_summary
   log=${2:-}
   if [[ -z $log ]]; then
     for file in "$HOME"/pbm-roll-logs/roll-GP*; do
@@ -24,18 +25,20 @@ if [[ ${1:-} == summary ]]; then
 fi
 [[ $EUID != 0 ]] || die "sudo を付けずに起動してください。"
 [[ -x $ruby ]] || die "Ruby 3.0.1 がありません。"
-usage() { die "usage: bash $0 [PATTERN] [GP] [--stopped-only] [--reject | --no-reject] [--no-tansan | --tansan-frames=N | --tansan-legacy]"; }
+usage() { die "usage: bash $0 [PATTERN] [GP] [--stopped-only] [--roll-log] [--reject | --no-reject] [--no-tansan | --tansan-frames=N | --tansan-legacy]"; }
 id=layers
 gp=0
 if [[ $# -gt 0 && $1 != -* ]]; then id=${1:-layers}; shift; fi
 if [[ $# -gt 0 && $1 != -* ]]; then gp=${1:-0}; shift; fi
 [[ $id =~ ^[a-zA-Z0-9_-]{1,48}$ && $gp =~ ^[0-9]+$ ]] || usage
 stopped_only=0
+roll_log=0
 reject_option=
 tansan_option=
 for flag in "$@"; do
   case "$flag" in
     --stopped-only) [[ $stopped_only == 0 ]] || usage; stopped_only=1 ;;
+    --roll-log) [[ $roll_log == 0 ]] || usage; roll_log=1 ;;
     --no-tansan|--tansan-legacy|--tansan-frames=*)
       [[ -z $tansan_option ]] || usage
       [[ $flag == --no-tansan || $flag == --tansan-legacy || $flag =~ ^--tansan-frames=([1-9]|[1-9][0-9]|1[01][0-9]|120)$ ]] || usage
@@ -48,6 +51,7 @@ for flag in "$@"; do
     *) usage ;;
   esac
 done
+if [[ $roll_log == 1 ]]; then require_summary; fi
 priv=(sudo)
 if [[ $stopped_only == 1 ]]; then priv+=(-n); fi
 options=(--roll "$id" --roll-gp "$gp")
@@ -80,8 +84,11 @@ else
   die "$unit の状態が安定していません。systemctl status $unit を確認してください。"
 fi
 umask 077
-mkdir -p "$HOME/pbm-roll-logs"
-log=$(mktemp "$HOME/pbm-roll-logs/roll-GP$gp-XXXXXXXX")
+log=
+if [[ $roll_log == 1 ]]; then
+  mkdir -p "$HOME/pbm-roll-logs"
+  log=$(mktemp "$HOME/pbm-roll-logs/roll-GP$gp-XXXXXXXX")
+fi
 restore() {
   local rc=$?
   trap - EXIT
@@ -90,13 +97,18 @@ restore() {
     sudo systemctl start "$unit" && systemctl is-active --quiet "$unit" ||
       die "元のサービスの再開を確認できません。sudo systemctl start pbm.service を確認してください。"
   fi
-  echo "[ROLL] 終了。ログ $log"
+  echo "[ROLL] 終了。${log:+ログ $log}"
   exit "$rc"
 }
 trap restore EXIT
 trap 'exit 130' INT TERM HUP
 if [[ $state == active ]]; then sudo systemctl stop "$unit"; fi
-echo "[ROLL] 手動試験を Ctrl+C で終了。ログ $log"
-# Preserve raw timestamps. Summarize on a separate pipe after the log copy.
-exec 3>&1
-"${priv[@]}" "$ruby" "$app" --run "${options[@]}" --roll-log 2>&1 >&3 | tee "$log" | LC_ALL=C awk -v live=1 -f "$summary" >&2
+echo "[ROLL] 手動試験を Ctrl+C で終了。${log:+ログ $log}"
+if [[ $roll_log == 1 ]]; then
+  # Preserve raw timestamps. Summarize on a separate pipe after the log copy.
+  exec 3>&1
+  "${priv[@]}" "$ruby" "$app" --run "${options[@]}" --roll-log 2>&1 >&3 | tee "$log" | LC_ALL=C awk -v live=1 -f "$summary" >&2
+else
+  # Keep errors visible and the EXIT trap active without a tracing pipeline.
+  "${priv[@]}" "$ruby" "$app" --run "${options[@]}"
+fi

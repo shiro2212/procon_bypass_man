@@ -84,5 +84,5 @@ echo "[D0] 試し撃ち専用。ジャイロON、最初に2秒静置。中止と
 exec 3>&1
 sudo "$ruby" "$app" --run "$profile" "$@" 2>&1 >&3 | (
   trap '' INT TERM HUP
-  "$ruby" examples/gyro_d0/record.rb "$log"
+  "$ruby" examples/gyro_d0/record.rb "$log" "${1:-}"
 )

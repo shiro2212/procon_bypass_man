@@ -50,6 +50,10 @@ else
   abort "[D0] サービス稼働中" if system("systemctl", "is-active", "--quiet", "pbm.service")
   if plan.observe
     puts "[D0] 記録のみ。十字キーは通常どおりです。"
+  elsif plan.pitch_ab
+    puts "[D0] 縦比較。平置きで十字キー右のみを約1.5秒押して離す。毎回3秒待つ。"
+    puts "[D0] A 角速度のみ → B 角速度＋傾き → A → B。どちらもGY -160、最長90ms。"
+    puts "[D0] Bの加速度補正は押している間だけ、開始から最長2秒。離すと解除。"
   else
     puts "[D0] 上レイヤーで十字キー右を単独で押す。離すと停止。長押しの再発動なし。"
     puts "[D0] #{plan.strength} count / #{plan.duration_us / 1000} ms / GY,GZ #{plan.vectors.inspect}"

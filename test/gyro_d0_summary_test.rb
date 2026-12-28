@@ -1,12 +1,17 @@
 # frozen_string_literal: true
 
 # ruby test/gyro_d0_summary_test.rb
+require "open3"
+require "rbconfig"
+require "tmpdir"
 require_relative "../examples/gyro_d0/summary"
 
 def row(seq, session: "one", read: seq * 15_000, dt: 210, len: 64, size: 64,
-        status: "ok", event: "idle", dy: 0, dz: 0, lost: 0, corrupt: nil)
+        status: "ok", event: "idle", dy: 0, dz: 0, lost: 0, corrupt: nil, down: false, diag: nil, gx: -12, stick: 2048, az: 4096)
   raw = "\x30".b + "\x00".b * (size - 1)
-  raw[13, 36] = ([10, 30, 4096, -12, 7, -5] * 3).pack("s<*")
+  raw[6, 6] = [stick & 255, stick >> 8, 128, 0, 8, 128].pack("C*")
+  raw[13, 36] = ([10, 30, az, gx, 7, -5] * 3).pack("s<*")
+  raw.setbyte(5, 4) if down
   out = raw.dup
   out.setbyte(5, 4) # Macro button and stick changes are outside this check.
   out.setbyte(8, 7)
@@ -17,7 +22,7 @@ def row(seq, session: "one", read: seq * 15_000, dt: 210, len: 64, size: 64,
   end
   out.setbyte(corrupt, 1) if corrupt
   ["D0", session, seq, read, read + dt, len, status, event, dy, dz,
-   raw.unpack1("H*"), out.unpack1("H*"), lost].join(",") + "\n"
+   raw.unpack1("H*"), out.unpack1("H*"), lost, *diag].join(",") + "\n"
 end
 
 def check(summary, clean, *expected)
@@ -56,4 +61,81 @@ end
 s = GyroD0Summary.new
 s.add(row(0, event: "release", corrupt: 25))
 check(s, false, "IMU不一致 1")
-puts "D0 summary checks passed"
+# A retry in old logs suppressed the original event. Physical edges remain observable.
+s = GyroD0Summary.new
+s.add(row(1, event: "retry", down: true))
+s.add(row(2, event: "held", down: true))
+s.add(row(3))
+s.add(row(4, event: "manual", down: true))
+check(s, false, "十字右 2 回", "補正なし 2 回", "retry=1", "manual=1", "直近の補正件数 0/0")
+
+cause = "IO::EAGAINWaitWritable"
+lines = [
+  row(1, diag: [1, "-", "direct"]),
+  row(2, event: "start", dy: 100, dz: -100, down: true, status: "error", len: -1, diag: [1, cause, "superseded"]),
+  row(3, event: "start", dy: 100, dz: -100, down: true, diag: [2, cause, "recovered"]),
+  row(4, event: "release", diag: [1, "-", "direct"])
+]
+s = GyroD0Summary.new
+lines.each { |line| s.add(line) }
+check(s, true, "書込失敗 0", "十字右 1 回", "補正なし 0 回", "開始 1 回  補正書込 1 件",
+      "再試行成功 1", "新入力優先で未送信 1", "IO::EAGAINWaitWritable=2")
+lines << row(5, event: "start", dy: 100, dz: -100, down: true, status: "error", len: -1,
+             diag: [3, cause, "timeout"])
+s.add(lines.last)
+check(s, false, "開始 1 回  補正書込 1 件", "十字右 2 回", "補正なし 1 回", "直近の補正件数 1/0",
+      "書込失敗 1", "試行=3 原因=IO::EAGAINWaitWritable")
+s.add(row(6, diag: [1, "-", "unknown"]))
+check(s, false, "不正行 1")
+
+lines << row(6)
+lines << row(7, event: "held", down: true)
+50.times { |i| lines << row(i + 8, status: "error", len: -1, diag: [2, cause, "timeout"]) }
+Dir.mktmpdir do |dir|
+  log = File.join(dir, "test")
+  recorder = File.expand_path("../examples/gyro_d0/record.rb", __dir__)
+  out, err, rc = Open3.capture3(RbConfig.ruby, recorder, log, stdin_data: lines.join)
+  raise err unless rc.success? && File.read(log) == lines.join
+  raise out unless out.scan(/ start /).size == 1 && out.include?("十字右 held") &&
+                   out.include?("今回の補正書込 1 件") && out.include?("今回の補正書込 0 件") &&
+                   out.include?("recovered 試行=2 原因=IO::EAGAINWaitWritable") && out.lines.size <= 13
+end
+# Old 13-field logs may start with transient USB errors. Use only the
+# subsequent clean segment, without masking failures in the overall verdict.
+s = GyroD0Summary.new
+12.times do |i|
+  s.add(i < 3 ? row(i, gx: 80) : row(i, status: "error", event: "retry", len: -1))
+end
+134.times { |i| s.add(row(i + 12, gx: -15)) }
+check(s, false, "書込失敗 9", "-15.0/7.0/-5.0")
+
+# Do not bridge button activity, physical movement, invalid acceleration,
+# missing data, timing gaps, bad IMU output or malformed packets.
+[:button, :motion, :accel, :stick, :missing, :time, :corrupt, :invalid, :new_session].each do |reason|
+  s = GyroD0Summary.new
+  36.times { |i| s.add(row(i)) }
+  case reason
+  when :button then s.add(row(36, down: true))
+  when :motion then s.add(row(36, gx: 200))
+  when :accel then s.add(row(36, az: 0))
+  when :stick then s.add(row(36, stick: 3000))
+  when :corrupt then s.add(row(36, corrupt: 25))
+  when :invalid then s.add("D0,truncated\n"); s.add(row(36))
+  when :time then s.add(row(36, read: 620_000))
+  end
+  n = reason == :new_session ? 100 : 36
+  n.times do |i|
+    j = i + 37
+    s.add(row(j, session: reason == :new_session ? "two" : "one",
+              read: j * 15_000 + (reason == :time ? 80_000 : 0)))
+  end
+  raise s.report unless s.report.include?("静止推定なし")
+end
+
+s = GyroD0Summary.new
+210.times do |i|
+  s.add(i % 25 == 0 ? row(i, status: "error", event: "retry", len: -1) : row(i))
+end
+100.times { |i| s.add(row(i + 210)) }
+check(s, false, "静止推定なし")
+puts "D0 summary and live diagnostics checks passed"

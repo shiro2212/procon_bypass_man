@@ -30,6 +30,9 @@ module ProconBypassMan
     def record_read_time
       yield
     end
+    def record_write_error
+      @errors = @errors.to_i + 1
+    end
     alias record_external_input_time record_read_time
     alias record_write_time record_read_time
   end
@@ -67,7 +70,9 @@ class D0Test
 
   def apply(b, dt: 15_000, age: 0, base: b, upper: true, busy: false)
     @now += dt
-    @pulse.apply(@state, b, base, @now, @now + age, upper: upper, busy: busy)
+    result = @pulse.apply(@state, b, base, @now, @now + age, upper: upper, busy: busy)
+    @pulse.confirm(@state) if result.event == :start
+    result
   end
 
   def reset(**opts)
@@ -268,7 +273,7 @@ class D0Test
   def integration
     @devices = Devices.new
     @console = Log.new
-    GyroD0.build = -> { GyroD0::Bridge.new(Plan.new, clock: -> { @now }, log: @console) }
+    GyroD0.build = -> { GyroD0::Bridge.new(Plan.new, clock: -> { @now }, log: @console, wait: ->(*) { :writable }) }
     Worker.prepend(GyroD0::Hook)
     @worker = Worker.new(procon: @devices, gadget: @devices)
     Dir.mktmpdir do |dir|
@@ -282,8 +287,10 @@ class D0Test
       @devices.mode = :retry
       before = @console.lines.size
       out = send_one(raw([:right]))
-      check(@console.lines.size == before + 1 && @console.lines.last.include?(",retry,"))
-      check(out[21, 4].unpack("s<2") == [11, 12] && out.getbyte(5).zero?)
+      check(@console.lines.size == before + 1 && @console.lines.last.include?(",active,0,-160,") &&
+            @console.lines.last.include?(",2,IO::EAGAINWaitWritable,recovered"))
+      check(out[21, 4].unpack("s<2") == [11, -148] && out.getbyte(5).zero?)
+      check(@devices.writes.last(2).uniq.size == 1)
       check(send_one(raw([:right]))[21, 4] == out[21, 4])
       send_one(raw)
       @devices.mode = :short
@@ -304,7 +311,7 @@ class D0Test
       send_one(raw)
       @console.closed = false
       send_one(raw([:right]))
-      check(@console.lines.last.end_with?(",1\n") && @console.lines.last.include?(",held,"))
+      check(@console.lines.last.split(",")[12] == "1" && @console.lines.last.include?(",held,"))
       reply = raw.dup
       reply.setbyte(0, 0x21)
       before = @console.lines.size

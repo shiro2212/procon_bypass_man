@@ -13,6 +13,10 @@ module GyroD0
   end
 
   def self.options(args)
+    if args.include?("--pitch-ab")
+      raise ArgumentError, "--pitch-ab は単独で使用してください" unless args.size == 1
+      return Plan.new(pitch_ab: true)
+    end
     opts = {}
     until args.empty?
       flag = args.shift

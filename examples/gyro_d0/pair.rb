@@ -13,7 +13,7 @@ module GyroD0
     FLAGS = { ok: 15, short: 15, error: 11, no_write: 1 }.freeze
     STATUS = [nil, :ok, :short, :error, :no_write].freeze # 0 reserved, unknown
     EVENTS = %w[idle start active timeout held release manual conflict gap stale
-                imu format fault retry no_write].freeze
+                imu format fault retry no_write pitch_hold].freeze
     module_function
 
     def number(s, bits)
@@ -21,10 +21,34 @@ module GyroD0
       s.to_i
     end
 
+    # BP bit 3 records a B rotation attempt, even if integer rounding leaves
+    # an acceleration sample unchanged. The step and A/B label stay in CSV.
+    # The offline summary verifies the exact angle at each step.
+    def validate_pitch(raw, out, dy, rotated)
+      [13, 25, 37].each do |offset|
+        x, y, z, gx, gy, gz = raw.byteslice(offset, 12).unpack("s<6")
+        ox, oy, oz, *gyro = out.byteslice(offset, 12).unpack("s<6")
+        raise ArgumentError unless y == oy && (rotated || (x == ox && z == oz))
+        raise ArgumentError unless gyro == [gx, (gy + dy).clamp(-32_768, 32_767), gz]
+      end
+    end
+
     def encode(line)
       fields = line.b.chomp.split(",", -1)
-      raise ArgumentError unless fields.size == 13 && fields.shift == "D0"
-      id, seq, read, ended, written, result, event, dy, dz, input, output, lost = fields
+      raise ArgumentError unless [13, 16, 17].include?(fields.size) && fields.shift == "D0"
+      id, seq, read, ended, written, result, event, dy, dz, input, output, lost, attempts, cause, disposition, pitch = fields
+      if attempts
+        raise ArgumentError unless cause.match?(/\A[-A-Za-z0-9_:]{1,100}\z/)
+        outcomes = { "ok" => %w[direct recovered], "short" => %w[short],
+                     "error" => %w[superseded timeout limit exception no_write] }
+        raise ArgumentError unless outcomes.fetch(result, []).include?(disposition)
+        tries = number(attempts, 8)
+        raise ArgumentError unless (0..6).cover?(tries)
+        raise ArgumentError unless (tries.zero?) == (event == "no_write")
+        raise ArgumentError unless (event == "no_write") == (disposition == "no_write")
+        raise ArgumentError if disposition == "direct" && tries != 1
+        raise ArgumentError if disposition == "recovered" && tries < 2
+      end
       raise ArgumentError unless /\A[0-9a-fA-F]{16}\z/.match?(id) && EVENTS.include?(event)
       seq, read, ended, lost = number(seq, 32), number(read, 64), number(ended, 64), number(lost, 32)
       raise ArgumentError if ended < read || seq.zero?
@@ -36,6 +60,19 @@ module GyroD0
       raise ArgumentError unless [dy, dz].all? { |v| /\A-?[0-9]{1,3}\z/.match?(v) && v.to_i.abs <= 800 }
       mask = (dy.to_i.zero? ? 0 : 1) | (dz.to_i.zero? ? 0 : 2)
       raise ArgumentError unless (mask != 0) == %w[start active].include?(event)
+      if pitch
+        rotated = /\AB[1-6]\z/.match?(pitch)
+        raise ArgumentError unless rotated || pitch == "A"
+        if event == "pitch_hold"
+          raise ArgumentError unless rotated && mask.zero?
+        else
+          raise ArgumentError unless %w[start active].include?(event) && dy.to_i == -160 && dz.to_i.zero?
+        end
+        mask |= 8 if rotated
+        validate_pitch(raw, out, -160, false) unless rotated
+      elsif event == "pitch_hold"
+        raise ArgumentError
+      end
       # D-pad difference is observable, but ownership is not in the D0 log.
       mask |= (raw.getbyte(5) ^ out.getbyte(5)) & 4
       raise ArgumentError unless %w[ok short error].include?(result)
@@ -46,7 +83,7 @@ module GyroD0
         raise ArgumentError unless status == :error && out == raw
         status, out, ended = :no_write, "".b, 0
       end
-      flags = FLAGS.fetch(status) | (event == "retry" ? 64 : 0)
+      flags = FLAGS.fetch(status) | ((event == "retry" || attempts.to_i > 1) ? 64 : 0)
       packet = HEADER + [flags, id.to_i(16), seq, 0, read, 0, ended, raw.size, out.size,
                          count, STATUS.index(status), 0, mask, lost].pack(FORMAT)
       packet << raw.ljust(64, "\0") << out.ljust(64, "\0")
@@ -62,7 +99,7 @@ module GyroD0
         frame.byteslice(6, 54).unpack(FORMAT)
       status = STATUS[code]
       raise ArgumentError unless status && (flags & ~64) == FLAGS.fetch(status)
-      raise ArgumentError unless cmd.zero? && received.zero? && macro.zero? && !seq.zero? && mask < 8
+      raise ArgumentError unless cmd.zero? && received.zero? && macro.zero? && !seq.zero? && mask < 16
       raise ArgumentError unless [49, 64].include?(n)
       if status == :no_write
         raise ArgumentError unless m.zero? && ended.zero? && mask.zero? && flags == 1
@@ -82,6 +119,14 @@ module GyroD0
         frame.byteslice(offset, length)
       end
       raise ArgumentError if out && ((raw.getbyte(5) ^ out.getbyte(5) ^ mask) & 4) != 0
+      if (mask & 8) != 0
+        raise ArgumentError unless (mask & 2).zero?
+        validate_pitch(raw, out, (mask & 1).zero? ? 0 : -160, true)
+      elsif out
+        [13, 25, 37].each do |offset|
+          raise ArgumentError unless raw.byteslice(offset, 6) == out.byteslice(offset, 6)
+        end
+      end
       { session: "%016x" % id, seq: seq, read_us: read, write_us: (ended if out),
         raw: raw, out: out, written: (count if (flags & 4) != 0), status: status,
         flags: flags, mask: mask, dropped: lost }

@@ -29,6 +29,12 @@ rescue ArgumentError
 end
 
 raise unless Zlib.crc32("123456789") == 0xcbf43926
+recovered = row(event: "start", dy: 100, dz: -100).chomp + ",2,IO::EAGAINWaitWritable,recovered"
+raise unless Pair.decode(Pair.encode(recovered)).values_at(:flags, :status, :mask) == [79, :ok, 7]
+reject { Pair.encode(recovered.sub("recovered", "timeout")) }
+reject { Pair.encode(recovered.sub(",2,IO", ",1,IO")) }
+reject { Pair.encode(recovered.sub("recovered", "unknown")) }
+reject { Pair.encode(recovered.sub(",2,IO", ",9,IO")) }
 a = Pair.encode(row(event: "start", dy: 100, dz: -100))
 b = Pair.encode(row(64, seq: 2, status: "short", len: 0))
 raise unless a.bytesize == 192 && a.byteslice(0, 8) == "BP\x01\x01\xc0\x00\x0f\x00".b
@@ -59,6 +65,72 @@ reject { Pair.decode(a[0, 191]) }
   reject { Pair.decode(changed) }
 end
 
+# 17 columns are reserved for A (unchanged acceleration) and B (pitch).
+# Synthetic data exercises the wire invariants without the runtime or PBM.
+def pitch_row(label, event, size: 49, rounded: false)
+  hold = event == "pitch_hold"
+  fields = row(size).chomp.split(",")
+  raw = [fields[10]].pack("H*")
+  out = raw.dup
+  raw.setbyte(5, 4)
+  [13, 25, 37].each_with_index do |i, index|
+    raw[i, 6] = out[i, 6] = [0, 4096, 0].pack("s<3") if rounded
+    if !rounded && label.start_with?("B")
+      sample = label[1].to_i * 3 - (hold ? 0 : 2 - index)
+      vector = Complex(10, 4096) * Complex.polar(1, -0.05616 * sample * Math::PI / 180)
+      out[i, 6] = [vector.real.round, 30, vector.imag.round].pack("s<3")
+    end
+    out[i + 8, 2] = [-153].pack("s<") unless hold
+  end
+  fields[7, 5] = [event, hold ? 0 : -160, 0, raw.unpack1("H*"), out.unpack1("H*")]
+  (fields + [1, "-", "direct", label]).join(",")
+end
+
+%w[start active].each do |event|
+  control = pitch_row("A", event)
+  legacy = control.split(",").first(13).join(",")
+  same = Pair.encode(control)
+  raise unless Pair.decode(same)[:mask] == 5 && same == Pair.encode(legacy)
+  raise unless same == Pair.encode(legacy + ",1,-,direct")
+  (1..6).each do |step|
+    line = pitch_row("B#{step}", event, size: 64)
+    frame = Pair.encode(line)
+    raise unless frame[54, 2].unpack1("v") == 13 && Pair.decode(frame)[:mask] == 13
+    reject { Pair.encode(line.sub(/B.$/, "A")) }
+    reject { Pair.encode(line.sub(/,B.$/, "")) }
+  end
+end
+hold = pitch_row("B6", "pitch_hold")
+raise unless Pair.decode(Pair.encode(hold))[:mask] == 12
+raise unless Pair.decode(Pair.encode(pitch_row("B1", "start", rounded: true)))[:mask] == 13
+error = hold.sub(",49,ok,", ",-1,error,").sub("1,-,direct", "1,Errno::EAGAIN,superseded")
+raise unless Pair.decode(Pair.encode(error)).values_at(:status, :mask) == [:error, 12]
+reject { Pair.encode(hold.sub("B6", "A")) }
+reject { Pair.encode(hold.sub(",B6", "")) }
+reject { Pair.encode(hold.split(",").first(13).join(",")) }
+reject { Pair.encode(hold.sub("pitch_hold", "idle")) }
+reject { Pair.encode(hold.sub("pitch_hold,0,0", "pitch_hold,-160,0")) }
+pulsed = pitch_row("B3", "active")
+["", "B", "B0", "B7", "B01", "b1", "other", "B3,x"].each do |tag|
+  reject { Pair.encode(pulsed.sub("B3", tag)) }
+end
+reject { Pair.encode(pulsed.sub("-160,0", "-159,0")) }
+reject { Pair.encode(pulsed.sub("-160,0", "-160,1")) }
+reject { Pair.encode(pulsed.sub("active", "release")) }
+# A valid CRC does not excuse a missing/extra mask or forbidden IMU changes.
+[54, 124 + 15, 124 + 31, 124 + 45, 124 + 47].each do |offset|
+  frame = Pair.encode(pulsed)
+  frame.setbyte(offset, frame.getbyte(offset) ^ (offset == 54 ? 8 : 1))
+  frame[188, 4] = [Zlib.crc32(frame[0, 188])].pack("V")
+  reject { Pair.decode(frame) }
+end
+[8, 12, 15, 16].each do |mask|
+  frame = Pair.encode(pulsed)
+  frame[54, 2] = [mask].pack("v")
+  frame[188, 4] = [Zlib.crc32(frame[0, 188])].pack("V")
+  reject { Pair.decode(frame) }
+end
+
 # Every split, concatenated frames, a missing byte, overlapping magic, noise.
 stream = a + b
 (0..stream.size).each do |i|
@@ -79,4 +151,4 @@ out, _, status = Open3.capture3(RbConfig.ruby, cli, stdin_data: row(event: "star
 raise unless status.success? && out.b == a
 out, _, status = Open3.capture3(RbConfig.ruby, cli, stdin_data: "D0,truncated\n")
 raise if status.success? || !out.empty?
-puts "D0 BP v1 layout, statuses, CRC, stream (385 splits), validation and CLI passed"
+puts "D0 BP v1 layout, statuses, pitch A/B, CRC, stream (385 splits), validation and CLI passed"

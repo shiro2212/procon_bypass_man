@@ -1,15 +1,25 @@
 # frozen_string_literal: true
 
+require_relative "pitch"
+
 module GyroD0
   class Plan
     ANGLES = { "right" => 0, "left" => 180, "up" => 90, "down" => 270,
                "up-right" => 45, "down-left" => 225, "up-left" => 135, "down-right" => 315 }.freeze
-    attr_reader :vectors, :duration_us, :observe, :strength
+    attr_reader :vectors, :duration_us, :observe, :strength, :pitch_ab
 
-    def initialize(direction: "right", strength: 160, ms: 90, flip_x: false, flip_y: false, observe: false)
+    def initialize(direction: "right", strength: 160, ms: 90, flip_x: false, flip_y: false, observe: false, pitch_ab: false)
       raise ArgumentError, "strength: 1..800" unless strength.is_a?(Integer) && (1..800).cover?(strength)
       raise ArgumentError, "ms: 5..250" unless ms.is_a?(Integer) && (5..250).cover?(ms)
       @strength, @duration_us, @observe = strength, ms * 1000, observe
+      @pitch_ab = pitch_ab
+      if pitch_ab
+        unless direction == "right" && strength == 160 && ms == 90 && !flip_x && !flip_y && !observe
+          raise ArgumentError, "--pitch-ab は単独で使用してください"
+        end
+        @vectors = Array.new(2) { [Pitch::GY, 0].freeze }.freeze
+        return
+      end
       angles = if direction == "cycle"
                  ANGLES.values
                elsif ANGLES.key?(direction)
@@ -34,7 +44,7 @@ module GyroD0
     GAP_US = 50_000
     MAX_AGE_US = 10_000
     GY = [21, 33, 45].freeze
-    Result = Struct.new(:bytes, :event, :dy, :dz)
+    Result = Struct.new(:bytes, :event, :dy, :dz, :pitch)
 
     def initialize(plan)
       @plan = plan
@@ -45,8 +55,18 @@ module GyroD0
     end
 
     def self.cancel(state)
+      state.delete("accepted")
+      state.delete("steps")
       state.delete("start")
       state.delete("ready")
+    end
+
+    # A rejected or superseded first packet must not consume a direction.
+    def confirm(state)
+      state["steps"] = state["steps"].to_i + 1 if @plan.pitch_ab
+      return if state["accepted"]
+      state["accepted"] = true
+      state["next"] = (state.fetch("index") + 1) % @plan.vectors.size
     end
 
     def self.add!(out, dy, dz)
@@ -89,6 +109,8 @@ module GyroD0
       return stop(state, base, :stale) if duplicate || state["repeat"] >= 4
 
       unless down
+        state.delete("accepted")
+        state.delete("steps")
         event = state.delete("start") ? :release : :idle
         state["ready"] = true
         return Result.new(base, event, 0, 0)
@@ -101,13 +123,31 @@ module GyroD0
       dy, dz = @plan.vectors.fetch(index)
       return stop(state, base, :manual) if opposing?(raw, dy, dz)
       start = edge ? read_us : state.fetch("start")
-      return stop(state, base, :timeout) unless (0...@plan.duration_us).cover?(now_us - start)
+      age = now_us - start
+      steps = edge ? 0 : state["steps"].to_i
+      if @plan.pitch_ab
+        return stop(state, base, :manual) unless Pitch.tabletop?(raw)
+        if age >= @plan.duration_us || steps >= Pitch::MAX_PACKETS
+          # Allow no further injected angular velocity. Do not freeze a
+          # previous sample. Reproject each fresh acceleration measurement.
+          if index == 1 && state["accepted"] && steps.positive? && age < Pitch::LIMIT_US
+            return Result.new(Pitch.rotate!(base.dup, steps, true), :pitch_hold, 0, 0, "B#{steps}")
+          end
+          return stop(state, base, :timeout)
+        end
+      end
+      return stop(state, base, :timeout) unless (0...@plan.duration_us).cover?(age)
       out = Pulse.add!(base.dup, dy, dz)
+      if @plan.pitch_ab
+        tag = index.zero? ? "A" : "B#{steps + 1}"
+        Pitch.rotate!(out, steps + 1, false) if index == 1
+      end
       if edge
         state["start"], state["index"] = start, index
-        state["next"] = (index + 1) % @plan.vectors.size
+        state.delete("steps")
+        state.delete("accepted")
       end
-      Result.new(out, edge ? :start : :active, dy, dz)
+      Result.new(out, state["accepted"] ? :active : :start, dy, dz, tag)
     rescue StandardError
       stop(state, base, :fault)
     end

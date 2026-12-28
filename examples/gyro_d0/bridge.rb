@@ -9,11 +9,12 @@ module GyroD0
   module Hook
     def initialize(gadget:, procon:)
       @gyro = GyroD0.build.call
-      super(gadget: Output.new(gadget, @gyro), procon: Input.new(procon, @gyro))
+      super(gadget: Output.new(gadget, @gyro, procon), procon: Input.new(procon, @gyro))
     end
 
     def work(*args)
-      super
+      result = super
+      @gyro.failed? ? false : result
     ensure
       @gyro.finish
     end
@@ -33,17 +34,34 @@ module GyroD0
     end
   end
 
-  class Output < Struct.new(:device, :bridge)
+  class Output < Struct.new(:device, :bridge, :input)
     def write_nonblock(bytes)
-      bridge.transmit(bytes) { |packet| device.write_nonblock(packet) }
+      bridge.transmit(bytes, input: input, output: device) { |packet| device.write_nonblock(packet) }
     end
   end
 
   class Bridge
+    ATTEMPTS = 6
+    WAIT_US = 8_000
+    CORRECTIONS = [:start, :active, :pitch_hold].freeze
+    # PBM's retry block includes Processor as well as the USB write.
+    # Let original disconnects propagate, but never re-run a macro step.
+    NO_RETRY = [Errno::EIO, Errno::ENODEV, Errno::EPROTO, IOError, Errno::ESHUTDOWN, Errno::ETIMEDOUT].freeze
+
+    # Wait only after EAGAIN. If another physical report is ready, read it
+    # instead of delivering an old correction across a possible release.
+    def self.wait_for_port(input, output, us)
+      ready = IO.select(input ? [input] : [], [output], nil, us / 1_000_000.0)
+      return :timeout unless ready
+      return :superseded unless ready[0].empty?
+      ready[1].empty? ? :timeout : :writable
+    end
+
     def initialize(plan, shared: -> { BlueGreenProcess::SharedVariable.instance.data },
                    clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :microsecond) },
-                   log: STDERR)
+                   log: STDERR, wait: Bridge.method(:wait_for_port))
       @pulse = Pulse.new(plan)
+      @duration_us, @wait = plan.duration_us, wait
       @clock, @shared, @log = clock, shared, log
       @session = SecureRandom.hex(8)
     end
@@ -51,7 +69,8 @@ module GyroD0
     def receive(raw)
       @read_us = @clock.call
       @raw = raw.dup.freeze
-      @result = @written = @ended = @base = nil
+      @result = @written = @ended = @wait_deadline = nil
+      @attempts, @cause, @disposition = 0, "-", :no_write
       data = @shared.call
       slot = data["zl_sneak_calibration"] ||= {}
       @state = slot["gyro_d0"] ||= {}
@@ -59,28 +78,37 @@ module GyroD0
       @upper = data["current_layer_key"].to_s == "up"
     end
 
-    def transmit(base)
-      # A later PBM step could fail after a completed write. Never send
-      # another copy of that packet when the outer block is retried.
-      return @written unless @written.nil?
-      if @result
-        # PBM's retry block may run Processor again. Never advance or add
-        # twice. After a failed write, retry only the cached manual base.
-        Pulse.cancel(@state)
-        @result = Pulse::Result.new(@base, :retry, 0, 0)
-      else
-        @result = transform(base)
-        @base = base
-        if @result.bytes.getbyte(5) && @result.bytes.getbyte(5) != base.getbyte(5)
-          @base = base.dup
-          @base.setbyte(5, @result.bytes.getbyte(5))
+    def failed?
+      @raw && (!@written || @written != @result.bytes.bytesize)
+    end
+
+    def transmit(base, input: nil, output: nil)
+      # Never let outer retries repeat a write or recompute a pulse.
+      return @written if @result
+      @result = transform(base)
+      packet = @result.bytes
+      begin
+        @attempts += 1
+        @written = yield packet
+        @disposition = @attempts == 1 ? :direct : :recovered
+        if @written == packet.bytesize
+          @pulse.confirm(@state) if @result.event == :start || @result.event == :active
+        else
+          @disposition = :short
         end
+      rescue IO::WaitWritable, Errno::EAGAIN, Errno::EWOULDBLOCK => e
+        @cause = e.class.name
+        @disposition = wait_decision(input, output)
+        retry if @disposition == :writable
       end
-      @written = nil
-      @written = yield @result.bytes
+      @written
+    rescue StandardError => e
+      @cause, @disposition = e.class.name, :exception
+      raise if NO_RETRY.any? { |klass| e.is_a?(klass) }
+      raise IOError, "D0 USB output failed (#{e.class})", cause: e
     ensure
-      @ended = @clock.call
-      Pulse.cancel(@state) if @state && (!@written || @written != @result.bytes.bytesize)
+      @ended ||= @clock.call
+      Pulse.cancel(@state) if @state && failed? && @disposition != :superseded
     end
 
     def finish
@@ -104,9 +132,11 @@ module GyroD0
                  "short"
                end
       dropped = @state["dropped"].to_i
-      line = ["D0", @session, @seq, @read_us, @ended || @clock.call, @written || -1,
+      fields = ["D0", @session, @seq, @read_us, @ended || @clock.call, @written || -1,
               status, @result.event, @result.dy, @result.dz, @raw.unpack1("H*"),
-              @result.bytes.unpack1("H*"), dropped].join(",") << "\n"
+              @result.bytes.unpack1("H*"), dropped, @attempts, @cause, @disposition]
+      fields << @result.pitch if @result.pitch
+      line = fields.join(",") << "\n"
       # A whole line is smaller than PIPE_BUF. Never wait for disk or tty.
       lost if @log.write_nonblock(line, exception: false) != line.bytesize
     rescue StandardError
@@ -116,6 +146,24 @@ module GyroD0
     end
 
     private
+
+    def wait_decision(input, output)
+      return :limit if @attempts >= ATTEMPTS
+      now = @clock.call
+      deadline = [@read_us + Pulse::MAX_AGE_US, (@wait_deadline ||= now + WAIT_US)].min
+      if @result.event == :start || @result.event == :active
+        deadline = [deadline, @state.fetch("start") + @duration_us].min
+      elsif @result.event == :pitch_hold
+        deadline = [deadline, @state.fetch("start") + Pitch::LIMIT_US].min
+      end
+      return :timeout if now >= deadline || now < @read_us
+      # Preserve single-report manual presses, releases and macro steps
+      # even if the next controller report arrives during this bounded wait.
+      verdict = @wait.call(CORRECTIONS.include?(@result.event) ? input : nil, output, deadline - now)
+      after = @clock.call
+      return :timeout if after >= deadline || after < now
+      verdict
+    end
 
     def transform(base)
       data = @shared.call

@@ -80,9 +80,11 @@ class Rules(unittest.TestCase):
     def test_gear_and_timing(self):
         for name,g in product(['common','short','short3','instant','gear'],GEAR):
             self.assertEqual(criteria(name,g,'max')[6:9],[10,30,50],(name,g))
-        self.assertIsNone(choose('auto',0,1.44))
-        for speed,tag in [(1.45,'low'),(1.70,'mid'),(.94*2.016,'gp0')]:
-            self.assertEqual(choose('auto',0,speed),read_patterns()[tag])
+        self.assertEqual(choose('auto',0,1.44),read_patterns()['low'])
+        self.assertIsNone(choose('auto_reject',0,1.44))
+        for mode in ('auto','auto_reject'):
+            for speed,tag in [(1.45,'low'),(1.70,'mid'),(.94*2.016,'gp0')]:
+                self.assertEqual(choose(mode,0,speed),read_patterns()[tag])
 
     def test_reports_are_not_frames(self):
         rows=list(legacy_rates())

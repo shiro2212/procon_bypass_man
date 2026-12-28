@@ -53,14 +53,14 @@ esac''',
         p.chmod(0o755)
 
     def trial(state, fault='none', *, guarded=False, pattern='short3', blocked=False,
-              no_reject=False, reverse=False, **extra):
+              reject=None, reverse=False, **extra):
         (base / 'state').write_text(state)
         (base / 'calls').write_text('')
         (base / 'priv').write_text('')
         env = dict(HOME=d, FAULT=fault, PATH=d + ':/bin:/usr/bin', **extra)
         flags = ['--stopped-only'] if guarded else []
-        if no_reject:
-            flags.append('--no-reject')
+        if reject is not None:
+            flags.append('--reject' if reject else '--no-reject')
         if reverse:
             flags.reverse()
         args = ([] if pattern is None else [pattern, '0']) + flags
@@ -80,8 +80,8 @@ esac''',
         opts = f'--roll {pattern} --roll-gp 0'
         if pattern not in ('auto', 'layers', 'methods', 'narrow', 'aimstop', 'powerstop'):
             opts += ' --roll-lab'
-        if no_reject:
-            opts += ' --roll-no-reject'
+        if reject is not None:
+            opts += ' --roll-reject' if reject else ' --roll-no-reject'
         prefix = 'sudo ' + ('-n ' if guarded else '') + f'{base}/ruby examples/zl_sneak/app.rb '
         expected = [] if fault == 'lock' else [prefix + '--check ' + opts]
         if change:
@@ -120,15 +120,19 @@ esac''',
     trial('failed', guarded=True, pattern='brake')
     trial('failed', guarded=True, pattern='line')
     trial('inactive', pattern=None)
-    trial('inactive', pattern=None, no_reject=True)
-    trial('active', pattern='hardbrake', no_reject=True)
-    for reverse in (False, True):
-        trial('failed', guarded=True, pattern='powerstop', no_reject=True, reverse=reverse)
-        trial('active', guarded=True, pattern='powerstop', no_reject=True, reverse=reverse, blocked=True)
+    for reject in (True, False):
+        trial('inactive', pattern=None, reject=reject)
+        trial('active', pattern='hardbrake', reject=reject)
+        for reverse in (False, True):
+            trial('failed', guarded=True, pattern='powerstop', reject=reject, reverse=reverse)
+            trial('active', guarded=True, pattern='powerstop', reject=reject, reverse=reverse, blocked=True)
 
     for args in (['--no-rejec'], ['powerstop', '--no-reject', '0'], ['powerstop', 'not-gp'],
                  ['powerstop', '0', '--no-reject', '--stopped-onl'],
                  ['powerstop', '0', '--no-reject', '--no-reject'],
+                 ['powerstop', '0', '--reject', '--reject'],
+                 ['powerstop', '0', '--reject', '--no-reject'],
+                 ['powerstop', '0', '--no-reject', '--stopped-only', '--reject'],
                  ['powerstop', '0', '--stopped-only', '--stopped-only']):
         (base / 'priv').write_text('')
         (base / 'calls').write_text('')
@@ -210,8 +214,9 @@ ROLL,640000,8000,short,-1,0,reject,2,0,0,0,0,0
                               text=True, capture_output=True, check=True).stdout
         return report(str(log)), live
 
-    saved, live = summaries(annotated)
+    saved, live = summaries('[ROLL] mode=powerstop GP0 --reject\n' + annotated)
     for text in (saved, live):
+        assert '[ROLL] mode=powerstop GP0 --reject' in text, text
         assert 'ROLL_REASON' not in text and 'ROLL_WAIT' not in text, text
         assert '復帰 288.0ms / 追加待ち 12.5ms（離した）' in text, text
         assert '復帰 56.0ms / 追加待ち 0.0ms（上限）' in text, text

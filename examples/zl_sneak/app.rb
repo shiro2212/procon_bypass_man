@@ -3,8 +3,8 @@
 # Run the local checkout with a separate configuration, PID and log.
 require "optparse"
 trace = false
-roll_name = roll_gp = nil
-roll_log = roll_lab = roll_no_reject = false
+roll_name = roll_gp = roll_reject = nil
+roll_log = roll_lab = false
 ENV["PBM_ZL_SNEAK_FIXED"] = "0"
 ENV.delete("PBM_ZL_HALF_MIN")
 ENV.delete("PBM_ZL_HALF_MAX")
@@ -26,7 +26,14 @@ parser = OptionParser.new do |o|
     roll_gp = v.to_i
   end
   o.on("--roll-lab", "Choose a pattern using D-pad left/right without holding L or ZL") { roll_lab = true }
-  o.on("--roll-no-reject", "Trial: skip tilt, straight-time and estimated speed checks on Y") { roll_no_reject = true }
+  o.on("--roll-reject", "Require full tilt and straight travel on Y, plus estimated speed in auto") do
+    abort "受付条件の指定は1つだけにしてください。" unless roll_reject.nil?
+    roll_reject = true
+  end
+  o.on("--roll-no-reject", "Skip the optional Y checks (default, for compatibility)") do
+    abort "受付条件の指定は1つだけにしてください。" unless roll_reject.nil?
+    roll_reject = false
+  end
   o.on("--roll-log", "Nonblocking roll and report timing log to stderr") { roll_log = true }
   o.on("--full-at N", "Override directional release with a fixed radius (1360..1600)") do |value|
     unless /\A[0-9]+\z/.match?(value) && (1360..1600).cover?(value.to_i)
@@ -64,8 +71,8 @@ manual = ENV["PBM_ZL_SNEAK_FIXED"] == "1" || ENV["PBM_ZL_FULL_AT"]
 roll_name ||= "common" if roll_lab
 if roll_name
   abort "--roll は --run か --check で使用し、--trace、--fixed、--full-at とは併用できません。" if calibrate || tuning || trace || manual
-elsif roll_log || roll_gp || roll_no_reject
-  abort "--roll-log、--roll-gp、--roll-no-reject には --roll NAME または --roll-lab が必要です。"
+elsif roll_log || roll_gp || !roll_reject.nil?
+  abort "--roll-log、--roll-gp、--roll-reject、--roll-no-reject には --roll NAME または --roll-lab が必要です。"
 end
 if tuning && (manual || trace || ENV["PBM_ZL_SNEAK_RADIUS"] || ENV["PBM_ZL_HALF_MIN"])
   abort "--tune または --tune-fine は単独で使用してください。"
@@ -134,7 +141,7 @@ if roll_name
   end
   require_relative "forward_roll"
   roll_options = { path: File.join(__dir__, "roll_patterns.json"), calibration: ZlSneakCalibration.current,
-                   name: roll_name, gp: roll_gp || 0, lab: roll_lab, log: roll_log, no_reject: roll_no_reject }
+                   name: roll_name, gp: roll_gp || 0, lab: roll_lab, log: roll_log, reject: roll_reject == true }
   begin
     roll = ZlForwardRoll.new(**roll_options)
   rescue JSON::ParserError, ArgumentError, KeyError, SystemCallError => e
@@ -144,7 +151,7 @@ if roll_name
   ProconBypassMan::Processor.prepend(ZlForwardRoll::Processor)
   # The trial log captures stderr only. Record the actual runtime preset.
   if roll_log && !check_only
-    warn "[ROLL] mode=#{roll.name} GP#{roll.gp}#{roll_no_reject ? ' --no-reject' : ''}"
+    warn "[ROLL] mode=#{roll.name} GP#{roll.gp} #{roll_reject ? '--reject' : '--no-reject'}"
   end
   if roll.layered?
     labels = roll.layer_patterns.map { |layer, id| "#{ZlForwardRoll::LAYER_LABELS.fetch(layer)}=#{id}" }
@@ -152,10 +159,10 @@ if roll_name
   else
     puts "[ROLL] 上レイヤーのみ有効"
   end
-  if roll_no_reject
-    puts "[ROLL] #{roll.name} GP#{roll.gp} / reject OFF / L または ZL＋スティックを倒してY（中立・操作競合時は開始しません）"
+  if roll_reject
+    puts "[ROLL] #{roll.name} GP#{roll.gp} / reject ON / L または ZLで全倒し直進中にYを1回押す"
   else
-    puts "[ROLL] #{roll.name} GP#{roll.gp} / L または ZLで全倒し直進中にYを1回押す"
+    puts "[ROLL] #{roll.name} GP#{roll.gp} / reject OFF / L または ZL＋スティックを倒してY（中立・操作競合時は開始しません）"
   end
   unless roll.wait_patterns.empty?
     puts "[ROLL] Y単押しで最速 / 長押しは準備後にYを離すか追加#{ZlForwardRoll::WAIT_FRAMES}FでB（#{roll.wait_patterns.join('・')}）"

@@ -7,7 +7,7 @@ from reproduce import reproduce
 
 P = read_patterns()
 NAMES = ['legacy','previous','fixed','fixed56','ideal90','perpendicular','common','short','short3','short56','free','instant',
-         'grace','grace_fast','gear','auto']
+         'grace','grace_fast','gear','auto','auto_reject']
 LEGACY=pattern([90]*11,-30)
 STARTS = ['max','90%','1.60','1.45','1.40']
 
@@ -15,9 +15,11 @@ def speed(label,cap):
     return cap if label=='max' else .9*cap if label=='90%' else float(label)
 
 def choose(tag,gp,v,est_error=0):
-    if tag=='auto':
+    if tag in ('auto','auto_reject'):
         s=min(GEAR[gp],v+est_error)
-        if s<1.45: return None
+        # Only --reject applies the estimated-speed gate. These cases
+        # assume straight, full physical input with no conflicting buttons.
+        if tag=='auto_reject' and s<1.45: return None
         tag='low' if s<1.70 else 'mid' if s<.94*GEAR[gp] else 'gear'
     if tag=='legacy': return LEGACY
     if tag=='ideal90': return P['perpendicular']
@@ -175,7 +177,7 @@ if __name__=='__main__':
     save('validation.csv','method start trials rejected missed_B duplicate gap all current last peak mean same',
         (stress(t,l,10000,20270131) for t,l in product(['instant','short','short3','fixed56'],['max','1.45'])))
     save('holdout.csv','method start trials rejected missed_B duplicate gap all current last peak mean same',
-        (stress(t,l,8000,1142803) for t,l in product(['instant','short','short3','short56','common','previous','fixed56','auto'],['max','1.45'])))
+        (stress(t,l,8000,1142803) for t,l in product(['instant','short','short3','short56','common','previous','fixed56','auto','auto_reject'],['max','1.45'])))
     save('reproduction.csv','follow offset old65_of3841 new60_of3841 min_speed current last peak mean same',reproduce())
     save('comparison.csv','method gp start B_F release_after_F jump_deg ok_of10 ok_pm1_of30 ok_pm2_of50 '
         'current_of10 last_of10 peak_of10 mean_of10 same_of10 pre_speed age pre_x max_abs_y land_y land_v x60 loss60',

@@ -24,18 +24,21 @@ if [[ ${1:-} == summary ]]; then
 fi
 [[ $EUID != 0 ]] || die "sudo を付けずに起動してください。"
 [[ -x $ruby ]] || die "Ruby 3.0.1 がありません。"
-usage() { die "usage: bash $0 [PATTERN] [GP] [--stopped-only] [--no-reject]"; }
+usage() { die "usage: bash $0 [PATTERN] [GP] [--stopped-only] [--reject | --no-reject]"; }
 id=layers
 gp=0
 if [[ $# -gt 0 && $1 != -* ]]; then id=${1:-layers}; shift; fi
 if [[ $# -gt 0 && $1 != -* ]]; then gp=${1:-0}; shift; fi
 [[ $id =~ ^[a-zA-Z0-9_-]{1,48}$ && $gp =~ ^[0-9]+$ ]] || usage
 stopped_only=0
-no_reject=0
+reject_option=
 for flag in "$@"; do
   case "$flag" in
     --stopped-only) [[ $stopped_only == 0 ]] || usage; stopped_only=1 ;;
-    --no-reject) [[ $no_reject == 0 ]] || usage; no_reject=1 ;;
+    --reject|--no-reject)
+      [[ -z $reject_option ]] || usage
+      reject_option="--roll-${flag#--}"
+      ;;
     *) usage ;;
   esac
 done
@@ -46,7 +49,7 @@ case $id in
   auto|layers|methods|narrow|aimstop|powerstop) ;;
   *) options+=(--roll-lab) ;;
 esac
-if [[ $no_reject == 1 ]]; then options+=(--roll-no-reject); fi
+if [[ -n $reject_option ]]; then options+=("$reject_option"); fi
 "$ruby" -v
 "$ruby" test/forward_roll_test.rb
 exec 9>"$HOME/.pbm-zl-deploy.lock"

@@ -52,7 +52,7 @@ class ZlForwardRoll
     choices & @wait_angles.keys
   end
 
-  def initialize(path:, calibration:, name:, gp: 0, lab: false, log: false, no_reject: false,
+  def initialize(path:, calibration:, name:, gp: 0, lab: false, log: false, reject: false,
                  clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :microsecond) },
                  console: STDERR)
     raise ArgumentError, "先に --calibrate で36方向を測定してください。" unless calibration
@@ -64,7 +64,7 @@ class ZlForwardRoll
     @wait_angles = {} if %w[auto layers methods].include?(name)
     @names = @patterns.keys.freeze
     @name, @lab, @log, @clock, @console = name, lab, log, clock, console
-    @no_reject = no_reject
+    @reject = reject
     @layer_patterns = LAYER_SETS[name]
     if layered?
       raise ArgumentError, "#{name} と --roll-lab は併用できません。" if lab
@@ -202,7 +202,7 @@ class ZlForwardRoll
     select_pattern(op, state, s, enabled && !held && !external) if @lab
     if blocked || interrupted
       state.delete("straight")
-      if edge && enabled && held && !@no_reject
+      if edge && enabled && held && @reject
         s.event = "reject"
         s.reason = if s.delta.negative?
                      format("時計逆行 %.2fms", s.delta / 1000.0)
@@ -218,17 +218,16 @@ class ZlForwardRoll
     stick = ProconBypassMan::Procon::AnalogStick.new(binary: controller.raw_input_binary)
     stable = estimate(stick, state, s)
     return unless edge
-    if @no_reject
-      # Trial: take the current physical direction even on the first
-      # report after turning. Never invent a direction at neutral.
-      unless stable
-        return if stick.relative_hypotenuse <= controller.current_layer.zl_sneak_filter.options.fetch(:dead_zone)
-        s.base = Math.atan2(stick.relative_y, stick.relative_x)
-      end
-    elsif !stable || (@name == "auto" && s.speed < 1.45)
+    if @reject && (!stable || (@name == "auto" && s.speed < 1.45))
       s.event = "reject"
       s.reason = estimate_reason(stick, state["straight"], s, stable) if @log
       return
+    end
+    # Without a stable history, use the physical heading on this Y edge.
+    # Never invent a direction at neutral.
+    unless stable
+      return if stick.relative_hypotenuse <= controller.current_layer.zl_sneak_filter.options.fetch(:dead_zone)
+      s.base = Math.atan2(stick.relative_y, stick.relative_x)
     end
     s.name = automatic(s.speed) if @name == "auto"
     state.delete("straight")

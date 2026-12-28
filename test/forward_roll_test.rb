@@ -115,13 +115,13 @@ class RollReplay
     @checks += 1
   end
 
-  def select(name = "common", gp: 0, lab: false, path: @file, log: true, no_reject: false)
+  def select(name = "common", gp: 0, lab: false, path: @file, log: true, **options)
     PBM::Procon.reset!
     @time = 0
     @console.lines.clear
     ZlForwardRoll.current = ZlForwardRoll.new(path: path, calibration: @profile, name: name,
-                                              gp: gp, lab: lab, log: log, no_reject: no_reject,
-                                              clock: -> { @time }, console: @console)
+                                              gp: gp, lab: lab, log: log, clock: -> { @time },
+                                              console: @console, **options)
   end
 
   def packet(us, *buttons, angle: 0, radius: 1480, external: nil)
@@ -203,7 +203,7 @@ class RollReplay
     select
     packet(0, :l, :y)
     check("held at boot", packet(40_000, :l, :y) == [[:l], [1480, 0]])
-    select
+    select(reject: true)
     warm(:l)
     check("changed heading", packet(50_000, :l, :y, angle: 90, radius: 1570).last == [0, 1570] && last[6] == "reject")
     select
@@ -241,7 +241,7 @@ class RollReplay
     check("switch layer", @shared["current_layer_key"] == "right" && last[6] == "abort")
     packet(70_000, :l)
     check("other layer untouched", packet(80_000, :l, :y) == [[:l, :y], [1480, 0]])
-    select
+    select(reject: true)
     packet(0, :l, radius: 0)
     check("normal dacan", packet(8_000, :l).first == [:zr])
     check("existing dacan priority", packet(15_000, :l, :y).first.include?(:zr) && last[6] == "reject")
@@ -261,7 +261,7 @@ class RollReplay
     check("layer in lab", @shared["current_layer_key"] == "right")
     [[240_000, 0, "auto"], [250_000, 0, "low"], [290_000, 0, "mid"],
      [320_000, 0, "gp0"], [320_000, 57, "mid"], [380_000, 57, "gp57"]].each do |us, gp, id|
-      select("auto", gp: gp)
+      select("auto", gp: gp, reject: true)
       (0...us).step(10_000) { |t| packet(t, :l) }
       packet(us, :l, :y)
       check("auto GP#{gp} #{us}", last[3] == id && last[6] == (id == "auto" ? "reject" : "start"))
@@ -314,11 +314,11 @@ class RollReplay
       "layers" => { up: ["short3", 13, 3], down: ["instant", 0, 2], left: ["short", 13, 2] }
     }
     mappings.each do |mode, mapping|
-      select(mode, path: path)
+      select(mode, path: path, reject: true)
       waiting = %w[powerstop aimstop narrow].include?(mode) ? mapping.values.map(&:first) : []
       check("#{mode} wait options", ZlForwardRoll.current.wait_patterns == waiting)
       @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
-      ZlSneakReports.check_roll!(@config.neutral_position, path: path, calibration: @profile, name: mode)
+      ZlSneakReports.check_roll!(@config.neutral_position, path: path, calibration: @profile, name: mode, reject: true)
       mapping.each do |layer, pattern|
         [:l, :zl].each { |key| check_layer(layer, key, *pattern) }
       end
@@ -378,7 +378,7 @@ class RollReplay
 
   def no_reject_trials(path)
     previous = ZlForwardRoll.current
-    select("powerstop", path: path, no_reject: true)
+    select("powerstop", path: path)
     @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
     patterns = JSON.parse(File.read(path)).fetch("patterns")
     ZlForwardRoll.current.layer_patterns.each do |layer, name|
@@ -409,44 +409,49 @@ class RollReplay
     check("relaxed hold waits", last[6] == "wait" && last[5] == "0")
     check("relaxed hold releases", packet(288_000, :l).first == [:b, :l] && @console.lines.last.include?(",release,"))
     check("relaxed single trigger", @console.lines.count { |line| line.include?(",start,") } == 1)
-    select(no_reject: true)
+    select
     warm(:l)
     check("turn immediately", packet(48_000, :l, :y, angle: 90, radius: 1570) == [[:l], [-1660, 0]])
     check("turn direction", last[6] == "start" && last[8].to_f == 90)
     check("R interrupts", packet(56_000, :l, :y, :r).first == [:l, :r] && last[6] == "abort")
     packet(64_000, :l, :y)
     check("no second start while held", last[6] == "idle")
-    select("auto", no_reject: true)
+    select("auto")
     packet(0, :zl)
     packet(8_000, :zl, :y)
     check("auto below threshold", last[6] == "start" && last[3] == "low")
-    select(no_reject: true)
+    select
     warm(:l)
     check("neutral has no heading", packet(48_000, :l, :y, radius: 200) == [[:l], [200, 0]] && last[6] == "idle")
     packet(56_000, :l, radius: 0)
     check("above dead zone", packet(64_000, :l, :y, radius: 201) == [[:l], [0, 1570]])
-    select(no_reject: true)
+    select
     warm(:l)
     @shared["zl_sneak"] = { "locked" => true }
     check("locked still wins", packet(48_000, :l, :y, radius: 800) == [[:l], [1172, 0]] && last[6] == "idle")
-    select(no_reject: true)
+    select
     packet(0, :l, radius: 0)
     packet(8_000, :l)
     check("ongoing cancel prevails", packet(16_000, :l, :y).first.include?(:zr) && last[6] == "idle")
     [:r, :zr, :b, :home, :plus, :minus].each do |key|
-      select(no_reject: true)
+      select
       warm(:l)
       check("reserved #{key}", packet(48_000, :l, :y, key).first == [:l, key].sort && last[6] == "idle")
       check("no reject sideband", @console.lines.none? { |line| line.include?("ROLL_REASON") })
     end
-    select(no_reject: true)
+    select
     warm(:l)
     packet(91_000, :l, :y)
     check("stale input", last[6] == "idle")
-    select
+    # Replay an identical early Y press with the option on, then absent.
+    select("powerstop", path: path, reject: true)
     packet(0, :l)
     packet(8_000, :l, :y)
-    check("opt-in does not persist", last[6] == "reject")
+    check("opt-in rejects short swim", last[6] == "reject" && @console.lines.last.include?("直進時間不足"))
+    select("powerstop", path: path)
+    packet(0, :l)
+    packet(8_000, :l, :y)
+    check("default allows short swim", last[6] == "start" && last[3] == "hardbrake")
   ensure
     ZlForwardRoll.current = previous
     @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
@@ -464,13 +469,13 @@ class RollReplay
       ["外部入力中", -> { warm(:l); packet(50_000, :l, :y, external: OpenStruct.new(press_buttons: [:a], unpress_buttons: [], to_binary: nil)) }],
       ["推定速度", -> { warm(:l); packet(50_000, :l, :y) }]
     ].each do |reason, action|
-      select(reason == "推定速度" ? "auto" : "common")
+      select(reason == "推定速度" ? "auto" : "common", reject: true)
       action.call
       detail = @console.lines.last.lines.first
       check(reason, last.size == 13 && last[6] == "reject" && detail.start_with?("ROLL_REASON,#{@time},#{last[3]},#{reason}"))
     end
     { r: "R", zr: "ZR", b: "B", home: "HOME", plus: "プラス", minus: "マイナス" }.each do |key, label|
-      select
+      select(reject: true)
       warm(:l)
       packet(50_000, :l, :y, key)
       check("reason #{key}", @console.lines.last.include?("#{label}押下中") && last[6] == "reject")

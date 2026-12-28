@@ -46,7 +46,7 @@ $1 == "ROLL_REASON" || $1 == "ROLL_WAIT" {
     next
 }
 $1 != "ROLL" {
-    if ($0 ~ /^\[ROLL\] mode=[a-zA-Z0-9_-]+ GP[0-9]+( --no-reject)?$/) mode = $0
+    if ($0 ~ /^\[ROLL\] mode=[a-zA-Z0-9_-]+ GP[0-9]+( --(no-)?reject)?$/) mode = $0
     if (index($0, "[ROLL] 切替未成立 / ") == 1) {
         missed++
         if ($0 == "[ROLL] 切替未成立 / マイナス（−）が足りません") no_minus++

@@ -52,12 +52,18 @@ esac''',
         p.write_text('#!/bin/bash\n' + body + '\n')
         p.chmod(0o755)
 
-    def trial(state, fault='none', *, guarded=False, pattern='short3', blocked=False, **extra):
+    def trial(state, fault='none', *, guarded=False, pattern='short3', blocked=False,
+              no_reject=False, reverse=False, **extra):
         (base / 'state').write_text(state)
         (base / 'calls').write_text('')
         (base / 'priv').write_text('')
         env = dict(HOME=d, FAULT=fault, PATH=d + ':/bin:/usr/bin', **extra)
-        args = [] if pattern is None else [pattern, '0'] + (['--stopped-only'] if guarded else [])
+        flags = ['--stopped-only'] if guarded else []
+        if no_reject:
+            flags.append('--no-reject')
+        if reverse:
+            flags.reverse()
+        args = ([] if pattern is None else [pattern, '0']) + flags
         proc = subprocess.run(['bash', str(app), *args], env=env, text=True,
                               capture_output=True, timeout=10)
         calls = (base / 'calls').read_text().splitlines()
@@ -74,6 +80,8 @@ esac''',
         opts = f'--roll {pattern} --roll-gp 0'
         if pattern not in ('auto', 'layers', 'methods', 'narrow', 'aimstop', 'powerstop'):
             opts += ' --roll-lab'
+        if no_reject:
+            opts += ' --roll-no-reject'
         prefix = 'sudo ' + ('-n ' if guarded else '') + f'{base}/ruby examples/zl_sneak/app.rb '
         expected = [] if fault == 'lock' else [prefix + '--check ' + opts]
         if change:
@@ -112,6 +120,23 @@ esac''',
     trial('failed', guarded=True, pattern='brake')
     trial('failed', guarded=True, pattern='line')
     trial('inactive', pattern=None)
+    trial('inactive', pattern=None, no_reject=True)
+    trial('active', pattern='hardbrake', no_reject=True)
+    for reverse in (False, True):
+        trial('failed', guarded=True, pattern='powerstop', no_reject=True, reverse=reverse)
+        trial('active', guarded=True, pattern='powerstop', no_reject=True, reverse=reverse, blocked=True)
+
+    for args in (['--no-rejec'], ['powerstop', '--no-reject', '0'], ['powerstop', 'not-gp'],
+                 ['powerstop', '0', '--no-reject', '--stopped-onl'],
+                 ['powerstop', '0', '--no-reject', '--no-reject'],
+                 ['powerstop', '0', '--stopped-only', '--stopped-only']):
+        (base / 'priv').write_text('')
+        (base / 'calls').write_text('')
+        proc = subprocess.run(['bash', str(app), *args], capture_output=True, text=True,
+                              env=dict(HOME=d, PATH=d + ':/bin:/usr/bin'), timeout=10)
+        assert proc.returncode == 1 and 'usage:' in proc.stderr, proc
+        assert not (base / 'priv').read_text() and not (base / 'calls').read_text(), proc
+        print('PASS invalid arguments', args)
 
     def report(*args, ok=True):
         (base / 'priv').write_text('')
@@ -166,6 +191,9 @@ ROLL,624000,8000,short,-1,0,reject,2,0,0,0,3700,2114
     out = report(str(log))
     assert '[ROLL] mode=layers GP0' in out and 'マイナスのみ不足 1件' in out, out
     assert '[記録] instant / 入力 1件 / 開始 0件 / 拒否 0件' in out and '[集計]' not in out, out
+    log.write_text('[ROLL] mode=powerstop GP0 --no-reject\n' + events.split('ROLL,500000,')[0])
+    out = report(str(log))
+    assert '[ROLL] mode=powerstop GP0 --no-reject' in out and '再生完了 1件' in out, out
     annotated = events.replace('ROLL,324000,', 'ROLL_WAIT,324000,short3,release,12500\nROLL,324000,')
     annotated = annotated.replace('short3,11,0,play,', 'short3,11,0,wait,')
     annotated = annotated.replace('ROLL,500000,', 'ROLL_WAIT,500000,instant,limit,0\nROLL,500000,')

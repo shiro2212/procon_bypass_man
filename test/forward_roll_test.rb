@@ -115,12 +115,13 @@ class RollReplay
     @checks += 1
   end
 
-  def select(name = "common", gp: 0, lab: false, path: @file, log: true)
+  def select(name = "common", gp: 0, lab: false, path: @file, log: true, no_reject: false)
     PBM::Procon.reset!
     @time = 0
     @console.lines.clear
     ZlForwardRoll.current = ZlForwardRoll.new(path: path, calibration: @profile, name: name,
-                                              gp: gp, lab: lab, log: log, clock: -> { @time }, console: @console)
+                                              gp: gp, lab: lab, log: log, no_reject: no_reject,
+                                              clock: -> { @time }, console: @console)
   end
 
   def packet(us, *buttons, angle: 0, radius: 1480, external: nil)
@@ -375,6 +376,82 @@ class RollReplay
     @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
   end
 
+  def no_reject_trials(path)
+    previous = ZlForwardRoll.current
+    select("powerstop", path: path, no_reject: true)
+    @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
+    patterns = JSON.parse(File.read(path)).fetch("patterns")
+    ZlForwardRoll.current.layer_patterns.each do |layer, name|
+      p = patterns.fetch(name)
+      [:l, :zl].each do |key|
+        PBM::Procon.reset!
+        @console.lines.clear
+        packet(0, :zr, :zl, :minus, layer)
+        # No lead-in. Use the current direction at less than half tilt.
+        (0..p["angles"].size).each do |i|
+          t = 8_000 + (i * 1_000_000 + 59).div(60)
+          keys, xy = packet(t, key, *(i.zero? ? [:y] : []), angle: 90, radius: 600)
+          if i.zero?
+            check("immediate #{key} #{layer}", last[3] == name && last[6] == "start")
+            check("current heading", xy == wait_axes(p["angles"].first, p["radii"].first))
+          end
+          jump = (p["jump"]...p["jump"] + p["hold"]).cover?(i)
+          check("tap #{name} #{i}", keys == (jump ? [:b, key] : [key]))
+        end
+        check("manual after tap", last[6] == "done")
+      end
+    end
+    PBM::Procon.reset!
+    @console.lines.clear
+    packet(0, :l, radius: 0)
+    # Start while changing tilt, hold through preparation, then release.
+    (8_000..280_000).step(8_000) { |t| packet(t, :l, :y, radius: 1200) }
+    check("relaxed hold waits", last[6] == "wait" && last[5] == "0")
+    check("relaxed hold releases", packet(288_000, :l).first == [:b, :l] && @console.lines.last.include?(",release,"))
+    check("relaxed single trigger", @console.lines.count { |line| line.include?(",start,") } == 1)
+    select(no_reject: true)
+    warm(:l)
+    check("turn immediately", packet(48_000, :l, :y, angle: 90, radius: 1570) == [[:l], [-1660, 0]])
+    check("turn direction", last[6] == "start" && last[8].to_f == 90)
+    check("R interrupts", packet(56_000, :l, :y, :r).first == [:l, :r] && last[6] == "abort")
+    packet(64_000, :l, :y)
+    check("no second start while held", last[6] == "idle")
+    select("auto", no_reject: true)
+    packet(0, :zl)
+    packet(8_000, :zl, :y)
+    check("auto below threshold", last[6] == "start" && last[3] == "low")
+    select(no_reject: true)
+    warm(:l)
+    check("neutral has no heading", packet(48_000, :l, :y, radius: 200) == [[:l], [200, 0]] && last[6] == "idle")
+    packet(56_000, :l, radius: 0)
+    check("above dead zone", packet(64_000, :l, :y, radius: 201) == [[:l], [0, 1570]])
+    select(no_reject: true)
+    warm(:l)
+    @shared["zl_sneak"] = { "locked" => true }
+    check("locked still wins", packet(48_000, :l, :y, radius: 800) == [[:l], [1172, 0]] && last[6] == "idle")
+    select(no_reject: true)
+    packet(0, :l, radius: 0)
+    packet(8_000, :l)
+    check("ongoing cancel prevails", packet(16_000, :l, :y).first.include?(:zr) && last[6] == "idle")
+    [:r, :zr, :b, :home, :plus, :minus].each do |key|
+      select(no_reject: true)
+      warm(:l)
+      check("reserved #{key}", packet(48_000, :l, :y, key).first == [:l, key].sort && last[6] == "idle")
+      check("no reject sideband", @console.lines.none? { |line| line.include?("ROLL_REASON") })
+    end
+    select(no_reject: true)
+    warm(:l)
+    packet(91_000, :l, :y)
+    check("stale input", last[6] == "idle")
+    select
+    packet(0, :l)
+    packet(8_000, :l, :y)
+    check("opt-in does not persist", last[6] == "reject")
+  ensure
+    ZlForwardRoll.current = previous
+    @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
+  end
+
   def reject_details
     [
       ["直進時間不足", -> { packet(0, :l); packet(16_000, :l, :y) }],
@@ -552,6 +629,7 @@ class RollReplay
     select("common", log: false)
     ZlSneakReports.check!(@config.neutral_position, @config.layers.fetch(:up).zl_sneak_filter)
     path = File.join(DIR, "roll_patterns.json")
+    no_reject_trials(path)
     layer_replays(path)
     wait_replays(path)
     check("legacy layers restored", [:down, :left].none? { |layer| @config.layers.fetch(layer).zl_sneak_filter })

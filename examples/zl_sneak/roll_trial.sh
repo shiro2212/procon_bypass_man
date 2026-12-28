@@ -24,17 +24,29 @@ if [[ ${1:-} == summary ]]; then
 fi
 [[ $EUID != 0 ]] || die "sudo を付けずに起動してください。"
 [[ -x $ruby ]] || die "Ruby 3.0.1 がありません。"
-[[ $# -le 2 || ( $# == 3 && ${3:-} == --stopped-only ) ]] ||
-  die "usage: bash $0 [PATTERN] [GP] [--stopped-only]"
-id=${1:-layers}
-gp=${2:-0}
+usage() { die "usage: bash $0 [PATTERN] [GP] [--stopped-only] [--no-reject]"; }
+id=layers
+gp=0
+if [[ $# -gt 0 && $1 != -* ]]; then id=${1:-layers}; shift; fi
+if [[ $# -gt 0 && $1 != -* ]]; then gp=${1:-0}; shift; fi
+[[ $id =~ ^[a-zA-Z0-9_-]{1,48}$ && $gp =~ ^[0-9]+$ ]] || usage
+stopped_only=0
+no_reject=0
+for flag in "$@"; do
+  case "$flag" in
+    --stopped-only) [[ $stopped_only == 0 ]] || usage; stopped_only=1 ;;
+    --no-reject) [[ $no_reject == 0 ]] || usage; no_reject=1 ;;
+    *) usage ;;
+  esac
+done
 priv=(sudo)
-if [[ ${3:-} == --stopped-only ]]; then priv+=(-n); fi
+if [[ $stopped_only == 1 ]]; then priv+=(-n); fi
 options=(--roll "$id" --roll-gp "$gp")
 case $id in
   auto|layers|methods|narrow|aimstop|powerstop) ;;
   *) options+=(--roll-lab) ;;
 esac
+if [[ $no_reject == 1 ]]; then options+=(--roll-no-reject); fi
 "$ruby" -v
 "$ruby" test/forward_roll_test.rb
 exec 9>"$HOME/.pbm-zl-deploy.lock"
@@ -47,7 +59,7 @@ status=$(systemctl show "$unit" --all -p LoadState -p ActiveState -p MainPID -p 
 has_property() { grep -Fxq "$1" <<<"$status"; }
 has_property LoadState=loaded || die "$unit を読み込めません。"
 if has_property ActiveState=active; then
-  [[ ${3:-} != --stopped-only ]] || die "$unit は稼働中です。停止せずに終了します。"
+  [[ $stopped_only == 0 ]] || die "$unit は稼働中です。停止せずに終了します。"
   state=active
 elif has_property ActiveState=inactive || has_property ActiveState=failed; then
   has_property MainPID=0 && has_property ControlPID=0 ||

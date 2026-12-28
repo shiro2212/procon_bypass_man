@@ -1,0 +1,140 @@
+# frozen_string_literal: true
+
+# Offline BP v1. No PBM, device, serial or command dependencies.
+require "zlib"
+
+module GyroD0
+  module Pair
+    SIZE = 192
+    HEADER = "BP".b + [1, 1, SIZE].pack("CCv")
+    FORMAT = "vQ<VVQ<3C4vvV"
+    # Flags 0..3 validate read time, write end, written count and attempted
+    # output. Bits 4/5 (command/macro known) stay clear. Bit 6 marks retry.
+    FLAGS = { ok: 15, short: 15, error: 11, no_write: 1 }.freeze
+    STATUS = [nil, :ok, :short, :error, :no_write].freeze # 0 reserved, unknown
+    EVENTS = %w[idle start active timeout held release manual conflict gap stale
+                imu format fault retry no_write].freeze
+    module_function
+
+    def number(s, bits)
+      raise ArgumentError unless /\A[0-9]{1,20}\z/.match?(s) && s.to_i < (1 << bits)
+      s.to_i
+    end
+
+    def encode(line)
+      fields = line.b.chomp.split(",", -1)
+      raise ArgumentError unless fields.size == 13 && fields.shift == "D0"
+      id, seq, read, ended, written, result, event, dy, dz, input, output, lost = fields
+      raise ArgumentError unless /\A[0-9a-fA-F]{16}\z/.match?(id) && EVENTS.include?(event)
+      seq, read, ended, lost = number(seq, 32), number(read, 64), number(ended, 64), number(lost, 32)
+      raise ArgumentError if ended < read || seq.zero?
+      raw, out = [input, output].map do |hex|
+        raise ArgumentError unless /\A30(?:[0-9a-fA-F]{96}|[0-9a-fA-F]{126})\z/.match?(hex)
+        [hex].pack("H*")
+      end
+      raise ArgumentError unless raw.size == out.size
+      raise ArgumentError unless [dy, dz].all? { |v| /\A-?[0-9]{1,3}\z/.match?(v) && v.to_i.abs <= 800 }
+      mask = (dy.to_i.zero? ? 0 : 1) | (dz.to_i.zero? ? 0 : 2)
+      raise ArgumentError unless (mask != 0) == %w[start active].include?(event)
+      # D-pad difference is observable, but ownership is not in the D0 log.
+      mask |= (raw.getbyte(5) ^ out.getbyte(5)) & 4
+      raise ArgumentError unless %w[ok short error].include?(result)
+      status = result.to_sym
+      raise ArgumentError unless (status == :error) == (written == "-1")
+      count = status == :error ? 0 : number(written, 8)
+      if event == "no_write"
+        raise ArgumentError unless status == :error && out == raw
+        status, out, ended = :no_write, "".b, 0
+      end
+      flags = FLAGS.fetch(status) | (event == "retry" ? 64 : 0)
+      packet = HEADER + [flags, id.to_i(16), seq, 0, read, 0, ended, raw.size, out.size,
+                         count, STATUS.index(status), 0, mask, lost].pack(FORMAT)
+      packet << raw.ljust(64, "\0") << out.ljust(64, "\0")
+      packet << [Zlib.crc32(packet)].pack("V")
+      decode(packet) # verify byte counts and padding before accepting this row
+      packet
+    end
+
+    def decode(frame)
+      raise ArgumentError unless frame.bytesize == SIZE && frame.start_with?(HEADER)
+      raise ArgumentError unless Zlib.crc32(frame.byteslice(0, 188)) == frame.byteslice(188, 4).unpack1("V")
+      flags, id, seq, cmd, read, received, ended, n, m, count, code, macro, mask, lost =
+        frame.byteslice(6, 54).unpack(FORMAT)
+      status = STATUS[code]
+      raise ArgumentError unless status && (flags & ~64) == FLAGS.fetch(status)
+      raise ArgumentError unless cmd.zero? && received.zero? && macro.zero? && !seq.zero? && mask < 8
+      raise ArgumentError unless [49, 64].include?(n)
+      if status == :no_write
+        raise ArgumentError unless m.zero? && ended.zero? && mask.zero? && flags == 1
+      else
+        raise ArgumentError unless n == m && ended >= read
+      end
+      valid = case status
+              when :ok then count == m
+              when :short then count < m
+              else count.zero?
+              end
+      raise ArgumentError unless valid
+      raw, out = [[60, n], [124, m]].map do |offset, length|
+        raise ArgumentError unless frame.byteslice(offset + length, 64 - length) == "\0" * (64 - length)
+        next nil if length.zero?
+        raise ArgumentError unless frame.getbyte(offset) == 0x30
+        frame.byteslice(offset, length)
+      end
+      raise ArgumentError if out && ((raw.getbyte(5) ^ out.getbyte(5) ^ mask) & 4) != 0
+      { session: "%016x" % id, seq: seq, read_us: read, write_us: (ended if out),
+        raw: raw, out: out, written: (count if (flags & 4) != 0), status: status,
+        flags: flags, mask: mask, dropped: lost }
+    end
+
+    class Decoder
+      attr_reader :discarded
+
+      def initialize
+        @buffer = "".b
+        @discarded = 0
+      end
+
+      def pending
+        @buffer.bytesize
+      end
+
+      def feed(chunk)
+        @buffer << chunk.b
+        rows = []
+        cursor = 0
+        loop do
+          break if cursor == @buffer.size
+          start = @buffer.index("BP".b, cursor)
+          unless start
+            cursor = @buffer.size - (@buffer.end_with?("B") ? 1 : 0)
+            break
+          end
+          cursor = start
+          break if @buffer.size - start < SIZE
+          begin
+            rows << Pair.decode(@buffer.byteslice(start, SIZE))
+            cursor += SIZE
+          rescue ArgumentError
+            cursor += 1 # a valid frame can start inside a damaged candidate
+          end
+        end
+        @discarded += cursor - rows.size * SIZE
+        @buffer.slice!(0, cursor)
+        rows
+      end
+    end
+  end
+end
+
+if $PROGRAM_NAME == __FILE__
+  abort "umask 077 && ruby pair.rb < LOG > pairs.bp" unless ARGV.empty? && !STDOUT.tty? && !STDIN.tty?
+  STDOUT.binmode
+  STDIN.binmode.each_line.with_index(1) do |line, index|
+    begin
+      STDOUT.write(GyroD0::Pair.encode(line))
+    rescue ArgumentError
+      abort "D0 ログの #{index} 行目が不正です。途中までの出力は使用しないでください。"
+    end
+  end
+end

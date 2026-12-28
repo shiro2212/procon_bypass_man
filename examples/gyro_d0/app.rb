@@ -1,0 +1,59 @@
+# frozen_string_literal: true
+
+require_relative "setup"
+mode, profile = ARGV.shift(2)
+abort "trial.sh から起動してください。" unless %w[--check --run].include?(mode) && profile&.start_with?("/")
+begin
+  plan = GyroD0.options(ARGV)
+rescue ArgumentError => e
+  abort "[D0] #{e.message}"
+end
+ENV.delete("API_SERVER")
+require "bundler/inline"
+repo = File.expand_path("../..", __dir__)
+gemfile do
+  source "https://rubygems.org"
+  gem "procon_bypass_man", path: repo
+end
+
+runtime = File.join(repo, "tmp", "gyro_d0")
+FileUtils.mkdir_p(runtime, mode: 0o700)
+ProconBypassMan.configure do |config|
+  config.root = runtime
+  config.logger = Logger.new(File.join(runtime, "app.log"), 1, 1024 * 1024)
+  config.never_exit_accidentally = false
+  config.enable_home_led_on_connect = true
+  config.external_input_channels = []
+end
+abort "[D0] 設定復旧ファイルが残っています。" if File.exist?(ProconBypassMan.fallback_setting_path)
+[ProconBypassMan.pid_path, File.join(profile, "pbm_pid")].each do |path|
+  next unless File.file?(path)
+  pid = File.read(path).strip
+  abort "[D0] PIDを確認してください。" unless /\A[1-9][0-9]*\z/.match?(pid)
+  if ProconBypassMan::ProcessChecker.running?(pid.to_i)
+    abort "[D0] 別の手動PBMが稼働中です。終了してから試してください。"
+  end
+end
+
+settings = GyroD0.settings(profile)
+GyroD0.build = -> { GyroD0::Bridge.new(plan) }
+ProconBypassMan::Bypass::ProconToSwitch.prepend(GyroD0::Hook)
+if mode == "--check"
+  config = ProconBypassMan::ButtonsSettingConfiguration::Loader.load(setting_path: settings)
+  abort "上レイヤーを確認してください。" unless config.layers.key?(:up)
+  abort "外部入力を確認してください。" unless ProconBypassMan::ExternalInput.channels.empty?
+  abort "想定と異なるPBM" unless ProconBypassMan::Bypass::ProconToSwitch.instance_method(:work).owner == GyroD0::Hook
+  puts "[D0] PBM #{ProconBypassMan::VERSION} / 起動前検査 OK"
+else
+  abort "[D0] trial.sh を通常ユーザーで実行してください。" unless Process.euid.zero?
+  ShellRunner.singleton_class.prepend(GyroD0::PreservePermissions)
+  abort "[D0] サービス稼働中" if system("systemctl", "is-active", "--quiet", "pbm.service")
+  if plan.observe
+    puts "[D0] 記録のみ。十字キーは通常どおりです。"
+  else
+    puts "[D0] 上レイヤーで十字キー右を単独で押す。離すと停止。長押しの再発動なし。"
+    puts "[D0] #{plan.strength} count / #{plan.duration_us / 1000} ms / GY,GZ #{plan.vectors.inspect}"
+    puts "[D0] 1回ごとに 右 左 上 下 右上 左下 左上 右下" if plan.vectors.length > 1
+  end
+  ProconBypassMan.run(setting_path: settings)
+end

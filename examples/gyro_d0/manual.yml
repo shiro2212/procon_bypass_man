@@ -1,0 +1,8 @@
+version: 1.0
+setting: |-
+  prefix_keys_for_changing_layer [:zr, :zl, :minus]
+  set_neutral_position 2080, 2114
+  [:up, :down, :left, :right].each do |direction|
+    layer direction do
+    end
+  end

@@ -11,12 +11,13 @@ import time
 import cv2 as cv
 import numpy as np
 
-from click_lock import History, Lock, assess, choose
+from click_lock import History, Lock, assess, choose, same_axes
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"gyro_d1"))
 import point
 import point_view as view
 from point_session import Session, _save
+from point_control import EVAL_START, EVAL_END
 
 SCALE = 2
 LEFT, UPPER = 960-view.W,540-view.H
@@ -73,6 +74,17 @@ def render(frame, candidates, ready, hover=None, last=None, monitor=False):
     return image
 
 
+def _same_pick(previous, current):
+    """Require agreement on the visible target and both center estimates."""
+    if previous is None or not same_axes(previous.command_target,current.command_target):
+        return False
+    for a,b in ((previous.box,current.box),
+                (previous.original or previous.box,current.original or current.box)):
+        if not (np.hypot(a.x-b.x,a.y-b.y)<=4 and .8<=b.w/a.w<=1.25 and .8<=b.h/a.h<=1.25):
+            return False
+    return True
+
+
 class Window(view.Window):
     def __init__(self):
         super().__init__(True)
@@ -100,6 +112,7 @@ class Window(view.Window):
     def picker(self,frame,candidates,ready,monitor=False):
         active = ready and any(c.state=="PICK" for c in candidates)
         entering = active and not self.picking
+        previous = self.boxes
         self.boxes = tuple(candidates) if active else ()
         self.click = None
         if not active:
@@ -108,6 +121,14 @@ class Window(view.Window):
         self.show()
         if entering:
             self.picking = True
+        if self.click:
+            # HighGUI can deliver a click on the preceding picture as it
+            # pumps the next picture. Never transfer it to a newly blue box.
+            current,mouse = self.click
+            if not _same_pick(choose(previous,mouse),current):
+                self.click = None
+                self.picking = active
+                print("[D3] 表示の切り替わりで対象を確認できません。水色の枠を選び直してください。")
         return self.click
 
 
@@ -150,7 +171,7 @@ def select(window,source,link,clock=time.monotonic,*,edges=False):
 
 def describe_score(trial,score):
     state = score["state"]
-    header = f"[D3] #{trial:02d} "
+    header = f"[D3] #{trial:02d} 画面中央　"
     if state=="CHECK":
         estimate = score.get("estimated_error")
         extra = "" if estimate is None else f"　背景からの推定誤差 {estimate:.2f}px（採点外）"
@@ -164,6 +185,47 @@ def describe_score(trial,score):
     return (header+("範囲内" if state=="INSIDE" else "範囲外")
             +f"　中心の誤差 {score['error']:.2f}px　残り X{score['dx']:+.2f} Y{score['dy']:+.2f}"
              f"　5px以内 {score['inside']}/{score['frames']}枚　背景推定 {score['estimated_error']:.2f}px")
+
+
+def describe_view(view_data):
+    if not view_data:
+        return "[D3] 照準表示との距離は未計測です。"
+    if view_data.get("disagreement"):
+        return "[D3] 参考値も保留。背景・直接検出・外周の推定位置と一致しません。"
+    center, gap = view_data["screen"],view_data["relative"]
+    detail = (f"色と輪郭の推定で画面中央まで {center['error']:.2f}px" if center else "色と輪郭の推定は不安定")
+    if gap:
+        detail += (f"　赤紫の点からバルーンまで {gap['error']:.2f}px"
+                   f"（X{gap['dx']:+.2f} Y{gap['dy']:+.2f}）")
+    else:
+        detail += "　照準表示との距離は未計測"
+    return "[D3] 参考　"+detail+"。着弾は未判定です。"
+
+
+def measure_view(held_view,record,score):
+    """Only after a clean release. No access to the link or control decisions."""
+    try:
+        if not record.get("complete") or "estimated_error" not in score:
+            return None
+        first = record["rows"][-1][1]["first"]
+        times = [r[0][1] for r in record["rows"] if EVAL_START<=r[0][1]-first<=EVAL_END]
+        diagnostic = held_view.after_release(times)
+        if diagnostic and diagnostic["screen"]:
+            # A similar silhouette can produce a plausible but wrong peak.
+            # Background agreement is required, and every other available
+            # estimate can veto the diagnostic. This never promotes a score.
+            found = diagnostic["screen"]
+            checks = [score.get("background")]
+            if "dx" in score:
+                checks.append(score)
+            if score.get("rim"):
+                checks.append(score["rim"])
+            if not all(ref and np.hypot(found["dx"]-ref["dx"],found["dy"]-ref["dy"])<=3
+                       for ref in checks):
+                diagnostic.update(screen=None,relative=None,disagreement=True)
+        return diagnostic
+    finally:
+        held_view.clear()
 
 
 class TrialLog(Session):
@@ -181,20 +243,23 @@ class TrialLog(Session):
                 if "dx" in score and np.hypot(rim["dx"]-score["dx"],rim["dy"]-score["dy"])>3:
                     score.update(state="CHECK",reason="中心と外周の推定が不一致")
         self.lock.rim.samples.clear()
+        diagnostic = measure_view(self.lock.held_view,record,score)
         trial = record["trial"]
         item = dict(round=trial,target=record["target"],verdict=score["state"],
                     error=score.get("error",score.get("estimated_error")),
                     estimate="error" not in score,arrival_ms=None)
-        _save(self.folder/"balloon.json",json.dumps(dict(version=1,trial=trial,**obs,score=score),
+        _save(self.folder/"balloon.json",json.dumps(dict(version=1,trial=trial,**obs,score=score,display_diagnostic=diagnostic),
                                                      ensure_ascii=False,allow_nan=False))
         print(describe_score(trial,score),flush=True)
+        if record.get("complete"):
+            print(describe_view(diagnostic),flush=True)
         self.scores.append(score)
         _save(self.root/"balloons.txt",self.totals()+"\n")
         return item
 
     def totals(self):
         c = Counter(s["state"] for s in self.scores)
-        return (f"[D3] 全{len(self.scores)}回　中心5px以内 {c['INSIDE']}　範囲外 {c['OUTSIDE']}"
+        return (f"[D3] 全{len(self.scores)}回　画面中央5px以内 {c['INSIDE']}　範囲外 {c['OUTSIDE']}"
                 f"　参考 {c['CHECK']}　中断 {c['ABORT']}　Pi集計と照合してください。")
 
     def __init__(self,root):
@@ -233,6 +298,7 @@ def live(host, *, edges=False):
     from capture import LiveCapture
     from point_link import PointLink
     print("[D3] 試し撃ち専用。竹乙、感度＋4、平置き。自動射撃なし。")
+    print("[D3] 白い十字は映像の中央。ゲームの照準表示との距離は別に確認します。")
     print("水色の枠内をクリック。緑の PRESS で十字右だけを押し、黄の RELEASE で離す。")
     print("異常時は即座に離す。EscでMac終了、PiはCtrl+C。")
     with PointLink(host) as link:

@@ -302,7 +302,11 @@ class EndToEnd(unittest.TestCase):
                 data = json.loads((Path(tmp)/"0001"/"balloon.json").read_text())
                 self.assertEqual(data["mouse"],[980,510])
                 self.assertEqual(data["score"]["state"],verdict)
+                if case=="ok":
+                    self.assertIsNone(data["display_diagnostic"]["relative"])
+                    self.assertLess(data["display_diagnostic"]["screen"]["error"],1.)
                 if case=="loss":
+                    self.assertIsNone(data["display_diagnostic"])
                     self.assertLess(rig.calls[-1][0],rig.miss)
                 if case=="occluded":
                     self.assertLess(trials[0]["rim"]["error"],1.)

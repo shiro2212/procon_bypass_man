@@ -10,6 +10,7 @@ import numpy as np
 
 from balloon import detect
 from geometry import align, bounded
+from cover import HeldView
 from selection import Detection, Selector
 from click_plan import click_target, center_score
 from point_control import EVAL_START, EVAL_END, RADIUS
@@ -197,6 +198,7 @@ class Lock:
                 raise ValueError("輪郭の中心と元の候補が一致しません。")
         self.source = source
         self.rim = Rim(reference,a)
+        self.held_view = HeldView(reference,a)
         self.samples = []
         self.click = click
         self.candidate = candidate
@@ -235,6 +237,7 @@ class Lock:
         image = self.source.bgr_for(frame.received)
         if label == "HOLD":
             self.rim.keep(frame.received,image)
+            self.held_view.keep(frame.received,image)
         a = self.anchor
         # Reproject using the current measurement relative to the clicked
         # scene. No issued delta is subtracted a second time.
@@ -289,7 +292,8 @@ def assess(record, observation):
     first = record["rows"][-1][1]["first"]
     hold = [r[0][1] for r in record["rows"] if EVAL_START<=r[0][1]-first<=EVAL_END]
     frames = [(t,x,y) for t,x,y in observation["observations"] if EVAL_START<=t-first<=EVAL_END]
-    out = dict(state="CHECK",estimated_error=bg["error"],frames=len(hold))
+    out = dict(state="CHECK",estimated_error=bg["error"],frames=len(hold),
+               background=dict(dx=bg["dx"],dy=bg["dy"]))
     if [i[0] for i in frames]!=hold or len(hold)<12:
         return dict(out,reason="同時刻の映像が不足")
     sightings = [(x,y) for _,x,y in frames if x is not None and y is not None

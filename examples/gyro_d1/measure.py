@@ -60,7 +60,7 @@ class Reading:
         return not self.reason
 
 
-def assess(trial, frames, width):
+def assess(trial, frames, width, *, endpoint_only=False):
     """Estimate settled horizontal background displacement relative to center."""
     result = Reading(trial)
     if not frames:
@@ -108,7 +108,7 @@ def assess(trial, frames, width):
     result.noise = float(np.percentile(jitter, 90))
     result.move = float(np.median(sx[tail & valid]))
     result.vertical = float(np.median(sy[tail & valid]))
-    sign = 1 if trial % 2 == 1 else -1
+    sign = 1 if endpoint_only or trial % 2 == 1 else -1
     aligned = sx[valid & (t >= 0)] * sign
     result.peak = float(np.percentile(aligned, 98))
     motion = sign * result.move
@@ -119,6 +119,10 @@ def assess(trial, frames, width):
     if (result.noise > max(1, 2 * scale) or t[before][-1] < -.10 or
             np.hypot(sx[before][-1], sy[before][-1]) > floor):
         result.reason = "押下前に動きあり"
+    elif endpoint_only:
+        # Low-strength controls need a measured zero and a sign-independent
+        # endpoint. The caller checks stability and the control noise floor.
+        return result
     elif abs(motion) <= floor:
         result.reason = "変化が小さい・未検出"
     elif motion < 0:
@@ -183,7 +187,7 @@ def checked_frame(source, previous, shape):
     return pts, received, gray
 
 
-def _block(source, folder, tracker_factory, tell, clock, previous=None, shape=None):
+def collect(source, folder, tracker_factory, tell, clock, order, label, complete, previous=None, shape=None):
     # Camera PTS are used within each cue. The Mac prompt does not identify
     # a Pi input time and is never used as a latency measurement.
     first, _, image = checked_frame(source, previous, shape)
@@ -200,14 +204,14 @@ def _block(source, folder, tracker_factory, tell, clock, previous=None, shape=No
     if not .002 <= period <= .055:
         raise RuntimeError("映像の更新頻度が不足しています。")
     tell(f"[D1] 映像の時刻差の中央値 {period * 1000:.2f}ms。静止した背景の線を追跡します。")
-    readings, groups = [], []
+    groups = []
     with (folder / "frames.csv").open("x", newline="") as fp:
         writer = csv.writer(fp)
         writer.writerow(["trial", "width", "height", "pts_s", "received_mono_s", "cue_mono_s",
                          "relative_pts_s", "background_dx_px", "background_dy_px", "quality", "drops",
                          "method", "reason", "anchor_count", "direct_error_px", *CANDIDATES])
-        for number, trial in enumerate(ORDER, 1):
-            tell(f"[D1] {number}/6  {LABELS[(number-1)//2]} {'右' if trial%2 else '左'}  待機")
+        for number, trial in enumerate(order, 1):
+            tell(f"[D1] {number}/{len(order)}  {label(trial)}  待機")
             # Each trial has its own independent starting frame to avoid drift across
             # trials. Discard no frames between this reference and the tail.
             start, received, image = checked_frame(source, last, shape)
@@ -235,7 +239,7 @@ def _block(source, folder, tracker_factory, tell, clock, previous=None, shape=No
                         raise RuntimeError("映像の処理が追いつきません。ほかの録画アプリを終了してください。")
                     cue_pts = pts
                     cue_mono = clock()
-                    tell(f"\033[1;32m  ▶ 押す  {number}/6　十字キー右を1回、約0.4秒で離す\033[0m")
+                    tell(f"\033[1;32m  ▶ 押す  {number}/{len(order)}　十字キー右を1回、約0.4秒で離す\033[0m")
                 elif cue_pts is not None and not released and last - cue_pts >= .85:
                     tell("     離して待機")
                     released = True
@@ -245,12 +249,27 @@ def _block(source, folder, tracker_factory, tell, clock, previous=None, shape=No
                                  f.x, f.y, f.quality, f.dropped, f.method, f.reason, f.anchors, f.check_px,
                                  *f.candidates])
             fp.flush()
-            result = evaluate(trial, frames, width)
-            readings.append(result)
             groups.append(frames)
-            tell("     " + describe(result) + "  " + result.diagnostic)
-            if result.note:
-                tell("     " + result.note)
+            complete(trial, frames, width)
+    return groups, shape, period, last
+
+
+def _block(source, folder, tracker_factory, tell, clock, previous=None, shape=None):
+    readings = []
+
+    def label(trial):
+        return LABELS[ORDER.index(trial)//2] + ("  右" if trial % 2 else "  左")
+
+    def complete(trial, frames, width):
+        result = evaluate(trial, frames, width)
+        readings.append(result)
+        tell("     " + describe(result) + "  " + result.diagnostic)
+        if result.note:
+            tell("     " + result.note)
+
+    groups, shape, period, last = collect(source, folder, tracker_factory, tell, clock,
+                                          ORDER, label, complete, previous, shape)
+    height, width = shape
     totals = group_summary(readings)
     draw(folder, groups, LABELS, readings, totals, f"{width}×{height}")
     lines = [f"D1 水平移動  {width}×{height}  映像PTS間隔中央値 {1000 * period:.2f}ms",
@@ -277,16 +296,24 @@ def run(source, folder, tracker_factory, tell=print, clock=time.monotonic, repea
 
 
 def main():
-    parser = argparse.ArgumentParser(description="BU113のみで6回の水平移動を評価")
+    parser = argparse.ArgumentParser(description="BU113で水平移動を評価")
     parser.add_argument("--live", action="store_true", required=True)
-    parser.add_argument("--repeat", action="store_true", help="6回を2周。計12回の再現性を測定")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--low-strength", action="store_true", help="低強度とゼロ対照を20回測定")
+    modes.add_argument("--repeat", action="store_true", help="6回を2周。計12回の再現性を測定")
     args = parser.parse_args()
     import cv2
     from capture import LiveCapture
     from adaptive import AdaptiveTracker
     cv2.setNumThreads(2)
     print("[D1] 背景追跡 v2.1。BU113のゲーム映像のみを解析。動画・音声は保存しません。")
-    print("Piで --horizontal を起動。キャラを静止させ、模様のある壁や柱を画面左右に入れてください。")
+    if args.low_strength:
+        from low_strength import run_low
+        print("低強度20回。Piの --low-strength を起動し、2秒静置後の案内を待ってください。")
+        print("ゼロ対照を含め毎回同じ十字キー右を1回。ほとんど動かなくても追加で押さないでください。")
+    else:
+        print("Piで --horizontal を起動。")
+    print("キャラを静止させ、模様のある壁や柱を画面左右に入れてください。")
     if args.repeat:
         print("6回を2周、計12回。1周目の終了後もPiはそのまま、Macの次の合図まで待ちます。")
     input("プロコンを平置きし、十字キー右にはまだ触れず、MacのReturnキーで開始します。")
@@ -295,11 +322,19 @@ def main():
         root.mkdir(mode=0o700, exist_ok=True)
         folder = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("d1-%Y%m%d-%H%M%S-"), dir=root))
         print("[D1] 数値の保存先", folder)
-        lines = run(source, folder, AdaptiveTracker, tell=lambda text: print(text, flush=True),
-                    repeat=args.repeat)
+        def tell(text):
+            print(text, flush=True)
+
+        if args.low_strength:
+            lines = run_low(collect, source, folder, AdaptiveTracker, tell, time.monotonic)
+        else:
+            lines = run(source, folder, AdaptiveTracker, tell=tell, repeat=args.repeat)
     print("\n" + "\n".join(lines))
     print("[D1] グラフ", folder / "report.html")
-    print("[D1] Pi側でCtrl+C。Piの番号と件数が一致するかも確認してください。")
+    if args.low_strength:
+        print("[D1] 十字キーを離してPiでCtrl+C。終了集計の「D1低強度」行を確認してください。")
+    else:
+        print("[D1] Pi側でCtrl+C。Piの番号と件数が一致するかも確認してください。")
 
 
 if __name__ == "__main__":

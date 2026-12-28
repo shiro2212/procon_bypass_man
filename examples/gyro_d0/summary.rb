@@ -2,6 +2,7 @@
 
 require_relative "pitch"
 require_relative "check"
+require_relative "low"
 
 # Offline only. Accept interleaved stderr. Do not require PBM or touch USB.
 class GyroD0Summary
@@ -26,10 +27,16 @@ class GyroD0Summary
     fields = line.chomp.split(",", -1)
     return invalid unless [13, 16, 17].include?(fields.length)
     _, session, seq, read, write, len, status, event, dy, dz, raw, out, lost, attempts, cause, disposition, pitch = fields
+    low = pitch && pitch.start_with?("L")
+    @low_mode = true if low
     if attempts
       return invalid unless attempts.match?(/\A[0-9]{1,4}\z/) && cause.match?(/\A[-A-Za-z0-9_:]{1,100}\z/)
       return invalid unless %w[direct recovered superseded timeout limit exception short no_write].include?(disposition)
       return invalid if disposition == "superseded" && status != "error"
+      if low && status == "ok"
+        return invalid unless (disposition == "direct" && attempts == "1") ||
+                              (disposition == "recovered" && (2..6).cover?(attempts.to_i))
+      end
     end
     return invalid if session.empty? || !event.match?(/\A[a-zA-Z0-9_-]+\z/)
     numbers = [seq, read, write, len, dy, dz, lost]
@@ -69,17 +76,20 @@ class GyroD0Summary
     # Ignore button / stick differences from the existing macro pipeline.
     input, output = [raw, out].map { |h| [h[26, 72]].pack("H*").unpack("s<*") }
     corrected = !dy.zero? || !dz.zero?
+    # A successful control packet participates in timing and step counts,
+    # but it cannot contribute to the angular correction count.
+    sample = corrected || low
     @counts[:corrected] += 1 if corrected && status == "ok"
     contiguous = !previous || (gap.zero? && (1..50_000).cover?(read - previous[1]) && lost == previous[2])
     # Read timestamps bound the interval between reports. USB write time and
     # on-screen motion cannot be inferred from this interval.
     if @timing[session]
       pending = @timing[session]
-      if !contiguous || (corrected && !pending.equal?(@current[session]))
+      if !contiguous || (sample && !pending.equal?(@current[session]))
         pending[:interrupted] = true
         @timing.delete(session)
-      elsif status == "ok" && !corrected
-        pending[:elapsed] = read - pending[:first_gyro]
+      elsif status == "ok" && !sample
+        pending[:elapsed] = read - pending[:first_sample]
         pending[:stop] = event
         @timing.delete(session)
       elsif status != "ok"
@@ -95,27 +105,37 @@ class GyroD0Summary
       press = @current[session]
       press[:count] += 1 if corrected && status == "ok"
       if index
-        press[:check] ||= index
-        press[:gyro_count] ||= 0
-        expected_step = press[:gyro_count] + (corrected ? 1 : 0)
-        press[:interrupted] = true if press[:check] != index || step != expected_step
-        if corrected && status == "ok"
-          press[:gyro_count] += 1
-          if press[:gyro_count] == 1
-            press[:first_gyro] = read
+        key = low ? :low : :check
+        press[key] ||= index
+        press[:tagged] ||= 0
+        expected_step = press[:tagged] + (sample ? 1 : 0)
+        press[:interrupted] = true if press[key] != index || step != expected_step
+        if low && (press[:elapsed] || press[:check] || press[:pitch] || press[:reason] != "start")
+          press[:interrupted] = true
+        end
+        if sample && status == "ok"
+          press[:tagged] += 1
+          if press[:tagged] == 1
+            press[:first_sample] = read
             @timing[session] = press
+          elsif low && read - press[:first_sample] >= GyroD0::Low::DURATION_US
+            press[:interrupted] = true
           end
         end
       elsif pitch
         press[:pitch] = pitch[0]
       end
       press[:interrupted] = true if status != "ok" || %w[manual stale gap conflict imu fault].include?(event)
+      if press[:low] && !low && !(event == "timeout" || (event == "held" && press[:stop] == "timeout"))
+        press[:interrupted] = true
+      end
       if event == "pitch_hold" && status == "ok"
         press[:first_hold] ||= read
         press[:last_hold] = read
       end
     else
-      @current.delete(session)
+      finished = @current.delete(session)
+      finished[:released] = true if finished && status == "ok"
     end
     expected = input.dup
     if tilt
@@ -144,6 +164,7 @@ class GyroD0Summary
       press_report,
       pitch_report,
       check_report,
+      low_report,
       "再試行成功 #{@dispositions['recovered']}  新入力優先で未送信 #{c['superseded']}  " + totals(@causes),
       ("書込異常の例  " + @failures.join(" / ") unless @failures.empty?),
       bias
@@ -152,7 +173,8 @@ class GyroD0Summary
 
   def clean?
     @counts["ok"].positive? && @counts.values_at("short", "error", :invalid, :mismatch, :missing).all?(&:zero?) &&
-      @drops.values.sum.zero? && @events.values_at("fault", "retry").all?(&:zero?)
+      @drops.values.sum.zero? && @events.values_at("fault", "retry").all?(&:zero?) &&
+      (!@low_mode || low_rows.all?(&:last))
   end
 
   private
@@ -160,9 +182,10 @@ class GyroD0Summary
   # Return the optional check number, sample step and signed tilt input.
   # A hold retains the original tilt direction despite zero gyro deltas.
   def parse_trial(tag, event, dy, dz)
-    if tag.start_with?("C")
-      index, step = GyroD0::Check.parse(tag)
-      vector = GyroD0::Check.vector(index)
+    if tag.start_with?("C", "L")
+      table = tag.start_with?("L") ? GyroD0::Low : GyroD0::Check
+      index, step = table.parse(tag)
+      vector = table.vector(index)
       tilt = vector.first unless vector.first.zero?
       return if (event == "start" && step != 1) || (event == "active" && step == 1)
     elsif tag.match?(/\A(?:A|B[1-6])\z/)
@@ -186,13 +209,15 @@ class GyroD0Summary
   end
 
   def press_report
-    unsent = @presses.select { |p| p[:count].zero? }
+    count = @low_mode ? :tagged : :count
+    unsent = @presses.select { |p| p[count].to_i.zero? }
     reasons = Hash.new(0)
     unsent.each { |p| reasons[p[:reason]] += 1 }
-    recent = @presses.last(8).map { |p| p[:count] }.join("/")
-    result = "十字右 #{@presses.size} 回  補正なし #{unsent.size} 回"
+    recent = @presses.last(8).map { |p| p[count].to_i }.join("/")
+    label = @low_mode ? "試験書込" : "補正"
+    result = "十字右 #{@presses.size} 回  #{label}なし #{unsent.size} 回"
     result += "（押下時の状態 " + totals(reasons) + "）" unless reasons.empty?
-    result += "  直近の補正件数 #{recent}" unless recent.empty?
+    result += "  直近の#{label}件数 #{recent}" unless recent.empty?
     result
   end
 
@@ -212,7 +237,7 @@ class GyroD0Summary
     return if trials.empty?
     recent = trials.map do |p|
       duration = p[:elapsed] ? "#{p[:elapsed] / 1000}ms" : "?"
-      short = p[:gyro_count] < GyroD0::Check.limit(p[:check])
+      short = p[:tagged] < GyroD0::Check.limit(p[:check])
       marker = if short && %w[timeout pitch_hold].include?(p[:stop])
                  "時間上限"
                elsif p[:interrupted]
@@ -220,9 +245,39 @@ class GyroD0Summary
                elsif short
                  "不足"
                end
-      format("%02d=%d件/%s%s", p[:check], p[:gyro_count], duration, marker)
+      format("%02d=%d件/%s%s", p[:check], p[:tagged], duration, marker)
     end
     "D0チェック 角速度書込成功/受信時刻差（初回加算→初回加算なし、成功行のみ）  " + recent.join("  ")
+  end
+
+  # Never silently take the last 20 after a duplicate, restart or dropped
+  # press. Keep a single one-based slot for each Mac cue, even if absent.
+  def low_rows
+    slots = {}
+    bad = @last.size != 1 || @drops.values.sum.positive? ||
+          @counts.values_at(:invalid, :missing, :mismatch).any?(&:positive?)
+    @presses.each_with_index do |press, i|
+      id = press[:low]
+      bad = true if id != i + 1
+      slots[id] ||= press if id
+    end
+    GyroD0::Low::ORDER.each_index.map do |i|
+      p = slots[i + 1] || {}
+      count = p[:tagged].to_i
+      duration = p[:elapsed] ? "#{p[:elapsed] / 1000}ms" : "?"
+      marker = if p.empty?
+                 "不足"
+               elsif bad || p[:interrupted] || !p[:released] || !%w[timeout release].include?(p[:stop])
+                 "中断"
+               elsif count < GyroD0::Low::LIMIT
+                 p[:stop] == "timeout" ? "時間上限" : "不足"
+               end
+      [format("L%02d=%d件/%s%s", i + 1, count, duration, marker), marker.nil? || marker == "時間上限"]
+    end
+  end
+
+  def low_report
+    "D1低強度 " + low_rows.map(&:first).join(" ") if @low_mode
   end
 
   def invalid

@@ -3,6 +3,7 @@
 # Offline BP v1. No PBM, device, serial or command dependencies.
 require "zlib"
 require_relative "check"
+require_relative "low"
 
 module GyroD0
   module Pair
@@ -39,12 +40,13 @@ module GyroD0
     # Bit 3 records an acceleration rotation attempt, even if rounding
     # leaves a sample unchanged. The summary checks its angle using the CSV.
     def diagnostic(tag, event, dy, dz)
-      if tag.start_with?("C")
-        index, step = Check.parse(tag)
+      if tag.start_with?("C", "L")
+        series = tag.start_with?("L") ? Low : Check
+        index, step = series.parse(tag)
         raise ArgumentError if event == "start" && step != 1
         raise ArgumentError if event == "active" && step < 2
-        vector = Check.vector(index)
-        rotated = (3..8).cover?(index)
+        vector = series.vector(index)
+        rotated = series == Check && (3..8).cover?(index)
       else
         rotated = /\AB[1-6]\z/.match?(tag)
         raise ArgumentError unless rotated || tag == "A"
@@ -84,13 +86,15 @@ module GyroD0
       raise ArgumentError unless raw.size == out.size
       raise ArgumentError unless [dy, dz].all? { |v| /\A-?[0-9]{1,3}\z/.match?(v) && v.to_i.abs <= 800 }
       mask = (dy.to_i.zero? ? 0 : 1) | (dz.to_i.zero? ? 0 : 2)
-      raise ArgumentError unless (mask != 0) == %w[start active].include?(event)
       if tag
+        # Only a correctly tagged Low control may start or continue at zero.
+        # Its BP gyro mask stays clear. Retain CSV to identify the control.
         rotated = diagnostic(tag, event, dy.to_i, dz.to_i)
         raise ArgumentError unless samples_match?(raw, out, dy.to_i, dz.to_i, rotated)
         mask |= 8 if rotated
-      elsif event == "pitch_hold"
-        raise ArgumentError
+      else
+        raise ArgumentError if event == "pitch_hold"
+        raise ArgumentError unless (mask != 0) == %w[start active].include?(event)
       end
       # D-pad difference is observable, but ownership is not in the D0 log.
       mask |= (raw.getbyte(5) ^ out.getbyte(5)) & 4

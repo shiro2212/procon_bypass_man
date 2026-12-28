@@ -50,6 +50,9 @@ else
   abort "[D0] サービス稼働中" if system("systemctl", "is-active", "--quiet", "pbm.service")
   if plan.observe
     puts "[D0] 記録のみ。十字キーは通常どおりです。"
+  elsif plan.low_strength
+    puts "[D1] 低強度20回。プロコンは平置きのまま。4回は補正なしの比較用です。"
+    puts "[D1] 毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"
   elsif plan.horizontal
     puts "[D0] 水平6回。右・左 → 右強・左強 → 右長・左長。プロコンは平置きのまま。"
     puts "[D0] 毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"

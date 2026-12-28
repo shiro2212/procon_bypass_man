@@ -17,20 +17,20 @@ def _optional(row, name):
     return number
 
 
-def review(path):
+def read_groups(path, order, key=int):
     groups = {}
     shape = None
     last = None
     with path.open(newline="", encoding="utf-8-sig") as stream:
         for row in csv.DictReader(stream, strict=True):
-            trial = int(row["trial"])
+            trial = key(row["trial"])
             size = int(row["width"]), int(row["height"])
             if shape is None:
                 shape = size
             if min(size) <= 0 or size != shape:
                 raise ValueError("解像度が不正または途中で変化")
             if trial != last:
-                if len(groups) >= len(ORDER) or trial != ORDER[len(groups)]:
+                if len(groups) >= len(order) or trial != order[len(groups)]:
                     raise ValueError("試行番号の並びを確認してください")
                 last = trial
                 groups[trial] = []
@@ -49,6 +49,11 @@ def review(path):
             groups[trial].append(frame)
     if not groups:
         raise ValueError("フレームがありません")
+    return groups, shape
+
+
+def review(path):
+    groups, shape = read_groups(path, ORDER)
     return [evaluate(i, frames, shape[0]) for i, frames in groups.items()]
 
 

@@ -134,6 +134,7 @@ def exercise(home):
             else:
                 assert calls.count('run') == 1, detail
                 assert (home / 'check.args').read_text() == (home / 'run.args').read_text(), detail
+                assert (home / 'record.args').read_text().strip() == (options[0] if options else ''), detail
                 args = [str(home / 'tmp/zl_sneak'), *options]
                 assert (home / 'run.args').read_text().strip() == ' '.join(args), detail
                 logs = list((home / 'pbm-gyro-logs').glob('*'))
@@ -155,6 +156,7 @@ def exercise(home):
         trial(initial, options=['--d0-check'])
         trial(initial, options=['--pitch-ab'])
         trial(initial, options=['--horizontal'])
+        trial(initial, options=['--low-strength'])
         for error in ('denied', 'runtime', 'record', 'summary', 'interrupt'):
             trial(initial, error)
         for error in ('lock', 'check', 'test', 'query'):

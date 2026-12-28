@@ -61,7 +61,7 @@ module GyroD0
                    clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :microsecond) },
                    log: STDERR, wait: Bridge.method(:wait_for_port))
       @pulse = Pulse.new(plan)
-      @duration_us, @wait = plan.duration_us, wait
+      @plan, @wait = plan, wait
       @clock, @shared, @log = clock, shared, log
       @session = SecureRandom.hex(8)
     end
@@ -152,7 +152,7 @@ module GyroD0
       now = @clock.call
       deadline = [@read_us + Pulse::MAX_AGE_US, (@wait_deadline ||= now + WAIT_US)].min
       if @result.event == :start || @result.event == :active
-        deadline = [deadline, @state.fetch("start") + @duration_us].min
+        deadline = [deadline, @state.fetch("start") + @plan.duration_for(@state.fetch("index"))].min
       elsif @result.event == :pitch_hold
         deadline = [deadline, @state.fetch("start") + Pitch::LIMIT_US].min
       end

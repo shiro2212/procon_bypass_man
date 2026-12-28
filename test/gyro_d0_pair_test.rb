@@ -65,7 +65,7 @@ reject { Pair.decode(a[0, 191]) }
   reject { Pair.decode(changed) }
 end
 
-# 17 columns are reserved for A (unchanged acceleration) and B (pitch).
+# The optional diagnostic column distinguishes pitch A/B and the 12 presses.
 # Synthetic data exercises the wire invariants without the runtime or PBM.
 def pitch_row(label, event, size: 49, rounded: false)
   hold = event == "pitch_hold"
@@ -131,6 +131,63 @@ end
   reject { Pair.decode(frame) }
 end
 
+# Deliberately independent of Check.vector so swapped axes/signs are visible.
+VECTORS = [[0, -160], [0, 160], [-160, 0], [160, 0], [-113, -113], [113, 113],
+           [-113, 113], [113, -113], [0, -240], [0, 240], [0, -160], [0, 160]].freeze
+
+def check_row(index, step, hold: false)
+  y, z = VECTORS.fetch(index - 1)
+  event = hold ? "pitch_hold" : (step == 1 ? "start" : "active")
+  fields = row(index.odd? ? 49 : 64).chomp.split(",")
+  raw = [fields[10]].pack("H*")
+  out = raw.dup
+  raw.setbyte(5, 4)
+  [13, 25, 37].each_with_index do |i, j|
+    sample = step * 3 - (hold ? 0 : 2 - j)
+    v = Complex(10, 4096) * Complex.polar(1, y * 0.0702 * 0.005 * sample * Math::PI / 180)
+    out[i, 6] = [v.real.round, 30, v.imag.round].pack("s<3")
+    out[i + 8, 4] = [7 + y, -5 + z].pack("s<2") unless hold
+  end
+  fields[7, 5] = [event, hold ? 0 : y, hold ? 0 : z, raw.unpack1("H*"), out.unpack1("H*")]
+  (fields + [1, "-", "direct", format("C%02d.%d", index, step)]).join(",")
+end
+
+(1..12).each do |i|
+  limit = i >= 11 ? 12 : 6
+  (1..limit).each do |step|
+    line = check_row(i, step)
+    frame = Pair.encode(line)
+    mask = (3..4).cover?(i) ? 13 : ((5..8).cover?(i) ? 15 : 6)
+    raise unless Pair.decode(frame)[:mask] == mask
+    held = check_row(i, step, hold: true)
+    if (3..8).cover?(i)
+      raise unless Pair.decode(Pair.encode(held))[:mask] == 12
+    else
+      reject { Pair.encode(held) }
+    end
+  end
+  reject { Pair.encode(check_row(i, limit + 1)) }
+end
+diag = check_row(5, 2)
+%w[C5.2 C05.02 C05.0 C00.2 C13.2 C05.-1 C05.2x C05.7 C05.1 C06.2 c05.2].each do |bad|
+  reject { Pair.encode(diag.sub("C05.2", bad)) }
+end
+reject { Pair.encode(diag.sub("active", "start")) }
+reject { Pair.encode(check_row(1, 1).sub("start", "active")) }
+reject { Pair.encode(check_row(3, 1, hold: true).sub("pitch_hold", "idle")) }
+reject { Pair.encode(diag.sub("-113,-113", "113,113").sub("C05.2", "C06.2")) }
+reject { Pair.encode(check_row(4, 2).sub("160,0", "-160,0").sub("C04.2", "B2")) }
+reject { Pair.encode(check_row(9, 1).sub("C09.1", "C01.1")) }
+
+# Recompute a valid CRC after injecting an impossible axis mask, altered
+# AY, mixed signs across samples or non-diagnostic gyro magnitudes.
+[[54, 14], [54, 13], [124 + 39, 31], [124 + 33, 120], [124 + 23, -117]].each do |at, value|
+  frame = Pair.encode(diag)
+  frame[at, 2] = [value].pack("s<")
+  frame[188, 4] = [Zlib.crc32(frame[0, 188])].pack("V")
+  reject { Pair.decode(frame) }
+end
+
 # Every split, concatenated frames, a missing byte, overlapping magic, noise.
 stream = a + b
 (0..stream.size).each do |i|
@@ -151,4 +208,4 @@ out, _, status = Open3.capture3(RbConfig.ruby, cli, stdin_data: row(event: "star
 raise unless status.success? && out.b == a
 out, _, status = Open3.capture3(RbConfig.ruby, cli, stdin_data: "D0,truncated\n")
 raise if status.success? || !out.empty?
-puts "D0 BP v1 layout, statuses, pitch A/B, CRC, stream (385 splits), validation and CLI passed"
+puts "D0 BP v1 layout, statuses, pitch A/B, 12-press diagnostics, CRC, stream (385 splits), validation and CLI passed"

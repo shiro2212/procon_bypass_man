@@ -1,5 +1,11 @@
 # frozen_string_literal: true
 
+require_relative "check"
+
+def check_name(index)
+  format("%02d/12 %s", index, GyroD0::Check.label(index))
+end
+
 # A separate unprivileged consumer. Never persist unrelated PBM messages.
 STDOUT.sync = true
 File.open(ARGV.fetch(0), "ab") do |log|
@@ -7,6 +13,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
   announced = false
   previous = nil
   prompt_at = nil
+  current = nil
   held = false
   corrections = 0
   name = nil
@@ -29,16 +36,21 @@ File.open(ARGV.fetch(0), "ab") do |log|
       held = false
       announced = false
       prompt_at = nil
+      current = nil
       warnings.clear
       next_warning = 0
     end
     if !announced && event == "idle" && status == "ok"
       puts "[D0] 受信開始。プロコンを2秒間静置してください。"
       announced = true
-      prompt_at = read.to_i + 2_000_000 if ARGV[1] == "--pitch-ab"
+      prompt_at = read.to_i + 2_000_000 if %w[--pitch-ab --d0-check].include?(ARGV[1])
     end
     if prompt_at && read.to_i >= prompt_at && event == "idle" && status == "ok"
-      puts "[D0] A/B比較。平置きで十字キー右を約1.5秒押して離し、3秒待つ。4回繰り返します。"
+      if ARGV[1] == "--d0-check"
+        puts "[D0] 次は #{check_name(1)}。十字キー右を約1.5秒押して離す。次まで2秒待ちます。"
+      else
+        puts "[D0] A/B比較。平置きで十字キー右を約1.5秒押して離し、3秒待つ。4回繰り返します。"
+      end
       prompt_at = nil
     end
 
@@ -48,6 +60,13 @@ File.open(ARGV.fetch(0), "ab") do |log|
       if name
         span = hold_start && last_hold ? (last_hold - hold_start) / 1000 : 0
         puts "[D0] ##{seq} #{name} 解放。角速度 #{corrections} 件、加速度のみの保持区間 #{span}ms"
+        if current
+          if current == GyroD0::Check::SIZE
+            puts "[D0] 12回終了。Ctrl+Cで集計。次に押すと1回目から再開します。"
+          else
+            puts "[D0] 次は #{check_name(current + 1)}"
+          end
+        end
       else
         puts "[D0] ##{seq} 十字右を解放。今回の補正書込 #{corrections} 件"
       end
@@ -55,15 +74,29 @@ File.open(ARGV.fetch(0), "ab") do |log|
     held = down
     if edge
       corrections = 0
-      name = hold_start = last_hold = nil
+      current = name = hold_start = last_hold = nil
     end
     success = status == "ok"
     corrections += 1 if down && success && (dy.to_i != 0 || dz.to_i != 0)
 
+    if pitch
+      if pitch.start_with?("C")
+        begin
+          trial = GyroD0::Check.parse(pitch).first
+        rescue ArgumentError
+          next # preserve the raw line for offline validation
+        end
+        label = check_name(trial)
+      else
+        label = pitch[0]
+      end
+    end
     if pitch && success
-      name = pitch[0]
+      prompt_at = nil
+      current = pitch.start_with?("C") ? trial : nil
+      name = label
       if event == "pitch_hold"
-        puts "[D0] B 角速度の加算を終了。傾きのみ保持中。" unless hold_start
+        puts "[D0] #{name} 角速度の加算を終了。傾きのみ保持中。" unless hold_start
         hold_start ||= read.to_i
         last_hold = read.to_i
       end
@@ -74,7 +107,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
     state = !success && event == "start" ? "開始未送信" : event
     usb = disposition == "superseded" ? "未送信（新入力を優先）" : status
     detail = attempts ? "  #{disposition} 試行=#{attempts} 原因=#{cause}" : ""
-    state = "#{pitch[0]} #{state}" if pitch
+    state = "#{label} #{state}" if pitch
     if edge || (success && event == "start")
       puts "[D0] ##{seq} #{edge ? '十字右 ' : ''}#{state}  GY=#{dy} GZ=#{dz}  USB=#{usb}#{detail}"
     elsif !success || %w[imu stale gap fault retry].include?(event) ||

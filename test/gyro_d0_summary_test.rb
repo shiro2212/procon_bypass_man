@@ -30,6 +30,78 @@ def check(summary, clean, *expected)
   raise result unless summary.clean? == clean && expected.all? { |part| result.include?(part) }
 end
 
+def trial_row(seq, index, step, hold: false, **options)
+  gy, gz = GyroD0::Check.vector(index)
+  dy, dz = hold ? [0, 0] : [gy, gz]
+  event = hold ? "pitch_hold" : (step == 1 ? "start" : "active")
+  fields = row(seq, down: true, **options).chomp.split(",")
+  out = [fields[11]].pack("H*")
+  GyroD0::Pitch.rotate!(out, step, hold, gy) unless gy.zero?
+  [21, 33, 45].each { |offset| out[offset, 4] = [7 + dy, -5 + dz].pack("s<2") }
+  fields[7, 3] = [event, dy, dz]
+  fields[11] = out.unpack1("H*")
+  fields.concat([1, "-", "direct"]) if fields.size == 13
+  (fields << format("C%02d.%d", index, step)).join(",") + "\n"
+end
+
+s = GyroD0Summary.new
+[0, 9_999, 19_999, 39_999, 60_000].each_with_index { |read, i| s.add(row(i, read: read)) }
+check(s, true, "受信間隔 p50=10.000ms p95=20.001ms", "p10=9.999ms", "10ms未満 1 件", "20ms超 1 件")
+
+# All twelve directions/strengths/durations, including both tilt signs.
+# A pitch_hold ends angular velocity, even while the button stays down.
+s = GyroD0Summary.new
+seq = 0
+(1..12).each do |index|
+  limit = index > 10 ? 12 : 6
+  1.upto(limit) { |step| s.add(trial_row(seq += 1, index, step)) }
+  if (3..8).cover?(index)
+    2.times { s.add(trial_row(seq += 1, index, limit, hold: true)) }
+  else
+    s.add(row(seq += 1, event: "timeout", down: true))
+  end
+  s.add(row(seq += 1, event: "release"))
+end
+check(s, true, "開始 12 回  補正書込 84 件", "01=6件/90ms", "04=6件/90ms", "08=6件/90ms",
+      "10=6件/90ms", "11=12件/180ms", "12=12件/180ms")
+raise s.report if s.report.include?("縦比較")
+s.add(trial_row(seq + 1, 2, 1))
+check(s, true, "02=1件/?不足")
+raise s.report if s.report.include?("01=6件")
+
+# Wall-clock expiry, early release, missing data and unsuccessful writes.
+s = GyroD0Summary.new
+11.times { |i| s.add(trial_row(i, 11, i + 1, read: i * 17_000)) }
+s.add(row(11, read: 187_000, event: "timeout", down: true))
+s.add(row(12, read: 200_000))
+s.add(trial_row(13, 1, 1, read: 217_000))
+s.add(row(14, read: 234_000, event: "release"))
+check(s, true, "11=11件/187ms時間上限", "01=1件/17ms不足")
+s.add(trial_row(15, 4, 1, read: 250_000))
+s.add(row(17, read: 280_000, event: "release"))
+check(s, false, "04=1件/?中断")
+s = GyroD0Summary.new
+s.add(trial_row(1, 12, 1, status: "error", len: -1, diag: [1, "Errno::EAGAIN", "superseded"]))
+s.add(trial_row(2, 12, 1))
+s.add(trial_row(3, 12, 2, status: "short", len: 1, diag: [1, "-", "short"]))
+s.add(row(4, event: "release", status: "error", len: -1))
+s.add(row(5, event: "idle"))
+check(s, false, "12=1件/45ms中断", "短い書込 1", "書込失敗 1", "新入力優先で未送信 1")
+
+base = trial_row(0, 1, 1)
+[base.sub("C01.1", "C00.1"), base.sub("C01.1", "C01.7"), base.sub("C01.1", "C02.1"),
+ base.sub("C01.1", "C01.2"), base.sub("start", "idle"), base.sub("start", "active"),
+ base.sub("start,0,-160", "pitch_hold,0,0"), trial_row(0, 3, 1).sub("start", "pitch_hold")].each do |bad|
+  s = GyroD0Summary.new
+  s.add(bad)
+  check(s, false, "不正行 1")
+end
+s = GyroD0Summary.new
+bad_hold = trial_row(0, 5, 6, hold: true).split(",")
+bad_hold[11] = bad_hold[10]
+s.add(bad_hold.join(","))
+check(s, false, "IMU不一致 1")
+
 s = GyroD0Summary.new
 s.add("other stderr\xff\n".b)
 check(s, false, "不正行 0", "対象なし")

@@ -2,6 +2,7 @@
 
 # Offline BP v1. No PBM, device, serial or command dependencies.
 require "zlib"
+require_relative "check"
 
 module GyroD0
   module Pair
@@ -21,22 +22,46 @@ module GyroD0
       s.to_i
     end
 
-    # BP bit 3 records a B rotation attempt, even if integer rounding leaves
-    # an acceleration sample unchanged. The step and A/B label stay in CSV.
-    # The offline summary verifies the exact angle at each step.
-    def validate_pitch(raw, out, dy, rotated)
-      [13, 25, 37].each do |offset|
+    # BP retains the axes but not the diagnostic ID or the signs. Each
+    # candidate must match ALL three samples, including signed saturation.
+    ROTATIONS = { 0 => [[0, 0]], 1 => [[-160, 0], [160, 0]],
+                  3 => [-113, 113].product([-113, 113]) }.freeze
+
+    def samples_match?(raw, out, dy, dz, rotated)
+      [13, 25, 37].all? do |offset|
         x, y, z, gx, gy, gz = raw.byteslice(offset, 12).unpack("s<6")
         ox, oy, oz, *gyro = out.byteslice(offset, 12).unpack("s<6")
-        raise ArgumentError unless y == oy && (rotated || (x == ox && z == oz))
-        raise ArgumentError unless gyro == [gx, (gy + dy).clamp(-32_768, 32_767), gz]
+        y == oy && (rotated || (x == ox && z == oz)) &&
+          gyro == [gx, (gy + dy).clamp(-32_768, 32_767), (gz + dz).clamp(-32_768, 32_767)]
       end
+    end
+
+    # Bit 3 records an acceleration rotation attempt, even if rounding
+    # leaves a sample unchanged. The summary checks its angle using the CSV.
+    def diagnostic(tag, event, dy, dz)
+      if tag.start_with?("C")
+        index, step = Check.parse(tag)
+        raise ArgumentError if event == "start" && step != 1
+        raise ArgumentError if event == "active" && step < 2
+        vector = Check.vector(index)
+        rotated = (3..8).cover?(index)
+      else
+        rotated = /\AB[1-6]\z/.match?(tag)
+        raise ArgumentError unless rotated || tag == "A"
+        vector = [-160, 0]
+      end
+      if event == "pitch_hold"
+        raise ArgumentError unless rotated && dy.zero? && dz.zero?
+      else
+        raise ArgumentError unless %w[start active].include?(event) && [dy, dz] == vector
+      end
+      rotated
     end
 
     def encode(line)
       fields = line.b.chomp.split(",", -1)
       raise ArgumentError unless [13, 16, 17].include?(fields.size) && fields.shift == "D0"
-      id, seq, read, ended, written, result, event, dy, dz, input, output, lost, attempts, cause, disposition, pitch = fields
+      id, seq, read, ended, written, result, event, dy, dz, input, output, lost, attempts, cause, disposition, tag = fields
       if attempts
         raise ArgumentError unless cause.match?(/\A[-A-Za-z0-9_:]{1,100}\z/)
         outcomes = { "ok" => %w[direct recovered], "short" => %w[short],
@@ -60,16 +85,10 @@ module GyroD0
       raise ArgumentError unless [dy, dz].all? { |v| /\A-?[0-9]{1,3}\z/.match?(v) && v.to_i.abs <= 800 }
       mask = (dy.to_i.zero? ? 0 : 1) | (dz.to_i.zero? ? 0 : 2)
       raise ArgumentError unless (mask != 0) == %w[start active].include?(event)
-      if pitch
-        rotated = /\AB[1-6]\z/.match?(pitch)
-        raise ArgumentError unless rotated || pitch == "A"
-        if event == "pitch_hold"
-          raise ArgumentError unless rotated && mask.zero?
-        else
-          raise ArgumentError unless %w[start active].include?(event) && dy.to_i == -160 && dz.to_i.zero?
-        end
+      if tag
+        rotated = diagnostic(tag, event, dy.to_i, dz.to_i)
+        raise ArgumentError unless samples_match?(raw, out, dy.to_i, dz.to_i, rotated)
         mask |= 8 if rotated
-        validate_pitch(raw, out, -160, false) unless rotated
       elsif event == "pitch_hold"
         raise ArgumentError
       end
@@ -120,8 +139,8 @@ module GyroD0
       end
       raise ArgumentError if out && ((raw.getbyte(5) ^ out.getbyte(5) ^ mask) & 4) != 0
       if (mask & 8) != 0
-        raise ArgumentError unless (mask & 2).zero?
-        validate_pitch(raw, out, (mask & 1).zero? ? 0 : -160, true)
+        vectors = ROTATIONS.fetch(mask & 3, [])
+        raise ArgumentError unless vectors.any? { |dy, dz| samples_match?(raw, out, dy, dz, true) }
       elsif out
         [13, 25, 37].each do |offset|
           raise ArgumentError unless raw.byteslice(offset, 6) == out.byteslice(offset, 6)

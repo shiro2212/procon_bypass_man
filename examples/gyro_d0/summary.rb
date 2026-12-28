@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "pitch"
+require_relative "check"
 
 # Offline only. Accept interleaved stderr. Do not require PBM or touch USB.
 class GyroD0Summary
@@ -16,6 +17,7 @@ class GyroD0Summary
     @causes = Hash.new(0)
     @presses = []
     @current = {}
+    @timing = {}
     @failures = []
   end
 
@@ -33,19 +35,17 @@ class GyroD0Summary
     numbers = [seq, read, write, len, dy, dz, lost]
     return invalid unless numbers.all? { |s| s.match?(/\A-?\d{1,20}\z/) }
     seq, read, write, len, dy, dz, lost = numbers.map(&:to_i)
-    if pitch
-      return invalid unless pitch.match?(/\A(?:A|B[1-6])\z/) && (raw[10, 2].to_s.to_i(16) & 4) != 0
-      if event == "pitch_hold"
-        return invalid unless pitch.start_with?("B") && dy.zero? && dz.zero?
-      else
-        return invalid unless %w[start active].include?(event) && dy == GyroD0::Pitch::GY && dz.zero?
-      end
-    elsif event == "pitch_hold"
-      return invalid
-    end
     return invalid if seq.negative? || read.negative? || write < read || lost.negative?
     return invalid unless [raw, out].all? { |h| h.match?(/\A30(?:[0-9a-fA-F]{96}|[0-9a-fA-F]{126})\z/) }
     return invalid unless raw.size == out.size && valid_write?(len, out.size / 2, status)
+    down = (raw[10, 2].to_i(16) & 4) != 0
+    if pitch
+      trial = parse_trial(pitch, event, dy, dz)
+      return invalid unless down && trial
+      index, step, tilt = trial
+    elsif event == "pitch_hold"
+      return invalid
+    end
 
     @drops[session] = [@drops[session], lost].max
     previous = @last[session]
@@ -70,7 +70,23 @@ class GyroD0Summary
     input, output = [raw, out].map { |h| [h[26, 72]].pack("H*").unpack("s<*") }
     corrected = !dy.zero? || !dz.zero?
     @counts[:corrected] += 1 if corrected && status == "ok"
-    if (raw[10, 2].to_i(16) & 4) != 0
+    contiguous = !previous || (gap.zero? && (1..50_000).cover?(read - previous[1]) && lost == previous[2])
+    # Read timestamps bound the interval between reports. USB write time and
+    # on-screen motion cannot be inferred from this interval.
+    if @timing[session]
+      pending = @timing[session]
+      if !contiguous || (corrected && !pending.equal?(@current[session]))
+        pending[:interrupted] = true
+        @timing.delete(session)
+      elsif status == "ok" && !corrected
+        pending[:elapsed] = read - pending[:first_gyro]
+        pending[:stop] = event
+        @timing.delete(session)
+      elsif status != "ok"
+        pending[:interrupted] = true
+      end
+    end
+    if down
       unless @current[session]
         reason = status == "ok" ? event : disposition || status
         @current[session] = { count: 0, reason: reason }
@@ -78,7 +94,21 @@ class GyroD0Summary
       end
       press = @current[session]
       press[:count] += 1 if corrected && status == "ok"
-      press[:pitch] = pitch[0] if pitch
+      if index
+        press[:check] ||= index
+        press[:gyro_count] ||= 0
+        expected_step = press[:gyro_count] + (corrected ? 1 : 0)
+        press[:interrupted] = true if press[:check] != index || step != expected_step
+        if corrected && status == "ok"
+          press[:gyro_count] += 1
+          if press[:gyro_count] == 1
+            press[:first_gyro] = read
+            @timing[session] = press
+          end
+        end
+      elsif pitch
+        press[:pitch] = pitch[0]
+      end
       press[:interrupted] = true if status != "ok" || %w[manual stale gap conflict imu fault].include?(event)
       if event == "pitch_hold" && status == "ok"
         press[:first_hold] ||= read
@@ -88,8 +118,8 @@ class GyroD0Summary
       @current.delete(session)
     end
     expected = input.dup
-    if pitch && pitch.start_with?("B")
-      simulated = GyroD0::Pitch.rotate!([raw].pack("H*"), pitch[1].to_i, event == "pitch_hold")
+    if tilt
+      simulated = GyroD0::Pitch.rotate!([raw].pack("H*"), step, event == "pitch_hold", tilt)
       expected = simulated.byteslice(13, 36).unpack("s<*")
     end
     [4, 10, 16].each do |i|
@@ -97,20 +127,23 @@ class GyroD0Summary
       expected[i + 1] = (input[i + 1] + dz).clamp(-32_768, 32_767)
     end
     @counts[:mismatch] += 1 if output != expected
-    contiguous = !previous || (gap.zero? && (1..50_000).cover?(read - previous[1]) && lost == previous[2])
     idle = status == "ok" && !corrected && event == "idle" && input == output
     sample_idle(session, read, raw, input, idle, contiguous)
   end
 
   def report
     c = @counts
+    intervals = @intervals.sort
     [
       "D0  セッション #{@last.size}  書込成功 #{c['ok']}  短い書込 #{c['short']}  書込失敗 #{c['error']}  不正行 #{c[:invalid]}",
       "連番の欠落 #{c[:missing]}  ログ破棄 #{@drops.values.sum}（重複し得るため合算不可）  IMU不一致 #{c[:mismatch]}",
-      "受信間隔 #{percentiles(@intervals)}  受信→書込完了 #{percentiles(@durations)}（画面反映は含まない）",
+      "受信間隔 #{percentiles(intervals)}  受信→書込完了 #{percentiles(@durations.sort)}（画面反映は含まない）",
+      "受信間隔の偏り #{percentiles(intervals, [10])}  10ms未満 #{intervals.count { |v| v < 10_000 }} 件  " \
+        "20ms超 #{intervals.count { |v| v > 20_000 }} 件",
       "開始 #{c[:started]} 回  補正書込 #{c[:corrected]} 件  判定内訳 " + totals(@events),
       press_report,
       pitch_report,
+      check_report,
       "再試行成功 #{@dispositions['recovered']}  新入力優先で未送信 #{c['superseded']}  " + totals(@causes),
       ("書込異常の例  " + @failures.join(" / ") unless @failures.empty?),
       bias
@@ -123,6 +156,30 @@ class GyroD0Summary
   end
 
   private
+
+  # Return the optional check number, sample step and signed tilt input.
+  # A hold retains the original tilt direction despite zero gyro deltas.
+  def parse_trial(tag, event, dy, dz)
+    if tag.start_with?("C")
+      index, step = GyroD0::Check.parse(tag)
+      vector = GyroD0::Check.vector(index)
+      tilt = vector.first unless vector.first.zero?
+      return if (event == "start" && step != 1) || (event == "active" && step == 1)
+    elsif tag.match?(/\A(?:A|B[1-6])\z/)
+      vector = [GyroD0::Pitch::GY, 0]
+      step, tilt = tag[1].to_i, vector.first if tag.start_with?("B")
+    else
+      return
+    end
+    if event == "pitch_hold"
+      return unless tilt && dy.zero? && dz.zero?
+    else
+      return unless %w[start active].include?(event) && [dy, dz] == vector
+    end
+    [index, step, tilt]
+  rescue ArgumentError
+    nil
+  end
 
   def totals(counts)
     counts.sort.map { |k, v| "#{k}=#{v}" }.join(" ")
@@ -150,6 +207,24 @@ class GyroD0Summary
     "縦比較 角速度件数/加速度のみの保持区間  " + recent.join("  ") + (recent.any? { |v| v.end_with?("※") } ? "（※は再試験）" : "")
   end
 
+  def check_report
+    trials = @presses.select { |p| p[:check] }.last(12)
+    return if trials.empty?
+    recent = trials.map do |p|
+      duration = p[:elapsed] ? "#{p[:elapsed] / 1000}ms" : "?"
+      short = p[:gyro_count] < GyroD0::Check.limit(p[:check])
+      marker = if short && %w[timeout pitch_hold].include?(p[:stop])
+                 "時間上限"
+               elsif p[:interrupted]
+                 "中断"
+               elsif short
+                 "不足"
+               end
+      format("%02d=%d件/%s%s", p[:check], p[:gyro_count], duration, marker)
+    end
+    "D0チェック 角速度書込成功/受信時刻差（初回加算→初回加算なし、成功行のみ）  " + recent.join("  ")
+  end
+
   def invalid
     reset_idle unless @idle_done
     @counts[:invalid] += 1
@@ -164,11 +239,10 @@ class GyroD0Summary
   end
 
   # Nearest-rank quantiles, using consecutive sequence numbers within one session.
-  def percentiles(times)
-    return "対象なし" if times.empty?
-    sorted = times.sort
-    [50, 95].map do |p|
-      format("p%d=%.3fms", p, sorted[(p * times.size - 1) / 100] / 1000.0)
+  def percentiles(sorted, ranks = [50, 95])
+    return "対象なし" if sorted.empty?
+    ranks.map do |p|
+      format("p%d=%.3fms", p, sorted[(p * sorted.size - 1) / 100] / 1000.0)
     end.join(" ")
   end
 

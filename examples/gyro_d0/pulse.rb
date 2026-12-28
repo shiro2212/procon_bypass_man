@@ -1,23 +1,25 @@
 # frozen_string_literal: true
 
 require_relative "pitch"
+require_relative "check"
 
 module GyroD0
   class Plan
     ANGLES = { "right" => 0, "left" => 180, "up" => 90, "down" => 270,
                "up-right" => 45, "down-left" => 225, "up-left" => 135, "down-right" => 315 }.freeze
-    attr_reader :vectors, :duration_us, :observe, :strength, :pitch_ab
+    attr_reader :vectors, :duration_us, :observe, :strength, :pitch_ab, :d0_check
 
-    def initialize(direction: "right", strength: 160, ms: 90, flip_x: false, flip_y: false, observe: false, pitch_ab: false)
+    def initialize(direction: "right", strength: 160, ms: 90, flip_x: false, flip_y: false, observe: false,
+                   pitch_ab: false, d0_check: false)
       raise ArgumentError, "strength: 1..800" unless strength.is_a?(Integer) && (1..800).cover?(strength)
       raise ArgumentError, "ms: 5..250" unless ms.is_a?(Integer) && (5..250).cover?(ms)
       @strength, @duration_us, @observe = strength, ms * 1000, observe
-      @pitch_ab = pitch_ab
-      if pitch_ab
-        unless direction == "right" && strength == 160 && ms == 90 && !flip_x && !flip_y && !observe
-          raise ArgumentError, "--pitch-ab は単独で使用してください"
+      @pitch_ab, @d0_check = pitch_ab, d0_check
+      if tabletop?
+        unless direction == "right" && strength == 160 && ms == 90 && !flip_x && !flip_y && !observe && !(pitch_ab && d0_check)
+          raise ArgumentError, "比較試験は単独で使用してください"
         end
-        @vectors = Array.new(2) { [Pitch::GY, 0].freeze }.freeze
+        @vectors = d0_check ? Check::VECTORS : Array.new(2) { [Pitch::GY, 0].freeze }.freeze
         return
       end
       angles = if direction == "cycle"
@@ -34,6 +36,19 @@ module GyroD0
         [(Math.sin(rad) * strength * (flip_y ? 1 : -1)).round,
          (Math.cos(rad) * strength * (flip_x ? 1 : -1)).round].freeze
       end.freeze
+    end
+
+    def tabletop?
+      @pitch_ab || @d0_check
+    end
+
+    def duration_for(index)
+      @d0_check ? Check.duration(index + 1) : @duration_us
+    end
+
+    def table_tag(index, step)
+      return Check.tag(index + 1, step) if @d0_check
+      index.zero? ? "A" : "B#{step}"
     end
   end
 
@@ -63,7 +78,7 @@ module GyroD0
 
     # A rejected or superseded first packet must not consume a direction.
     def confirm(state)
-      state["steps"] = state["steps"].to_i + 1 if @plan.pitch_ab
+      state["steps"] = state["steps"].to_i + 1 if @plan.tabletop?
       return if state["accepted"]
       state["accepted"] = true
       state["next"] = (state.fetch("index") + 1) % @plan.vectors.size
@@ -125,22 +140,26 @@ module GyroD0
       start = edge ? read_us : state.fetch("start")
       age = now_us - start
       steps = edge ? 0 : state["steps"].to_i
-      if @plan.pitch_ab
+      duration = @plan.duration_for(index)
+      if @plan.tabletop?
+        rotate = @plan.d0_check ? !dy.zero? : index == 1
+        limit = @plan.d0_check ? Check.limit(index + 1) : Pitch::MAX_PACKETS
         return stop(state, base, :manual) unless Pitch.tabletop?(raw)
-        if age >= @plan.duration_us || steps >= Pitch::MAX_PACKETS
+        if age >= duration || steps >= limit
           # Allow no further injected angular velocity. Do not freeze a
           # previous sample. Reproject each fresh acceleration measurement.
-          if index == 1 && state["accepted"] && steps.positive? && age < Pitch::LIMIT_US
-            return Result.new(Pitch.rotate!(base.dup, steps, true), :pitch_hold, 0, 0, "B#{steps}")
+          if rotate && state["accepted"] && steps.positive? && (0...Pitch::LIMIT_US).cover?(age)
+            return Result.new(Pitch.rotate!(base.dup, steps, true, dy), :pitch_hold, 0, 0,
+                              @plan.table_tag(index, steps))
           end
           return stop(state, base, :timeout)
         end
       end
-      return stop(state, base, :timeout) unless (0...@plan.duration_us).cover?(age)
+      return stop(state, base, :timeout) unless (0...duration).cover?(age)
       out = Pulse.add!(base.dup, dy, dz)
-      if @plan.pitch_ab
-        tag = index.zero? ? "A" : "B#{steps + 1}"
-        Pitch.rotate!(out, steps + 1, false) if index == 1
+      if @plan.tabletop?
+        tag = @plan.table_tag(index, steps + 1)
+        Pitch.rotate!(out, steps + 1, false, dy) if rotate
       end
       if edge
         state["start"], state["index"] = start, index

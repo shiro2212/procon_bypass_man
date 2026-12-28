@@ -69,6 +69,7 @@ case "$1" in
     esac;;
   examples/gyro_d0/record.rb)
     [[ -z $PRIV && -f "$2" ]] || exit 96
+    echo "$3" > "$HOME/record.args"
     cat > "$2"
     [[ $FAULT != record ]] || exit 97;;
   examples/gyro_d0/summary.rb)
@@ -151,6 +152,8 @@ def exercise(home):
     for initial in ('active', 'inactive', 'failed'):
         trial(initial)
         trial(initial, options=OPTIONS)
+        trial(initial, options=['--d0-check'])
+        trial(initial, options=['--pitch-ab'])
         for error in ('denied', 'runtime', 'record', 'summary', 'interrupt'):
             trial(initial, error)
         for error in ('lock', 'check', 'test', 'query'):

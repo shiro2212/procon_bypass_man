@@ -301,15 +301,18 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--low-strength", action="store_true", help="低強度とゼロ対照を20回測定")
     modes.add_argument("--repeat", action="store_true", help="6回を2周。計12回の再現性を測定")
+    modes.add_argument("--threshold", action="store_true", help="強度12〜18とゼロ対照を20回測定")
     args = parser.parse_args()
+    screening = args.low_strength or args.threshold
     import cv2
     from capture import LiveCapture
     from adaptive import AdaptiveTracker
     cv2.setNumThreads(2)
     print("[D1] 背景追跡 v2.1。BU113のゲーム映像のみを解析。動画・音声は保存しません。")
-    if args.low_strength:
+    if screening:
         from low_strength import run_low
-        print("低強度20回。Piの --low-strength を起動し、2秒静置後の案内を待ってください。")
+        mode = "境界20回。Piの --threshold" if args.threshold else "低強度20回。Piの --low-strength"
+        print(mode + " を起動し、2秒静置後の案内を待ってください。")
         print("ゼロ対照を含め毎回同じ十字キー右を1回。ほとんど動かなくても追加で押さないでください。")
     else:
         print("Piで --horizontal を起動。")
@@ -325,14 +328,15 @@ def main():
         def tell(text):
             print(text, flush=True)
 
-        if args.low_strength:
-            lines = run_low(collect, source, folder, AdaptiveTracker, tell, time.monotonic)
+        if screening:
+            lines = run_low(collect, source, folder, AdaptiveTracker, tell, time.monotonic, edge=args.threshold)
         else:
             lines = run(source, folder, AdaptiveTracker, tell=tell, repeat=args.repeat)
     print("\n" + "\n".join(lines))
     print("[D1] グラフ", folder / "report.html")
-    if args.low_strength:
-        print("[D1] 十字キーを離してPiでCtrl+C。終了集計の「D1低強度」行を確認してください。")
+    if screening:
+        marker = "D1境界" if args.threshold else "D1低強度"
+        print(f"[D1] 十字キーを離してPiでCtrl+C。終了集計の「{marker}」行を確認してください。")
     else:
         print("[D1] Pi側でCtrl+C。Piの番号と件数が一致するかも確認してください。")
 

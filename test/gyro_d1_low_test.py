@@ -11,8 +11,10 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples" / "gyro_d1"))
 from measure import Frame, collect
+from low_strength import EDGE_IDS, EDGE_ORDER
 from low_strength import IDS, ORDER, matched_rows, parse_pi, replay, run_low, sample, save, summarize
 
+T_LINE = "D1境界 " + " ".join(f"{key}=12件/160ms" for key in EDGE_IDS)
 LINE = "D1低強度 " + " ".join(f"{key}=12件/160ms" for key in IDS)
 
 
@@ -22,6 +24,11 @@ def view(dx):
 
 
 class Source:
+    commands = ORDER
+
+    def response(self, cmd):
+        return cmd // 10 if abs(cmd) > 10 else 0
+
     def __init__(self):
         self.n = self.cue = self.dropped = 0
         self.index, self.origin, self.step = -1, 0, 0
@@ -30,8 +37,7 @@ class Source:
         if "▶" in line:
             self.index += 1
             self.origin += self.step
-            cmd = ORDER[self.index]
-            self.step = cmd // 10 if abs(cmd) > 10 else 0
+            self.step = self.response(self.commands[self.index])
             self.cue = self.n
 
     def read(self, timeout):
@@ -40,6 +46,13 @@ class Source:
         pixels = np.zeros((90,160), np.uint8)
         pixels[0,0] = 127-pos
         return 10+self.n/60, 30+self.n/60, pixels
+
+
+class BoundarySource(Source):
+    commands = EDGE_ORDER
+
+    def response(self, cmd):
+        return int(np.sign(cmd))*4 if abs(cmd) >= 16 else 0
 
 
 class Estimate:
@@ -126,6 +139,40 @@ class LowTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 replay(root,LINE)
 
+    def test_boundary_screen(self):
+        src = BoundarySource()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            lines = run_low(collect, src, root, Estimate, src.tell, lambda: 30+src.n/60, edge=True)
+            self.assertEqual(src.index, 19)
+            self.assertTrue(any("最小値は 16" in s for s in lines))
+            self.assertTrue(any("14 は判定幅内、16" in s for s in lines))
+            self.assertEqual(sum("右2/2・左2/2" in s for s in lines), 2)
+            rows, size = replay(root, T_LINE)
+            self.assertEqual([r["command"] for r in rows], list(EDGE_ORDER))
+            self.assertEqual(sum(not r["command"] for r in rows), 4)
+            save(root, rows, *size, matched=True)
+            self.assertIn("T20", (root/"matched.html").read_text())
+            with self.assertRaises(ValueError):
+                replay(root, LINE)
+            with self.assertRaises(ValueError):
+                matched_rows(rows, LINE)
+            for bad in (T_LINE.replace("T01", "L01"), T_LINE.replace("T20", "T19"),
+                        T_LINE.replace("D1境界", "D1低強度"), T_LINE[:-14]):
+                with self.assertRaises(ValueError):
+                    parse_pi(bad)
+            flagged = matched_rows(rows, T_LINE.replace("T04=12件/160ms","T04=9件/182ms時間上限"))
+            lines, _ = summarize(flagged, size[0], True)
+            self.assertTrue(any("強度 16　保留" in s and "右1/1・左2/2" in s for s in lines))
+            self.assertFalse(any("14 は判定幅内、16" in s for s in lines))
+            rows[3]["move"] *= -1
+            lines, _ = summarize(rows, size[0], True)
+            self.assertTrue(any("ばらつきあり" in s and "右1/2・左2/2" in s for s in lines))
+            self.assertTrue(any("最小値は 18" in s for s in lines))
+            rows[3]["command"] *= -1
+            with self.assertRaises(ValueError):
+                summarize(rows, size[0], True)
+
     @unittest.skipUnless(shutil.which("ruby"), "Ruby needed for the Pi protocol test")
     def test_pi_order_and_real_summary(self):
         rb = """
@@ -152,13 +199,17 @@ class EchoTest < D0Test
 end
 EchoTest.new.run
 """
-        result = subprocess.run(["ruby","-e",rb],cwd=ROOT,capture_output=True,text=True)
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertIn(",".join(str(c) for c in ORDER), result.stdout.splitlines())
-        line = next(s for s in result.stdout.splitlines() if s.startswith("D1低強度 "))
-        checked = parse_pi(line)
-        self.assertTrue(all(p[1:] == (12,168,"") for p in checked))
-        self.assertIn("補正書込 192 件",result.stdout)
+        for kind, option, title, order in (("Low", "--low-strength", "D1低強度 ", ORDER),
+                                           ("Threshold", "--threshold", "D1境界 ", EDGE_ORDER)):
+            with self.subTest(kind=kind):
+                script = rb.replace("::Low::", f"::{kind}::").replace("--low-strength", option)
+                result = subprocess.run(["ruby","-e",script],cwd=ROOT,capture_output=True,text=True)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertIn(",".join(str(c) for c in order), result.stdout.splitlines())
+                line = next(s for s in result.stdout.splitlines() if s.startswith(title))
+                checked = parse_pi(line)
+                self.assertTrue(all(p[1:] == (12,168,"") for p in checked))
+                self.assertIn("補正書込 192 件",result.stdout)
 
 
 if __name__ == "__main__":

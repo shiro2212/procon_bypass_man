@@ -65,7 +65,7 @@ reject { Pair.decode(a[0, 191]) }
   reject { Pair.decode(changed) }
 end
 
-# The optional diagnostic column distinguishes the pitch, direction and low-strength trials.
+# The optional diagnostic column distinguishes the pitch, direction, low and threshold trials.
 # Synthetic data exercises the wire invariants without the runtime or PBM.
 def pitch_row(label, event, size: 49, rounded: false)
   hold = event == "pitch_hold"
@@ -189,44 +189,56 @@ reject { Pair.encode(check_row(9, 1).sub("C09.1", "C01.1")) }
 end
 
 # Screen right is negative raw GZ. Zero controls must leave the IMU intact.
-LOW_ORDER = [0, 80, -80, 40, -40, 0, 20, -20, 10, -10, 0, -10, 10, -20, 20, 0, -40, 40, -80, 80].freeze
+SCREEN_ORDERS = {
+  "L" => [0, 80, -80, 40, -40, 0, 20, -20, 10, -10, 0, -10, 10, -20, 20, 0, -40, 40, -80, 80],
+  "T" => [0, 18, -18, 16, -16, 0, 14, -14, 12, -12, 0, -12, 12, -14, 14, 0, -16, 16, -18, 18]
+}.freeze
 
-def low_row(index, step)
+def horizontal_row(prefix, index, step)
   fields = row(index.odd? ? 49 : 64).chomp.split(",")
   raw = [fields[10]].pack("H*")
   out = raw.dup
   raw.setbyte(5, 4)
-  dz = -LOW_ORDER.fetch(index - 1)
+  dz = -SCREEN_ORDERS.fetch(prefix).fetch(index - 1)
   [23, 35, 47].each { |at| out[at, 2] = [-5 + dz].pack("s<") }
   fields[7, 5] = [step == 1 ? "start" : "active", 0, dz, raw.unpack1("H*"), out.unpack1("H*")]
-  (fields + [1, "-", "direct", format("L%02d.%d", index, step)]).join(",")
+  (fields + [1, "-", "direct", format("%s%02d.%d", prefix, index, step)]).join(",")
 end
 
-LOW_ORDER.each_with_index do |value, index|
-  (1..12).each do |step|
-    line = low_row(index + 1, step)
-    decoded = Pair.decode(Pair.encode(line))
-    raise unless decoded[:mask] == (value.zero? ? 4 : 6)
-    raise unless decoded[:out][47, 2].unpack1("s<") == -5 - value
-    next unless value.zero?
-    raise unless decoded[:raw][13, 36] == decoded[:out][13, 36]
-    [13, 16].each { |n| reject { Pair.encode(line.split(",").first(n).join(",")) } }
+SCREEN_ORDERS.each do |prefix, order|
+  order.each_with_index do |value, index|
+    (1..12).each do |step|
+      line = horizontal_row(prefix, index + 1, step)
+      decoded = Pair.decode(Pair.encode(line))
+      raise unless decoded[:mask] == (value.zero? ? 4 : 6)
+      raise unless decoded[:out][47, 2].unpack1("s<") == -5 - value
+      unless value.zero?
+        reject { Pair.encode(line.sub(/,[LT]/, prefix == "L" ? ",T" : ",L")) }
+        next
+      end
+      raise unless decoded[:raw][13, 36] == decoded[:out][13, 36]
+      [13, 16].each { |n| reject { Pair.encode(line.split(",").first(n).join(",")) } }
+    end
   end
-end
-control = low_row(1, 1)
-%w[L00.1 L01.0 L01.01 L1.1 L01.13 L21.1 L02.1 L01.2 l01.1 C01.1 A B1].each do |tag|
-  reject { Pair.encode(control.sub("L01.1", tag)) }
-end
-%w[idle release pitch_hold active].each { |event| reject { Pair.encode(control.sub("start", event)) } }
-reject { Pair.encode(low_row(2, 2).sub("L02.2", "L03.2")) }
-reject { Pair.encode(low_row(2, 2).sub("active,0,-80", "active,0,80").sub("L02.2", "L03.2")) }
-reject { Pair.encode(low_row(20, 12).sub("L20.12", "L20.13")) }
-[13, 21, 47].each do |offset|
-  fields = control.split(",")
-  bytes = [fields[11]].pack("H*")
-  bytes.setbyte(offset, bytes.getbyte(offset) ^ 1)
-  fields[11] = bytes.unpack1("H*")
-  reject { Pair.encode(fields.join(",")) }
+  control = horizontal_row(prefix, 1, 1)
+  %w[00.1 01.0 01.01 1.1 01.13 21.1 02.1 01.2].each do |bad|
+    reject { Pair.encode(control.sub("01.1", bad)) }
+  end
+  [prefix.downcase + "01.1", "C01.1", "A", "B1"].each do |tag|
+    reject { Pair.encode(control.sub(prefix + "01.1", tag)) }
+  end
+  %w[idle release pitch_hold active].each { |event| reject { Pair.encode(control.sub("start", event)) } }
+  swapped = horizontal_row(prefix, 2, 2).sub("02.2", "03.2")
+  reject { Pair.encode(swapped) }
+  reject { Pair.encode(swapped.sub("active,0,-", "active,0,")) }
+  reject { Pair.encode(horizontal_row(prefix, 20, 12).sub("20.12", "20.13")) }
+  [13, 21, 47].each do |offset|
+    fields = control.split(",")
+    bytes = [fields[11]].pack("H*")
+    bytes.setbyte(offset, bytes.getbyte(offset) ^ 1)
+    fields[11] = bytes.unpack1("H*")
+    reject { Pair.encode(fields.join(",")) }
+  end
 end
 
 # Every split, concatenated frames, a missing byte, overlapping magic, noise.
@@ -249,4 +261,4 @@ out, _, status = Open3.capture3(RbConfig.ruby, cli, stdin_data: row(event: "star
 raise unless status.success? && out.b == a
 out, _, status = Open3.capture3(RbConfig.ruby, cli, stdin_data: "D0,truncated\n")
 raise if status.success? || !out.empty?
-puts "D0 BP v1 layout, statuses, pitch A/B, 12-press diagnostics, low strength, CRC, stream (385 splits), validation and CLI passed"
+puts "D0 BP v1 layout, statuses, pitch A/B, 12-press diagnostics, low strength and threshold, CRC, stream (385 splits), validation and CLI passed"

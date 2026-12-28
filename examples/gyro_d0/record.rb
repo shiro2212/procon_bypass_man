@@ -13,7 +13,7 @@ end
 # A separate unprivileged consumer. Never persist unrelated PBM messages.
 STDOUT.sync = true
 horizontal = ARGV[1] == "--horizontal"
-low = ARGV[1] == "--low-strength"
+series = { "--low-strength" => GyroD0::Low, "--threshold" => GyroD0::Threshold }[ARGV[1]]
 File.open(ARGV.fetch(0), "ab") do |log|
   log.sync = true
   announced = false
@@ -41,7 +41,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
     _, session, seq, read, _, _, status, event, dy, dz, raw, _, _, attempts, cause, disposition, pitch = fields
     next unless raw.match?(/\A30(?:[0-9a-fA-F]{96}|[0-9a-fA-F]{126})\z/)
     if previous != session
-      puts "[D1] セッション再開。20回の対応が崩れたため、集計は保留です。" if low && previous
+      puts "[D1] セッション再開。20回の対応が崩れたため、集計は保留です。" if series && previous
       previous = session
       held = false
       announced = false
@@ -53,11 +53,11 @@ File.open(ARGV.fetch(0), "ab") do |log|
     if !announced && event == "idle" && status == "ok"
       puts "[D0] 受信開始。プロコンを2秒間静置してください。"
       announced = true
-      prompt_at = read.to_i + 2_000_000 if low || horizontal || %w[--pitch-ab --d0-check].include?(ARGV[1])
+      prompt_at = read.to_i + 2_000_000 if series || horizontal || %w[--pitch-ab --d0-check].include?(ARGV[1])
     end
     if prompt_at && read.to_i >= prompt_at && event == "idle" && status == "ok"
-      if low
-        puts "[D1] 低強度20回。次は #{GyroD0::Low.label(1)}。毎回Macの合図を待ち、十字キー右だけを約0.4秒押して離します。"
+      if series
+        puts "[D1] #{series::TITLE}20回。次は #{series.label(1)}。毎回Macの合図を待ち、十字キー右だけを約0.4秒押して離します。"
       elsif horizontal
         puts "[D0] 水平6回。次は #{check_name(1, true)}。毎回Macの合図を待ち、左側の十字キー右だけを約0.4秒押して離します。"
       elsif ARGV[1] == "--d0-check"
@@ -71,14 +71,14 @@ File.open(ARGV.fetch(0), "ab") do |log|
     down = (raw[10, 2].to_i(16) & 4) != 0
     edge = down && !held
     if held && !down
-      if low && current
-        note = tagged < GyroD0::Low::LIMIT ? (timed_out ? " 時間上限" : " 不足・中断") : ""
+      if series && current
+        note = tagged < series::LIMIT ? (timed_out ? " 時間上限" : " 不足・中断") : ""
         puts "[D1] ##{seq} #{name} 解放。試験書込 #{tagged} 件、角速度補正 #{corrections} 件#{note}"
         expected = current + 1
-        if current == GyroD0::Low::ORDER.size
-          puts "[D1] 低強度20回終了。追加の押下は無効です。Macの案内を確認してください。"
+        if current == series::ORDER.size
+          puts "[D1] #{series::TITLE}20回終了。追加の押下は無効です。Macの案内を確認してください。"
         else
-          puts "[D1] 次は #{GyroD0::Low.label(expected)}。Macの合図を待ってください。"
+          puts "[D1] 次は #{series.label(expected)}。Macの合図を待ってください。"
         end
       elsif horizontal && current
         puts "[D0] ##{seq} #{name} 解放。角速度 #{corrections} 件"
@@ -101,7 +101,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
       else
         puts "[D0] ##{seq} 十字右を解放。今回の補正書込 #{corrections} 件"
         puts "[D0] 開始未確認。Macの案内を確認してください。" if horizontal
-        puts "[D1] 開始未確認または余分な押下。集計は保留です。" if low
+        puts "[D1] 開始未確認または余分な押下。集計は保留です。" if series
       end
     end
     held = down
@@ -112,18 +112,18 @@ File.open(ARGV.fetch(0), "ab") do |log|
       current = name = hold_start = last_hold = nil
     end
     success = status == "ok"
-    timed_out = true if low && success && event == "timeout"
+    timed_out = true if series && success && event == "timeout"
     corrections += 1 if down && success && (dy.to_i != 0 || dz.to_i != 0)
 
     if pitch
-      if low
+      if series
         begin
-          trial, step = GyroD0::Low.parse(pitch)
+          trial, step = series.parse(pitch)
         rescue ArgumentError
           puts "[D1] 試験番号が不正です。集計は保留です。"
           next
         end
-        label = GyroD0::Low.label(trial)
+        label = series.label(trial)
         if success
           puts "[D1] 試験番号または書込順が不一致です。集計は保留です。" if trial != expected || step != tagged + 1
           tagged += 1
@@ -142,7 +142,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
     end
     if pitch && success
       prompt_at = nil
-      current = low || pitch.start_with?("C") ? trial : nil
+      current = (series || pitch.start_with?("C")) ? trial : nil
       name = label
       if event == "pitch_hold"
         puts "[D0] #{name} 角速度の加算を終了。傾きのみ保持中。" unless hold_start
@@ -159,7 +159,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
     state = "#{label} #{state}" if pitch
     if edge || (success && event == "start")
       puts "[D0] ##{seq} #{edge ? '十字右 ' : ''}#{state}  GY=#{dy} GZ=#{dz}  USB=#{usb}#{detail}"
-    elsif (low || horizontal) && success && event == "timeout"
+    elsif (series || horizontal) && success && event == "timeout"
       next # The pulse normally ends while the operator is still holding right.
     elsif !success || %w[imu stale gap fault retry].include?(event) ||
           (down && %w[manual conflict timeout].include?(event))

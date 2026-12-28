@@ -8,6 +8,8 @@
 
 ログ末尾の `L01.1` 〜 `L20.12` が試験番号とレポート位置。成功を確認した試験レポートと実際の角速度補正件数を分ける。無補正対照はBP形式で角速度補正フラグを立てない。BP単体から試験番号は復元できないので、対応付けにはPiの原本から再集計した「D1低強度」行を使用する。手順と採用条件は [Macの測定手順](../gyro_d1/README.md) を参照。
 
+追加測定の `--threshold` は同じ上限と停止条件で、水平強度12、14、16、18を左右各2回、加算ゼロを4回使う。T01〜T20を専用に割り当て、T20で停止する。各タグの指令とGZの符号を検証する。集計ではゼロ対照も含めてLとTの混在を拒否し、Macとの照合には同じセッションの「D1境界」行を使う。
+
 ## どこで操作が変わるか
 
 - [入力処理](../../lib/procon_bypass_man/bypass/procon_to_switch.rb) はプロコンから最大64バイトを読み、[受信バイナリ](../../lib/procon_bypass_man/procon/value_objects/binary/inbound_procon_binary.rb) で先頭が 0x30 なら操作と判定する。[表示用の要約](../../lib/procon_bypass_man/procon/value_objects/procon_reader.rb) はボタンと左スティックだけなので、センサーの計測には使わない。
@@ -91,6 +93,8 @@ ruby test/gyro_d0_retry_test.rb
 ruby test/gyro_d0_pitch_test.rb
 ruby test/gyro_d0_check_test.rb
 ruby test/gyro_d0_horizontal_test.rb
+ruby test/gyro_d0_low_test.rb
+ruby test/gyro_d0_threshold_test.rb
 ruby test/gyro_d0_pair_test.rb
 ruby test/gyro_d0_pipeline_test.rb
 python3 test/gyro_d0_trial_test.py

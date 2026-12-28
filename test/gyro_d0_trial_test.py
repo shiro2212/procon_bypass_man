@@ -157,6 +157,7 @@ def exercise(home):
         trial(initial, options=['--pitch-ab'])
         trial(initial, options=['--horizontal'])
         trial(initial, options=['--low-strength'])
+        trial(initial, options=['--threshold'])
         for error in ('denied', 'runtime', 'record', 'summary', 'interrupt'):
             trial(initial, error)
         for error in ('lock', 'check', 'test', 'query'):

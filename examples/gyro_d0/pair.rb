@@ -37,11 +37,13 @@ module GyroD0
       end
     end
 
+    SERIES = { "C" => Check, "L" => Low, "T" => Threshold }.freeze
+
     # Bit 3 records an acceleration rotation attempt, even if rounding
     # leaves a sample unchanged. The summary checks its angle using the CSV.
     def diagnostic(tag, event, dy, dz)
-      if tag.start_with?("C", "L")
-        series = tag.start_with?("L") ? Low : Check
+      series = SERIES[tag[0]]
+      if series
         index, step = series.parse(tag)
         raise ArgumentError if event == "start" && step != 1
         raise ArgumentError if event == "active" && step < 2
@@ -87,7 +89,7 @@ module GyroD0
       raise ArgumentError unless [dy, dz].all? { |v| /\A-?[0-9]{1,3}\z/.match?(v) && v.to_i.abs <= 800 }
       mask = (dy.to_i.zero? ? 0 : 1) | (dz.to_i.zero? ? 0 : 2)
       if tag
-        # Only a correctly tagged Low control may start or continue at zero.
+        # Only a correctly tagged L/T control may start or continue at zero.
         # Its BP gyro mask stays clear. Retain CSV to identify the control.
         rotated = diagnostic(tag, event, dy.to_i, dz.to_i)
         raise ArgumentError unless samples_match?(raw, out, dy.to_i, dz.to_i, rotated)

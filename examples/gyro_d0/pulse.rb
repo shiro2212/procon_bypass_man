@@ -17,22 +17,25 @@ module GyroD0
   class Plan
     ANGLES = { "right" => 0, "left" => 180, "up" => 90, "down" => 270,
                "up-right" => 45, "down-left" => 225, "up-left" => 135, "down-right" => 315 }.freeze
-    attr_reader :vectors, :duration_us, :observe, :strength, :pitch_ab, :d0_check, :horizontal, :low_strength
+    attr_reader :vectors, :duration_us, :observe, :strength, :pitch_ab, :d0_check, :horizontal,
+                :low_strength, :threshold, :series
 
     def initialize(direction: "right", strength: 160, ms: 90, flip_x: false, flip_y: false, observe: false,
-                   pitch_ab: false, d0_check: false, horizontal: false, low_strength: false)
+                   pitch_ab: false, d0_check: false, horizontal: false, low_strength: false, threshold: false)
       raise ArgumentError, "strength: 1..800" unless strength.is_a?(Integer) && (1..800).cover?(strength)
       raise ArgumentError, "ms: 5..250" unless ms.is_a?(Integer) && (5..250).cover?(ms)
       @strength, @duration_us, @observe = strength, ms * 1000, observe
       @pitch_ab, @d0_check, @horizontal = pitch_ab, d0_check || horizontal, horizontal
-      @low_strength = low_strength
+      @low_strength, @threshold = low_strength, threshold
+      @series = Low if low_strength
+      @series = Threshold if threshold
       if tabletop?
         unless direction == "right" && strength == 160 && ms == 90 && !flip_x && !flip_y && !observe &&
-               [pitch_ab, d0_check, horizontal, low_strength].count(true) == 1
+               [pitch_ab, d0_check, horizontal, low_strength, threshold].count(true) == 1
           raise ArgumentError, "比較試験は単独で使用してください"
         end
-        if @low_strength
-          @vectors, @duration_us = Low::VECTORS, Low::DURATION_US
+        if @series
+          @vectors, @duration_us = @series::VECTORS, @series::DURATION_US
         else
           @vectors = @d0_check ? Check::VECTORS : Array.new(2) { [Pitch::GY, 0].freeze }.freeze
         end
@@ -55,7 +58,7 @@ module GyroD0
     end
 
     def tabletop?
-      @pitch_ab || @d0_check || @low_strength
+      @pitch_ab || @d0_check || @low_strength || @threshold
     end
 
     def duration_for(index)
@@ -63,19 +66,19 @@ module GyroD0
     end
 
     def next_index(index)
-      return index + 1 if @low_strength # stop after L20, never wrap within one run
+      return index + 1 if @series # stop after 20, never wrap within one run
       return Horizontal.following(index + 1) - 1 if @horizontal
       (index + 1) % @vectors.size
     end
 
     def table_tag(index, step)
-      return Low.tag(index + 1, step) if @low_strength
+      return @series.tag(index + 1, step) if @series
       return Check.tag(index + 1, step) if @d0_check
       index.zero? ? "A" : "B#{step}"
     end
 
     def packet_limit(index)
-      return Low::LIMIT if @low_strength
+      return @series::LIMIT if @series
       @d0_check ? Check.limit(index + 1) : Pitch::MAX_PACKETS
     end
   end
@@ -164,9 +167,9 @@ module GyroD0
       return stop(state, base, :manual) if tilted?(raw)
       index = edge ? state["next"].to_i : state.fetch("index")
       return stop(state, base, :fault) if @plan.horizontal && !Horizontal::ORDER.include?(index + 1)
-      if @plan.low_strength
-        return stop(state, base, :held) if index == Low::ORDER.size
-        return stop(state, base, :fault) unless (0...Low::ORDER.size).cover?(index)
+      if @plan.series
+        return stop(state, base, :held) if index == @plan.vectors.size
+        return stop(state, base, :fault) unless (0...@plan.vectors.size).cover?(index)
       end
       dy, dz = @plan.vectors.fetch(index)
       return stop(state, base, :manual) if opposing?(raw, dy, dz)

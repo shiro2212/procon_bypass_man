@@ -6,6 +6,8 @@
 
 低強度の測定では、Piで `bash "$D0/examples/gyro_d0/trial.sh" --low-strength` を単独指定する。Macからの合図を待ち、補正なしの4回を含む20回すべてで物理の十字キー右だけを約0.4秒押して離す。詳細は [D1の低強度測定](../gyro_d1/README.md) を参照。
 
+強度10〜20の間を絞る追加測定では、Piで `bash "$D0/examples/gyro_d0/trial.sh" --threshold` 、Macで `bash examples/gyro_d1/run_mac.sh --live --threshold` を使う。同じ押し方で20回。番号はT01〜T20、終了集計の見出しは `D1境界`。起動順と中止・照合は [D1の測定手順](../gyro_d1/README.md) を参照。
+
 ## 最初の1回
 
 1. ゲーム内のジャイロを先にONにする。感度と反転設定を控える。14式竹筒銃・乙で試し撃ち場に入り、静止した背景の縦線に照準を合わせる。以前の手動試験が動いていたら終了する。

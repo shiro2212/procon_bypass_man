@@ -17,6 +17,21 @@ ORDER = (0, 80, -80, 40, -40, 0, 20, -20, 10, -10,
 IDS = tuple(f"L{i:02d}" for i in range(1, len(ORDER)+1))
 COMMAND = dict(zip(IDS, ORDER))
 LEVELS = (10, 20, 40, 80)
+# Separate identifiers keep a second run from being paired with the
+# earlier screen, which had the same number and order of button presses.
+EDGE_LEVELS = (12, 14, 16, 18)
+EDGE_ORDER = (0, 18, -18, 16, -16, 0, 14, -14, 12, -12,
+              0, -12, 12, -14, 14, 0, -16, 16, -18, 18)
+EDGE_IDS = tuple(f"T{i:02d}" for i in range(1, len(EDGE_ORDER)+1))
+COMMAND.update(zip(EDGE_IDS, EDGE_ORDER))
+SERIES = {"D1低強度": IDS, "D1境界": EDGE_IDS}
+
+
+def series_ids(rows):
+    ids = tuple(r["id"] for r in rows)
+    if ids not in SERIES.values() or any(COMMAND[r["id"]] != r["command"] for r in rows):
+        raise ValueError("Macの20試行の種類、順番、強度を確認してください。")
+    return ids
 
 
 def label(trial):
@@ -63,11 +78,11 @@ def sample(trial, frames, width):
 
 def parse_pi(line):
     fields = line.strip().split()
-    if not fields or fields[0] != "D1低強度" or len(fields) != len(IDS)+1:
-        raise ValueError("Pi終了集計の「D1低強度」全20件を1行で指定してください。")
+    if not fields or fields[0] not in SERIES or len(fields) != 21:
+        raise ValueError("Pi終了集計の「D1低強度」か「D1境界」の全20件を指定してください。")
     result = []
-    for expected, token in zip(IDS, fields[1:]):
-        m = re.fullmatch(r"(L[0-9]{2})=([0-9]{1,2})件/(?:(\d{1,5})ms|\?)(時間上限|中断|不足)?", token)
+    for expected, token in zip(SERIES[fields[0]], fields[1:]):
+        m = re.fullmatch(r"([LT][0-9]{2})=([0-9]{1,2})件/(?:(\d{1,5})ms|\?)(時間上限|中断|不足)?", token)
         if not m or m[1] != expected or int(m[2]) > 12:
             raise ValueError(f"Pi試行の番号・書式が不正です。{expected}付近を確認してください。")
         count, duration = int(m[2]), int(m[3]) if m[3] else None
@@ -79,15 +94,16 @@ def parse_pi(line):
 
 
 def matched_rows(rows, line):
-    if tuple(r["id"] for r in rows) != IDS:
-        raise ValueError("Macの20試行が揃っていません。")
+    checks = parse_pi(line)
+    if series_ids(rows) != tuple(c[0] for c in checks):
+        raise ValueError("PiとMacの試験の種類が一致しません。")
     return [dict(r, reports=count, duration_ms=ms, reason=r["reason"] or flag)
-            for r, (_, count, ms, flag) in zip(rows, parse_pi(line))]
+            for r, (_, count, ms, flag) in zip(rows, checks)]
 
 
 def summarize(rows, width, matched=False):
-    if tuple(r["id"] for r in rows) != IDS:
-        raise ValueError("全20試行を順番に測定してください。")
+    edge = series_ids(rows) == EDGE_IDS
+    levels = EDGE_LEVELS if edge else LEVELS
     good = [r for r in rows if not r["reason"]]
     controls = [r for r in good if not r["command"]]
     lines = [("Pi集計と照合済み" if matched else "映像のみの暫定値（Pi未照合）") +
@@ -103,7 +119,7 @@ def summarize(rows, width, matched=False):
     if threshold is None:
         lines.append("対照の不足または揺れが大きいため、低強度の判定は保留。")
     states = {}
-    for level in LEVELS:
+    for level in levels:
         group = [r for r in good if abs(r["command"]) == level]
         values = [r["move"] * np.sign(r["command"]) for r in group]
         displayed = "　方向を揃えた中央値 %.2fpx" % np.median(values) if values else ""
@@ -116,10 +132,22 @@ def summarize(rows, width, matched=False):
             else:
                 state = "ばらつきあり"
         states[level] = state
-        lines.append(f"強度 {level}　{state}　有効 {len(group)}/4{displayed}")
-    stable = [k for k in LEVELS if all(states[j] == "左右で再現" for j in LEVELS if j >= k)]
+        sides = ""
+        if edge and threshold is not None:
+            counts = []
+            for sign, direction in ((1,"右"), (-1,"左")):
+                side = [r for r in group if r["command"]*sign > 0]
+                count = sum(r["move"]*sign > threshold for r in side)
+                counts.append(f"{direction}{count}/{len(side)}" if side else f"{direction}欠測")
+            sides = "　" + "・".join(counts)
+        lines.append(f"強度 {level}　{state}　有効 {len(group)}/4{displayed}{sides}")
+    stable = [k for k in levels if all(states[j] == "左右で再現" for j in levels if j >= k)]
     if stable:
-        lines.append(f"今回、これ以上の全試験強度で左右が再現した最小値は {min(stable)}。")
+        low = min(stable)
+        lines.append(f"今回、これ以上の全試験強度で左右が再現した最小値は {low}。")
+        if edge and low > min(levels) and all(states[j] == "判定幅内" for j in levels if j < low):
+            below = max(j for j in levels if j < low)
+            lines.append(f"強度 {below} は判定幅内、{low} で左右とも再現。未測定の中間値は推定していません。")
     lines.append("判定幅内には映像で区別できない小さな動きも含みます。デッドゾーンの境界や入力遅延は未確定です。")
     if len(good) != len(rows):
         lines.append("除外　" + "　".join(r["id"] + " " + r["reason"] for r in rows if r["reason"]))
@@ -141,7 +169,8 @@ def save(folder, rows, width, height, matched=False):
     return lines
 
 
-def run_low(collect, source, folder, tracker_factory, tell=print, clock=time.monotonic):
+def run_low(collect, source, folder, tracker_factory, tell=print, clock=time.monotonic, *, edge=False):
+    ids = EDGE_IDS if edge else IDS
     rows = []
 
     def complete(trial, frames, width):
@@ -150,13 +179,14 @@ def run_low(collect, source, folder, tracker_factory, tell=print, clock=time.mon
         status = "保留（" + row["reason"] + "）" if row["reason"] else f"{row['move']:+.2f}px"
         tell(f"     {trial} 水平 {status}")
 
-    _, (height, width), _, _ = collect(source, folder, tracker_factory, tell, clock, IDS, label, complete)
+    _, (height, width), _, _ = collect(source, folder, tracker_factory, tell, clock, ids, label, complete)
     return save(folder, rows, width, height)
 
 
 def replay(folder, line):
-    groups, size = read_groups(folder / "frames.csv", IDS, key=str)
-    if tuple(groups) != IDS:
+    ids = tuple(c[0] for c in parse_pi(line))
+    groups, size = read_groups(folder / "frames.csv", ids, key=str)
+    if tuple(groups) != ids:
         raise ValueError("Mac側の測定が途中で終了しています。")
     end = None
     rows = []
@@ -169,7 +199,7 @@ def replay(folder, line):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="PiのD1低強度行を標準入力から読み、Macの20試行と照合")
+    parser = argparse.ArgumentParser(description="PiのD1低強度またはD1境界の行を標準入力から読み、Macの20試行と照合")
     parser.add_argument("folder", type=Path)
     parser.add_argument("--save", action="store_true", help="別名のmatched集計を初回だけ作成")
     args = parser.parse_args()

@@ -27,8 +27,14 @@ class GyroD0Summary
     fields = line.chomp.split(",", -1)
     return invalid unless [13, 16, 17].include?(fields.length)
     _, session, seq, read, write, len, status, event, dy, dz, raw, out, lost, attempts, cause, disposition, pitch = fields
-    low = pitch && pitch.start_with?("L")
-    @low_mode = true if low
+    low = case pitch&.[](0)
+          when "L" then GyroD0::Low
+          when "T" then GyroD0::Threshold
+          end
+    if low
+      @low_mode ||= low
+      return invalid unless low == @low_mode # even zero controls must belong to just one series
+    end
     if attempts
       return invalid unless attempts.match?(/\A[0-9]{1,4}\z/) && cause.match?(/\A[-A-Za-z0-9_:]{1,100}\z/)
       return invalid unless %w[direct recovered superseded timeout limit exception short no_write].include?(disposition)
@@ -47,7 +53,7 @@ class GyroD0Summary
     return invalid unless raw.size == out.size && valid_write?(len, out.size / 2, status)
     down = (raw[10, 2].to_i(16) & 4) != 0
     if pitch
-      trial = parse_trial(pitch, event, dy, dz)
+      trial = parse_trial(pitch, event, dy, dz, low)
       return invalid unless down && trial
       index, step, tilt = trial
     elsif event == "pitch_hold"
@@ -118,7 +124,7 @@ class GyroD0Summary
           if press[:tagged] == 1
             press[:first_sample] = read
             @timing[session] = press
-          elsif low && read - press[:first_sample] >= GyroD0::Low::DURATION_US
+          elsif low && read - press[:first_sample] >= low::DURATION_US
             press[:interrupted] = true
           end
         end
@@ -181,9 +187,9 @@ class GyroD0Summary
 
   # Return the optional check number, sample step and signed tilt input.
   # A hold retains the original tilt direction despite zero gyro deltas.
-  def parse_trial(tag, event, dy, dz)
-    if tag.start_with?("C", "L")
-      table = tag.start_with?("L") ? GyroD0::Low : GyroD0::Check
+  def parse_trial(tag, event, dy, dz, low)
+    if low || tag.start_with?("C")
+      table = low || GyroD0::Check
       index, step = table.parse(tag)
       vector = table.vector(index)
       tilt = vector.first unless vector.first.zero?
@@ -261,7 +267,7 @@ class GyroD0Summary
       bad = true if id != i + 1
       slots[id] ||= press if id
     end
-    GyroD0::Low::ORDER.each_index.map do |i|
+    @low_mode::ORDER.each_index.map do |i|
       p = slots[i + 1] || {}
       count = p[:tagged].to_i
       duration = p[:elapsed] ? "#{p[:elapsed] / 1000}ms" : "?"
@@ -269,15 +275,15 @@ class GyroD0Summary
                  "不足"
                elsif bad || p[:interrupted] || !p[:released] || !%w[timeout release].include?(p[:stop])
                  "中断"
-               elsif count < GyroD0::Low::LIMIT
+               elsif count < @low_mode::LIMIT
                  p[:stop] == "timeout" ? "時間上限" : "不足"
                end
-      [format("L%02d=%d件/%s%s", i + 1, count, duration, marker), marker.nil? || marker == "時間上限"]
+      [format("%s%02d=%d件/%s%s", @low_mode::PREFIX, i + 1, count, duration, marker), marker.nil? || marker == "時間上限"]
     end
   end
 
   def low_report
-    "D1低強度 " + low_rows.map(&:first).join(" ") if @low_mode
+    "D1#{@low_mode::TITLE} " + low_rows.map(&:first).join(" ") if @low_mode
   end
 
   def invalid

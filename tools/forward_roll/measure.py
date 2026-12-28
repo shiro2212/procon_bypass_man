@@ -12,7 +12,11 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-EVENTS = "idle start play done abort reject select error".split()
+EVENTS = "idle start play wait done abort reject select error".split()
+MAX_WAIT_FRAMES = 10
+# A deadline is served by the first report at or after it. A gap over
+# 50 ms aborts playback, so the B anchor can slip by nearly 3 more frames.
+MAX_SLIP_FRAMES = 3
 PROBES = ["probe%d" % i for i in range(8, 13)] + ["ref_a", "ref_b", "ref_c"]
 METRICS = ("b_f roll_f armor_f land_f release_f forward_60_du peak_lateral_du "
            "land_x_du land_y_du land_speed_du_f feel").split()
@@ -53,10 +57,11 @@ def parse_line(line):
     # Only the trace prefix is recognized. Other stderr is never copied into results.
     t, dt, name, index, b, event, speed, heading, *xy = line.split("ROLL,", 1)[1].strip().split(",")
     r = Sample(int(t), int(dt), name, int(index), int(b), event, number(speed), number(heading))
-    active = event in ("start", "play")
+    active = event in ("start", "play", "wait")
     if (event not in EVENTS or not name or r.b not in (0, 1) or len(xy) != 4
             or any(not 0 <= int(c) <= 4095 for c in xy)
-            or not (-1 <= r.index < 180) or active != (r.index >= 0)):
+            or not (-1 <= r.index < 180 + MAX_SLIP_FRAMES) or active != (r.index >= 0)
+            or (event == "wait" and r.b)):
         raise ValueError("invalid ROLL line")
     return r
 
@@ -94,7 +99,54 @@ def phases(samples, end_us, length=None, details=False):
     return result
 
 
-def analyze(stream, details=False, patterns=None):
+def delayed_length(rows, status, terminal, p, wait_angles, issues):
+    """Check a held-Y session. The CSV index keeps running while the tail clock restarts."""
+    start = rows[0]
+    waiting = False
+    anchor = None
+    if wait_angles is not None and start.name not in wait_angles:
+        issues.add("wait_not_configured")
+    # PBM aborts an existing run before playing a report delayed by >50 ms.
+    # The abort report itself can therefore have an arbitrarily long gap.
+    if any(r.dt > 50_000 for r in rows[1:]) or (status == "done" and terminal.dt > 50_000):
+        issues.add("playback_gap")
+    for r in rows:
+        if r.event == "wait":
+            if anchor is not None or (p and not p["jump"] <= r.index < p["jump"] + MAX_WAIT_FRAMES):
+                issues.add("invalid_wait")
+            waiting = True
+            continue
+        if not waiting:
+            if r.b or (p and r.index >= p["jump"]):
+                issues.add("pattern_file_mismatch")
+            continue
+        if anchor is None:
+            # Releasing Y, or reaching the deadline, sends B on that very report.
+            if not r.b:
+                issues.add("invalid_wait")
+                continue
+            anchor = r
+            if p and r.index >= p["jump"] + MAX_WAIT_FRAMES + min(MAX_SLIP_FRAMES, p["hold"]):
+                issues.add("invalid_wait")
+        if p:
+            offset = (r.now - anchor.now) * 60 // 1_000_000
+            if offset >= len(p["angles"]) - p["jump"] or r.b != (offset < p["hold"]):
+                issues.add("pattern_file_mismatch")
+    if status != "done":
+        return None  # An abort or truncated log can legitimately end inside the wait.
+    if anchor is None:
+        issues.add("missing_b_after_wait")
+    elif p:
+        tail = len(p["angles"]) - p["jump"]
+        if (terminal.now - anchor.now) * 60 < tail * 1_000_000:
+            issues.add("short_pattern")
+        # Count the complete elapsed slots. Do not label a fractional trailing
+        # slot as skipped when the last report predates that slot.
+        return max(anchor.index + tail, rows[-1].index + 1)
+    return None
+
+
+def analyze(stream, details=False, patterns=None, wait_angles=None):
     trials, times, active, issues = [], [], [], set()
     events = collections.Counter()
     previous = None
@@ -104,18 +156,24 @@ def analyze(stream, details=False, patterns=None):
         a = active[0]
         duration = terminal.now-a.now if terminal else None
         p = (patterns or {}).get(a.name)
-        if (duration is not None and not 0 < duration <= 3_050_000):
+        wait = next((r for r in active if r.event == "wait"), None)
+        max_us = 3_050_000 + (MAX_SLIP_FRAMES * 1_000_000 // 60 if wait else 0)
+        if duration is not None and not 0 < duration <= max_us:
             issues.add("invalid_duration")
         if any(r.name != a.name or r.index != (r.now-a.now)*60//1_000_000 for r in active):
             issues.add("index_or_pattern_mismatch")
         if patterns is not None and p is None:
             issues.add("unknown_pattern")
-        if p and status == "done" and duration*60 < 1_000_000*len(p["angles"]):
-            issues.add("short_pattern")
-        if p and any(r.index >= len(p["angles"]) or
-                     r.b != (p["jump"] <= r.index < p["jump"]+p["hold"]) for r in active):
-            issues.add("pattern_file_mismatch")
-        length = len(p["angles"]) if p and status == "done" else None
+        if wait:
+            length = delayed_length(active, status, terminal, p, wait_angles, issues)
+        else:
+            if p and status == "done" and duration*60 < 1_000_000*len(p["angles"]):
+                issues.add("short_pattern")
+            if any(r.index >= 180 for r in active) or (p and any(
+                    r.index >= len(p["angles"]) or
+                    r.b != (p["jump"] <= r.index < p["jump"] + p["hold"]) for r in active)):
+                issues.add("pattern_file_mismatch")
+            length = len(p["angles"]) if p and status == "done" else None
         seq = sequence([r.index for r in active], [r.b for r in active], length)
         sample = None
         if status == "done" and not issues:
@@ -153,13 +211,13 @@ def analyze(stream, details=False, patterns=None):
             if active:
                 issues.add("clock_or_log_gap")
         previous = r.now
-        if active and r.event not in ("play", "done", "abort", "error"):
+        if active and r.event not in ("play", "wait", "done", "abort", "error"):
             close("truncated")
-        if r.event == "start" or (active and r.event == "play"):
+        if r.event == "start" or (active and r.event in ("play", "wait")):
             active.append(r)
         elif active:
             close(r.event, r)
-        elif r.event in ("play", "done", "abort"):
+        elif r.event in ("play", "wait", "done", "abort"):
             orphan += 1
     if active:
         close("truncated")
@@ -359,8 +417,9 @@ def main():
         else:
             with a.source.open(encoding="utf-8-sig", errors="replace", newline="") as f:
                 if a.action == "log":
-                    pats = json.loads(a.patterns.read_text())["patterns"] if a.patterns else None
-                    result = analyze(f, a.details, pats)
+                    doc = json.loads(a.patterns.read_text()) if a.patterns else None
+                    result = analyze(f, a.details, doc["patterns"] if doc else None,
+                                     doc.get("wait_angles", {}) if doc else None)
                 else:
                     result = (fit if a.action == "fit" else report)(f)
             content = json.dumps(result, indent=2, allow_nan=False)+"\n"

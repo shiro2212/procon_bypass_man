@@ -150,6 +150,9 @@ if roll_name
     puts "[ROLL] 上レイヤーのみ有効"
   end
   puts "[ROLL] #{roll.name} GP#{roll.gp} / L または ZLで全倒し直進中にYを1回押す"
+  if roll.name == "narrow" || %w[line perpendicular short3].include?(roll.name)
+    puts "[ROLL] Y単押しで最速 / 長押しは準備後にYを離すか追加10FでB（line・perpendicular・short3）"
+  end
   puts "[ROLL] 試し撃ち専用。LとZLを離し十字←/→で切替 #{roll.names.join(' ')}" if roll_lab
   puts "[ROLL] stderr: ROLL,now_us,dt_us,name,index,b,event,speed,base_deg,raw_x,raw_y,out_x,out_y" if roll_log
 end

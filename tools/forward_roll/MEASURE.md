@@ -13,6 +13,10 @@ python3 measure.py log roll-gp0.log --patterns ../../examples/zl_sneak/roll_patt
 python3 measure.py template --log roll-gp0.log --gp 0 --out observed-gp0.csv
 ```
 
+通常のレポートは従来と同じ13列で、長押し待機中の event は `wait`、Bは0。index はY受付から経過した60Hz換算の位置で待機中も増える。待機後のB以降は、最初のB出力を起点にタイミングを検査する。通常の単押しは従来どおり。
+
+拒否の直前に `ROLL_REASON,now_us,name,理由`、待機後の最初のB出力の直前に `ROLL_WAIT,now_us,name,releaseまたはlimit,追加待ちµs` を記録する。追加待ちは予定時刻から実際のB出力まで。試験スクリプトは直後の時刻・列名と一致する補足だけを採用する。これらの補足行はPC側の周期推定から除く。詳細と拒否件数の内訳はPi側の `bash examples/zl_sneak/roll_trial.sh summary` を使う。
+
 入力は `ROLL,now_us,dt_us,name,index,b,event,speed,base_deg,raw_x,raw_y,out_x,out_y` の順。ヘッダは不要。通常の標準エラー行は無視する。座標は中心補正前の絶対値、速度はPBMの推定値。解析の要点は次の通り。
 
 | JSON | 見方 |

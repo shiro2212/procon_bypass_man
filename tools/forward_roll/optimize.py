@@ -279,11 +279,11 @@ def main():
              'grace':patterns.pop('grace'),**experiments(),**patterns}
     for key in ("short","short3","common","free","instant"):
         ordered[key+'_mirror']=dict(ordered[key],angles=[-a for a in ordered[key]["angles"]])
-    from narrow import optimize as optimize_line
+    from narrow import WAIT_ANGLES, optimize as optimize_line
     ordered['line'] = optimize_line(ordered, args.out or ROOT)
     destination=args.out/'roll_patterns.json' if args.out else PATTERNS
     print('Final short and short3:',refined,long_hold)
-    destination.write_text(json.dumps(dict(version=1,fps=60,patterns=ordered),indent=2)+'\n')
+    destination.write_text(json.dumps(dict(version=1,fps=60,patterns=ordered,wait_angles=WAIT_ANGLES),indent=2)+'\n')
 
 if __name__=='__main__':
     main()

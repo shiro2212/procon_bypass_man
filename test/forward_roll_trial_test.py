@@ -162,5 +162,34 @@ ROLL,624000,8000,short,-1,0,reject,2,0,0,0,3700,2114
     out = report(str(log))
     assert '[ROLL] mode=layers GP0' in out and 'マイナスのみ不足 1件' in out, out
     assert '[記録] instant / 入力 1件 / 開始 0件 / 拒否 0件' in out and '[集計]' not in out, out
+    annotated = events.replace('ROLL,324000,', 'ROLL_WAIT,324000,short3,release,12500\nROLL,324000,')
+    annotated = annotated.replace('short3,11,0,play,', 'short3,11,0,wait,')
+    annotated = annotated.replace('ROLL,500000,', 'ROLL_WAIT,500000,instant,limit,0\nROLL,500000,')
+    annotated = annotated.replace('ROLL,624000,', 'ROLL_REASON,624000,short,直進不足 12ms\nROLL,624000,')
+    annotated += """ROLL_REASON,632000,short,直進不足（20ms）
+ROLL,632000,8000,short,-1,0,reject,2,0,0,0,0,0
+ROLL_REASON,640000,short,固定中
+ROLL,640000,8000,short,-1,0,reject,2,0,0,0,0,0
+"""
+
+    def summaries(data):
+        log.write_text(data)
+        live = subprocess.run(['awk', '-v', 'live=1', '-f', str(summary)], input=data,
+                              text=True, capture_output=True, check=True).stdout
+        return report(str(log)), live
+
+    saved, live = summaries(annotated)
+    for text in (saved, live):
+        assert 'ROLL_REASON' not in text and 'ROLL_WAIT' not in text, text
+        assert '復帰 288.0ms / 追加待ち 12.5ms（離した）' in text, text
+        assert '復帰 56.0ms / 追加待ち 0.0ms（上限）' in text, text
+        assert 'reject（直進不足 12ms）' in text and 'reject（固定中）' in text, text
+    assert '[拒否理由] 直進不足 / 2件' in saved and '[拒否理由] 固定中 / 1件' in saved, saved
+    stale = events.replace('ROLL,324000,', 'ROLL_WAIT,324000,instant,release,5000\nROLL,324000,')
+    stale = stale.replace('ROLL,500000,', 'ROLL_WAIT,500001,instant,limit,40000\nROLL,500000,')
+    stale = stale.replace('ROLL,516000,', 'ROLL_WAIT,516000,instant,release,7000\nROLL,516000,')
+    stale = stale.replace('ROLL,624000,', 'ROLL_REASON,624000,short,無効\nignored\nROLL,624000,')
+    for text in summaries(stale):
+        assert '追加待ち' not in text and '無効' not in text and 'reject（発動条件外）' in text, text
     report(str(base / 'absent'), ok=False)
     print('PASS live and saved trial summaries')

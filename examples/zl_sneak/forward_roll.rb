@@ -10,6 +10,7 @@ class ZlForwardRoll
   RAD = Math::PI / 180.0
   GAP_US = 50_000
   TRIGGER = :y
+  WAIT_FRAMES = 10
   LAYER_SETS = {
     "layers" => { up: "short3", down: "instant", left: "short" }.freeze,
     "methods" => { up: "fixed", down: "perpendicular", left: "short3" }.freeze,
@@ -17,7 +18,7 @@ class ZlForwardRoll
   }.freeze
   LAYER_LABELS = { up: "上", down: "下", left: "左", right: "右" }.freeze
   Direction = Struct.new(:relative_x, :relative_y)
-  Sample = Struct.new(:time, :delta, :name, :index, :event, :speed, :base)
+  Sample = Struct.new(:time, :delta, :name, :index, :event, :speed, :base, :reason, :wait_end, :wait_us)
   LEFT = ProconBypassMan::Procon::ButtonCollection::LEFT_ANALOG_STICK.fetch(:byte_position)
 
   class << self
@@ -52,6 +53,8 @@ class ZlForwardRoll
     @gp = gp
     @limit = GP.fetch(gp) { raise ArgumentError, "GP = #{GP.keys.join(', ')}" }
     @patterns = load_patterns(path)
+    # Keep the old comparison presets and speed-based selection reproducible.
+    @wait_angles = {} if name == "auto" || (LAYER_SETS.key?(name) && name != "narrow")
     @names = @patterns.keys.freeze
     @name, @lab, @log, @clock, @console = name, lab, log, clock, console
     @layer_patterns = LAYER_SETS[name]
@@ -106,6 +109,12 @@ class ZlForwardRoll
            doc["patterns"].is_a?(Hash) && !doc["patterns"].empty?
       raise ArgumentError, "期待する形式は version 1, fps 60, patterns です。"
     end
+    @wait_angles = doc.fetch("wait_angles", {})
+    unless @wait_angles.is_a?(Hash) && @wait_angles.all? { |id, angle|
+      doc["patterns"].key?(id) && angle.is_a?(Numeric) && (-180..180).cover?(angle)
+    }
+      raise ArgumentError, "待機対象のパターン名・待機角度を確認してください。"
+    end
     doc.fetch("patterns").each do |id, p|
       raise ArgumentError, "不正なパターン名" unless /\A[a-zA-Z0-9_-]{1,48}\z/.match?(id) && id != "auto" && !LAYER_SETS.key?(id) && p.is_a?(Hash)
       a, r, j, h = p.values_at("angles", "radii", "jump", "hold")
@@ -114,6 +123,7 @@ class ZlForwardRoll
               r.all? { |v| v.is_a?(Numeric) && (0..1).cover?(v) } &&
               j.is_a?(Integer) && j >= 0 && h.is_a?(Integer) && h > 0 &&
               j + h < a.size && r[j].positive? && a.last.zero? && r.last == 1
+      valid &&= j.positive? && a.length + WAIT_FRAMES <= 180 if @wait_angles.key?(id)
       raise ArgumentError, "角度・半径・B区間・末尾のX復帰を確認してください: #{id}" unless valid
     end.freeze
   end
@@ -142,10 +152,34 @@ class ZlForwardRoll
     state["mask"] = down && (state["mask"] || (enabled && held) || switching)
     op.unpress_button(TRIGGER) if state["mask"]
     interrupted = s.delta.negative? || s.delta > GAP_US
-    blocked = !enabled || !held || external || (data["zl_sneak"] || {})["locked"] ||
-              controller.ongoing_macro.ongoing? || controller.ongoing_mode.name != :manual ||
-              op.pressing_button?(:r) || op.pressing_button?(:zr) || op.pressing_button?(:b) ||
-              op.pressing_button?(:home) || op.pressing_button?(:plus) || op.pressing_button?(:minus)
+    blocked = if !enabled
+                "レイヤー無効または切替中"
+              elsif !held
+                "L・ZL未押下"
+              elsif external
+                "外部入力中"
+              elsif (data["zl_sneak"] || {})["locked"]
+                "スニーキング固定中"
+              elsif controller.ongoing_macro.ongoing?
+                case controller.ongoing_macro.name
+                when :dacan, :dacan_l then "慣性キャンセル中"
+                else "既存マクロ実行中"
+                end
+              elsif controller.ongoing_mode.name != :manual
+                "手動モード以外"
+              elsif op.pressing_button?(:r)
+                "R押下中"
+              elsif op.pressing_button?(:zr)
+                "ZR押下中"
+              elsif op.pressing_button?(:b)
+                "B押下中"
+              elsif op.pressing_button?(:home)
+                "HOME押下中"
+              elsif op.pressing_button?(:plus)
+                "プラス押下中"
+              elsif op.pressing_button?(:minus)
+                "マイナス押下中"
+              end
 
     if (run = state["run"])
       s.name, s.speed, s.base = run.fetch_values("name", "speed", "base")
@@ -160,7 +194,16 @@ class ZlForwardRoll
     select_pattern(op, state, s, enabled && !held && !external) if @lab
     if blocked || interrupted
       state.delete("straight")
-      s.event = "reject" if edge && enabled && held
+      if edge && enabled && held
+        s.event = "reject"
+        s.reason = if s.delta.negative?
+                     format("時計逆行 %.2fms", s.delta / 1000.0)
+                   elsif interrupted
+                     format("入力間隔 %.2fms / 上限50ms", s.delta / 1000.0)
+                   else
+                     blocked
+                   end
+      end
       return
     end
 
@@ -169,12 +212,13 @@ class ZlForwardRoll
     return unless edge
     unless stable && (@name != "auto" || s.speed >= 1.45)
       s.event = "reject"
+      s.reason = estimate_reason(stick, state["straight"], s, stable) if @log
       return
     end
     s.name = automatic(s.speed) if @name == "auto"
     state.delete("straight")
     state["run"] = { "start" => s.time, "name" => s.name, "base" => s.base, "speed" => s.speed,
-                     "layer" => layer.to_s }
+                     "layer" => layer.to_s, "hold_y" => @wait_angles.key?(s.name) }
     controller.recent_left_stick_hypotenuses.clear
     data["zl_sneak"] = {}
     play(controller, state, s)
@@ -205,7 +249,9 @@ class ZlForwardRoll
     angle = Math.atan2(stick.relative_y, stick.relative_x)
     straight = state["straight"]
     if !straight || Math.cos(angle - straight["anchor"]) < Math.cos(12 * RAD)
+      previous = straight
       straight = state["straight"] = { "since" => s.time, "anchor" => angle, "heading" => angle }
+      straight["turned"] = true if @log && previous
     end
     # Exponential circular average, 30 ms time constant. Interpolate across
     # +180/-180 via the signed shortest arc, not the scalar degree values.
@@ -217,6 +263,15 @@ class ZlForwardRoll
     age * 60 >= 2_000_000
   end
 
+  def estimate_reason(stick, straight, s, stable)
+    return format("推定速度 %.4f DU/F / 必要1.45", s.speed) if stable
+    unless straight
+      return format("倒し量 %.2f%% / 必要90%%", 100.0 * stick.relative_hypotenuse / rim(stick))
+    end
+    label = straight["turned"] ? "方向変化が12°を超えて直進を再計測" : "直進時間不足"
+    format("%s %.2fms / 必要約33.33ms", label, (s.time - straight["since"]) / 1000.0)
+  end
+
   def automatic(speed)
     return "low" if speed < 1.70
     return "mid" if speed < 0.94 * @limit
@@ -226,27 +281,55 @@ class ZlForwardRoll
   def play(controller, state, s)
     run = state.fetch("run")
     pattern = @patterns.fetch(s.name)
-    index = ((s.time - run.fetch("start")) * 60).div(1_000_000)
+    elapsed = s.time - run.fetch("start")
+    frame = (elapsed * 60).div(1_000_000)
     first = pattern.fetch("jump")
     past = first + pattern.fetch("hold")
-    # Never deliver a late jump if a gap swallowed its entire window.
+    index = frame
+    # Latch the first physical Y release even during preparation. A second
+    # press cannot re-arm a tap or queue another jump during the same run.
+    run["hold_y"] = false unless state["down"]
+    if run["jump_at"]
+      index = first + ((s.time - run["jump_at"]) * 60).div(1_000_000)
+    elsif frame >= first && (run["hold_y"] || run["waiting"])
+      if run["hold_y"] && frame < first + WAIT_FRAMES
+        run["waiting"] = true
+        s.event = "wait"
+        s.index = frame
+        steer(controller.user_operation, s.base, @wait_angles.fetch(s.name), 1.0)
+        return
+      end
+      # The 10F deadline is relative to the original B slot, never to a
+      # delayed report. Ignore a stalled input that missed the whole window.
+      return finish(controller, state, s, "abort") if frame >= past + WAIT_FRAMES
+      s.wait_end = frame >= first + WAIT_FRAMES ? "limit" : "release"
+      s.wait_us = elapsed - (first * 1_000_000 + 59).div(60)
+      run["hold_y"] = false
+      run["jump_at"] = s.time
+      index = first
+    end
+    # Never deliver a late tap if a gap swallowed its entire B window.
     return finish(controller, state, s, "abort") if index >= past && !run["sent"]
     return finish(controller, state, s, "done") if index >= pattern["angles"].size
 
     s.event = run["seen"] ? "play" : "start"
     run["seen"] = true
-    s.index = index
-    a = s.base + pattern["angles"].fetch(index) * RAD
-    u = Direction.new(Math.cos(a), Math.sin(a))
-    radius = pattern["radii"].fetch(index) * rim(u)
-    pos = ProconBypassMan::AnalogStickPosition.new(x: 2080 + (u.relative_x * radius).round,
-                                                   y: 2114 + (u.relative_y * radius).round)
+    s.index = frame # elapsed 60 Hz slot, including any Y wait
     op = controller.user_operation
-    op.binary.raw[LEFT] = pos.to_binary
+    steer(op, s.base, pattern["angles"].fetch(index), pattern["radii"].fetch(index))
     if index >= first && index < past
       op.press_button(:b)
       run["sent"] = true
     end
+  end
+
+  def steer(op, base, angle, tilt)
+    a = base + angle * RAD
+    u = Direction.new(Math.cos(a), Math.sin(a))
+    radius = tilt * rim(u)
+    pos = ProconBypassMan::AnalogStickPosition.new(x: 2080 + (u.relative_x * radius).round,
+                                                   y: 2114 + (u.relative_y * radius).round)
+    op.binary.raw[LEFT] = pos.to_binary
   end
 
   def rim(stick)
@@ -289,8 +372,14 @@ class ZlForwardRoll
     stick = ProconBypassMan::Procon::AnalogStick
     a, b = stick.new(binary: raw), stick.new(binary: out)
     jump = ProconBypassMan::PressButtonAware.new(out).pressing_button?(:b) ? 1 : 0
-    message(format("ROLL,%d,%d,%s,%d,%d,%s,%.4f,%.3f,%d,%d,%d,%d\n",
-                   s.time, s.delta, s.name, s.index, jump, s.event, s.speed, s.base / RAD,
-                   a.abs_x, a.abs_y, b.abs_x, b.abs_y))
+    row = format("ROLL,%d,%d,%s,%d,%d,%s,%.4f,%.3f,%d,%d,%d,%d\n",
+                 s.time, s.delta, s.name, s.index, jump, s.event, s.speed, s.base / RAD,
+                 a.abs_x, a.abs_y, b.abs_x, b.abs_y)
+    if s.reason
+      row = "ROLL_REASON,#{s.time},#{s.name},#{s.reason}\n#{row}"
+    elsif s.wait_end
+      row = "ROLL_WAIT,#{s.time},#{s.name},#{s.wait_end},#{s.wait_us}\n#{row}"
+    end
+    message(row)
   end
 end

@@ -39,14 +39,14 @@ module ZlSneakReports
           a = angle * Math::PI / 180
           u = Direction.new(Math.cos(a), Math.sin(a))
           r = options.fetch(:calibration).threshold(u) / ZlSneakCalibration::RATIO * p["radii"][i]
-          keys, xy = report(center, 1900, key, :y, both_axes: true)
+          keys, xy = report(center, 1900, key, *(i.zero? ? [:y] : []), both_axes: true)
           unless keys == (jump.cover?(i) ? [:b, key] : [key]) &&
                  Math.hypot(xy[0] - u.relative_x * r, xy[1] - u.relative_y * r) <= 0.71
             abort "前ロールの模擬出力が異なります。#{layer} / #{pattern} / #{key} / index #{i}"
           end
         end
         now += 17_000
-        abort "前ロール後の手動復帰に失敗しました。" unless report(center, 350, key, :y) == [[key], 350]
+        abort "前ロール後の手動復帰に失敗しました。" unless report(center, 350, key) == [[key], 350]
       end
     end
   ensure

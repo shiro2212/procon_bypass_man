@@ -12,6 +12,10 @@ import numpy as np
 from physics import PATTERNS, binary, history, judge, pattern, polar
 
 
+# Full tilt, 65 degrees apart from the shipped B inputs. Verify with wait_check.py.
+WAIT_ANGLES = dict(line=16, perpendicular=20, short3=7)
+
+
 def cases(reference):
     # Both limits of the light-weight speed range. The intermediate GP levels,
     # other speeds and the odd frame offsets are reserved for validation.
@@ -121,4 +125,5 @@ if __name__ == '__main__':
     args.out.mkdir(parents=True, exist_ok=True)
     data = json.loads(PATTERNS.read_text())
     data['patterns']['line'] = optimize(data['patterns'], args.out)
+    data['wait_angles'] = WAIT_ANGLES
     (args.out/'roll_patterns.json').write_text(json.dumps(data, indent=2)+'\n')

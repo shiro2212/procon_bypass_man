@@ -59,6 +59,84 @@ class TraceTests(unittest.TestCase):
         self.assertIsNone(a["phase60"])
 
 
+class WaitTraceTests(unittest.TestCase):
+    patterns = {"line": {"jump": 2, "hold": 2, "angles": [0.] * 5}}
+    wait_angles = {"line": 8.}
+    waiting = [(0, 0, "start"), (20000, 0, "play"), (35000, 0, "wait"), (54000, 0, "wait")]
+    tail = [(65000, 1, "play"), (81000, 1, "play"), (97000, 1, "play"),
+            (99000, 0, "play"), (115000, 0, "done")]
+
+    def trace(self, rows):
+        last = 0
+        trace = "ROLL_REASON,0,line,test\n"
+        for t, b, event in rows:
+            if t == 65000:
+                trace += "ROLL_WAIT,65000,line,release,31666\n"
+            i = -1 if event in ("done", "abort") else t*60//1000000
+            trace += rec(t, t-last, i, b, event).replace("probe9", "line")
+            last = t
+        return io.StringIO(trace)
+
+    def trial(self, rows):
+        log = m.analyze(self.trace(rows), True, self.patterns, self.wait_angles)
+        self.assertEqual(log["discontinuities"], 0)
+        return log["trials"][0]
+
+    def test_released_mid_slot(self):
+        # First B shares a slot with wait. At 97 ms, elapsed index 5 still
+        # represents tail offset 1, so B is on until the next report.
+        a = self.trial(self.waiting + self.tail)
+        self.assertEqual(a["issues"], [])
+        self.assertEqual(a["reports"]["indices"], [0, 1, 2, 3, 3, 4, 5, 5])
+        self.assertEqual(a["reports"]["skipped"], [])
+        self.assertEqual((a["first_b_us"], a["b_us"]), (65000, 34000))
+        self.assertAlmostEqual(a["phase60"]["first_b_frame"]["4"], .1)
+        self.assertAlmostEqual(a["phase60"]["first_b_frame"]["5"], .9)
+        log = m.analyze(self.trace(self.waiting + self.tail))
+        self.assertEqual(log["ignored"], 2)
+        self.assertEqual(log["events"]["wait"], 2)
+        self.assertEqual(log["trials"][0]["issues"], [])
+
+    def test_limit_and_report_slip(self):
+        waiting = self.waiting + [(t, 0, "wait") for t in range(70000, 200000, 15000)]
+        for t in (200000, 208000, 218000, 233334):
+            a = self.trial(waiting + [(t, 1, "play"), (t+18000, 1, "play"),
+                                      (t+34000, 0, "play"), (t+50000, 0, "done")])
+            if t < 233334:
+                self.assertEqual(a["issues"], [])
+                self.assertEqual(a["b_us"], 34000)
+            else:
+                self.assertIn("invalid_wait", a["issues"])
+        a = self.trial(waiting + [(200000, 0, "wait"), (201000, 0, "abort")])
+        self.assertIn("invalid_wait", a["issues"])
+
+    def test_interrupted_wait(self):
+        for end in ([], [(63000, 1, "abort")]):
+            a = self.trial(self.waiting + end)
+            self.assertEqual(a["issues"], [])
+            self.assertIsNone(a["first_b_us"])
+            self.assertIsNone(a["phase60"])
+        a = self.trial(self.waiting + [(65000, 0, "done")])
+        self.assertIn("missing_b_after_wait", a["issues"])
+
+    def test_bad_wait_or_tail(self):
+        for rows, issue in [
+            (self.waiting[:1] + [(20000, 0, "wait")], "invalid_wait"),
+            (self.waiting + [(65000, 0, "play")], "invalid_wait"),
+            (self.waiting + self.tail[:1] + [(66000, 0, "wait")], "invalid_wait"),
+            (self.waiting + self.tail[:1] + [(66000, 0, "play")], "pattern_file_mismatch"),
+            (self.waiting + [(104001, 1, "play")], "playback_gap"),
+            (self.waiting + self.tail[:-1] + [(114999, 0, "done")], "short_pattern"),
+            (self.waiting + [(65000, 1, "wait")], "malformed"),
+        ]:
+            a = self.trial(rows)
+            self.assertIn(issue, a["issues"])
+            self.assertIsNone(a["phase60"])
+        log = m.analyze(self.trace(self.waiting + self.tail), False, self.patterns, {})
+        self.assertIn("wait_not_configured", log["trials"][0]["issues"])
+        self.assertEqual(m.analyze(self.trace(self.waiting[2:]))["orphan_rows"], 2)
+
+
 class TrialTests(unittest.TestCase):
     def test_prefill(self):
         log = m.analyze(io.StringIO(sample_trace()))

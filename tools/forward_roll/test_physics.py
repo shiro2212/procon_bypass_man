@@ -106,6 +106,25 @@ class Rules(unittest.TestCase):
                 x,y=(simulate(read_patterns()[k]) for k in (name,name[:-7]))
                 np.testing.assert_allclose(x['positions'],y['positions'].conj())
 
+    def test_wait_angles(self):
+        import json
+        from physics import PATTERNS
+        from wait_check import rows
+        from narrow import WAIT_ANGLES
+        doc = json.loads(PATTERNS.read_text())
+        self.assertEqual(doc["wait_angles"], WAIT_ANGLES)
+        trials = list(rows(doc))
+        self.assertEqual(len(trials), 33)
+        for tag, angle, wait, ok60, ok65, last60, speed, y in trials:
+            p = doc['patterns'][tag]
+            self.assertEqual(angle - p['angles'][p['jump']], 65)
+            self.assertEqual(last60, 16, (tag, wait))
+            if tag != "perpendicular":
+                self.assertEqual(ok65, 320, (tag, wait))
+                self.assertGreaterEqual(speed, 1.45)
+            if wait == 0:
+                self.assertEqual(y, 0)
+
     def test_line_timeline(self):
         p = read_patterns()['line']
         self.assertEqual((p['jump'], p['hold'], len(p['angles'])), (14, 2, 17))

@@ -142,7 +142,7 @@ class RollReplay
   end
 
   def last
-    @console.lines.last.chomp.split(",")
+    @console.lines.last.lines.last.chomp.split(",")
   end
 
   def warm(*keys, angle: 0, radius: 1480)
@@ -281,7 +281,7 @@ class RollReplay
     [20_000, 40_000, 60_000].each { |t| packet(t, key) }
     check("#{layer} #{key} L3 passthrough", packet(70_000, key, :thumbl) == [[key, :thumbl].sort, [1480, 0]])
     (0..steps).each do |i|
-      keys, xy = packet(80_000 + (i * 1_000_000 + 59) / 60, key, :y)
+      keys, xy = packet(80_000 + (i * 1_000_000 + 59) / 60, key, *(i.zero? ? [:y] : []))
       expected = (jump...jump + hold).cover?(i) ? [:b, key] : [key]
       event = i.zero? ? "start" : (i == steps ? "done" : "play")
       check("#{layer} #{key} #{id} frame #{i}", keys == expected && last[3] == id && last[6] == event)
@@ -366,6 +366,122 @@ class RollReplay
     @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
   end
 
+  def reject_details
+    [
+      ["直進時間不足", -> { packet(0, :l); packet(16_000, :l, :y) }],
+      ["倒し量 81.08%", -> { warm(:l); packet(50_000, :l, :y, radius: 1200) }],
+      ["方向変化が12°", -> { warm(:l); packet(50_000, :l, angle: 20); packet(58_000, :l, :y, angle: 20) }],
+      ["スニーキング固定中", -> { warm(:l); @shared["zl_sneak"] = { "locked" => true }; packet(50_000, :l, :y) }],
+      ["慣性キャンセル中", -> { packet(0, :l, radius: 0); packet(8000, :l); packet(15_000, :l, :y) }],
+      ["入力間隔 51.00ms", -> { warm(:l); packet(91_000, :l, :y) }],
+      ["時計逆行", -> { warm(:l); packet(39_000, :l, :y) }],
+      ["外部入力中", -> { warm(:l); packet(50_000, :l, :y, external: OpenStruct.new(press_buttons: [:a], unpress_buttons: [], to_binary: nil)) }],
+      ["推定速度", -> { warm(:l); packet(50_000, :l, :y) }]
+    ].each do |reason, action|
+      select(reason == "推定速度" ? "auto" : "common")
+      action.call
+      detail = @console.lines.last.lines.first
+      check(reason, last.size == 13 && last[6] == "reject" && detail.start_with?("ROLL_REASON,#{@time},#{last[3]},#{reason}"))
+    end
+    { r: "R", zr: "ZR", b: "B", home: "HOME", plus: "プラス", minus: "マイナス" }.each do |key, label|
+      select
+      warm(:l)
+      packet(50_000, :l, :y, key)
+      check("reason #{key}", @console.lines.last.include?("#{label}押下中") && last[6] == "reject")
+    end
+  end
+
+  def wait_replays(path)
+    previous = ZlForwardRoll.current
+    select("narrow", path: path)
+    @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
+    data = JSON.parse(File.read(path))
+    frames = ->(i) { 80_000 + (i * 1_000_000 + 59).div(60) }
+    { up: "line", down: "perpendicular", left: "short3" }.each do |layer, id|
+      p = data.fetch("patterns").fetch(id)
+      j, h = p.fetch_values("jump", "hold")
+      [:l, :zl].each do |key|
+        [0, 1, 5, 9, 10].each do |delay|
+          PBM::Procon.reset!
+          @console.lines.clear
+          packet(0, :zr, :zl, :minus, layer)
+          [20_000, 40_000, 60_000].each { |t| packet(t, key, angle: 90, radius: 1600) }
+          due = frames.call(j + delay)
+          press = lambda do |t|
+            down = delay == 10 || (delay.zero? ? t == frames.call(0) : t < due)
+            packet(t, key, *(down ? [:y] : []), angle: 90, radius: 1600)
+          end
+          (0...j + delay).each do |i|
+            buttons, (x, y) = press.call(frames.call(i))
+            check("no early B #{id}", buttons == [key] && last[4].to_i == i)
+            next if i < j
+            a = 90 + data.fetch("wait_angles").fetch(id)
+            check("wait #{id} #{i}", last[6] == "wait" && (Math.atan2(y, x) * 180 / Math::PI - a).abs < 0.1)
+          end
+          buttons, (x, y) = press.call(due)
+          check("jump #{id} #{delay}", buttons == [:b, key] && last[6] == "play" && last[3] == id)
+          check("B heading #{id}", (Math.atan2(y, x) * 180 / Math::PI - 90 - p["angles"][j]).abs < 0.15)
+          if delay.zero?
+            check("no tap delay", @console.lines.none? { |row| row.include?("ROLL_WAIT") })
+          else
+            reason = delay == 10 ? "limit" : "release"
+            check("metadata #{id}", @console.lines.last.start_with?("ROLL_WAIT,#{due},#{id},#{reason},#{due - frames.call(j)}\n"))
+          end
+          # Delayed tails are timed from the first B report. Taps retain the original clock.
+          time = ->(n) { delay.zero? ? frames.call(j + n) : due + (n * 1_000_000 + 59).div(60) }
+          (1..h).each do |n|
+            check("B length #{id}", press.call(time.call(n) - 1).first == [:b, key])
+          end
+          check("X return #{id}", press.call(time.call(h)) == [[key], [0, 1570]])
+          check("finish #{id}", press.call(time.call(h + 1)) == [[key], [0, 1600]] && last[6] == "done")
+          if delay == 10
+            6.times { press.call(@time + 10_000) }
+            check("Y held once #{id}", @console.lines.count { |r| r.include?(",start,") } == 1 && last[6] == "idle")
+          end
+        end
+      end
+    end
+    prepare = lambda do
+      PBM::Procon.reset!
+      @console.lines.clear
+      warm(:l)
+      (50_000..300_000).step(10_000) { |t| packet(t, :l, :y) }
+      check("in wait", last[6] == "wait")
+    end
+    prepare.call
+    check("release at arbitrary us", packet(307_123, :l).first == [:b, :l] && @console.lines.last.include?("release,23789"))
+    check("full B before boundary", packet(340_456, :l, :y).first == [:b, :l])
+    check("full B after boundary", packet(340_457, :l, :y).first == [:l])
+    check("complete", packet(357_123, :l, :y).first == [:l] && last[6] == "done")
+    prepare.call
+    [340_000, 380_000, 420_000, 449_999].each { |t| packet(t, :l, :y) }
+    check("one us before limit", last[6] == "wait" && last[5] == "0")
+    check("first report past limit", packet(455_000, :l, :y).first == [:b, :l] && @console.lines.last.include?("limit,171666"))
+    prepare.call
+    [340_000, 380_000, 420_000, 449_999].each { |t| packet(t, :l, :y) }
+    check("missed limit B window", packet(490_000, :l, :y).first == [:l] && last[6] == "abort")
+    [[], [:l, :r], [:l, :zr], [:l, :b], [:zr, :zl, :minus, :down]].each do |buttons|
+      prepare.call
+      keys = packet(310_000, *buttons, :y).first
+      check("cancel wait #{buttons}", last[6] == "abort" && keys.include?(:b) == buttons.include?(:b))
+      check("no delayed jump", !packet(320_000, :l).first.include?(:b))
+    end
+    prepare.call
+    check("wait timeout", packet(351_000, :l, :y).first == [:l] && last[6] == "abort")
+    PBM::Procon.reset!
+    begin_roll
+    packet(60_000, :l)
+    (70_000..280_000).step(10_000) { |t| packet(t, :l, :y) }
+    check("released tap cannot re-arm", packet(283_334, :l, :y).first == [:b, :l])
+    select("line", path: path, log: false)
+    warm(:l)
+    (50_000..300_000).step(10_000) { |t| packet(t, :l, :y) }
+    check("standalone silent", packet(308_000, :l).first == [:b, :l] && @console.lines.empty?)
+  ensure
+    ZlForwardRoll.current = previous
+    @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
+  end
+
   def invalid
     %w[layers methods narrow].each do |mode|
       begin
@@ -396,12 +512,14 @@ class RollReplay
     timing
     directions
     conflicts
+    reject_details
     lab_and_auto
     invalid
     select("common", log: false)
     ZlSneakReports.check!(@config.neutral_position, @config.layers.fetch(:up).zl_sneak_filter)
     path = File.join(DIR, "roll_patterns.json")
     layer_replays(path)
+    wait_replays(path)
     check("legacy layers restored", [:down, :left].none? { |layer| @config.layers.fetch(layer).zl_sneak_filter })
     patterns = JSON.parse(File.read(path)).fetch("patterns")
     patterns.each_key do |name|

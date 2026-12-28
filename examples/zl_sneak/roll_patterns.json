@@ -2112,5 +2112,10 @@
       "jump": 14,
       "hold": 2
     }
+  },
+  "wait_angles": {
+    "line": 16,
+    "perpendicular": 20,
+    "short3": 7
   }
 }

@@ -57,6 +57,11 @@ class GyroD0Summary
       return invalid
     end
 
+    if event == "gate_ready"
+      return invalid if @ready_errors || down || pitch || status != "ok" || !dy.zero? || !dz.zero? ||
+                        !@presses.empty? || !@counts["error"].between?(1, 3) || !lost.zero?
+      @ready_errors = @counts["error"]
+    end
     @drops[session] = [@drops[session], lost].max
     previous = @last[session]
     if previous
@@ -192,7 +197,7 @@ class GyroD0Summary
       expected[i + 1] = (input[i + 1] + dz).clamp(-32_768, 32_767)
     end
     @counts[:mismatch] += 1 if output != expected
-    idle = status == "ok" && !corrected && event == "idle" && input == output
+    idle = status == "ok" && !corrected && (event == "idle" || event == "gate_ready") && input == output
     sample_idle(session, read, raw, input, idle, contiguous)
   end
 
@@ -209,6 +214,8 @@ class GyroD0Summary
       press_report,
       pitch_report,
       check_report,
+      ("D2 起動時の書込失敗 #{@ready_errors} 件  復帰後の書込失敗 #{c['error'] - @ready_errors} 件" \
+       "（全体は保留。復帰後の伝達はMacの照合結果を確認）" if @ready_errors),
       ("D2 追加候補の受理  右#{@events['gate_r']}件  左#{@events['gate_l']}件（記録のみ）" if
         @events['gate_r'].positive? || @events['gate_l'].positive?),
       low_report,

@@ -139,7 +139,8 @@ module GyroD0
       dropped = @state["dropped"].to_i
       event = @result.event
       if @gate
-        event = @gate.record(@state, @result, @read_us, @ended, status == "ok", @candidate)
+        event = @gate.record(@state, @result, @read_us, @ended, status == "ok", @candidate,
+                             raw: @raw, status: status, disposition: @disposition, cause: @cause)
       end
       fields = ["D0", @session, @seq, @read_us, @ended || @clock.call, @written || -1,
               status, event, @result.dy, @result.dz, @raw.unpack1("H*"),

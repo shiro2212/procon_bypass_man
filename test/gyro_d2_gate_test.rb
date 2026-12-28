@@ -4,6 +4,7 @@
 require_relative "gyro_d0_test"
 require_relative "../examples/gyro_d2/gate"
 require "json"
+require "open3"
 
 class GateTest < D0Test
   def run
@@ -18,6 +19,7 @@ class GateTest < D0Test
       horizontal
       invalid_payloads
       interruption
+      startup
       reset
       burst
       reader.close
@@ -50,7 +52,7 @@ class GateTest < D0Test
     step(raw)
   end
 
-  def step(packet = raw([:right]), gap: 14_000, write: 1000, alter: nil, failure: false)
+  def step(packet = raw([:right]), gap: 14_000, write: 1000, alter: nil, failure: false, timeout: false)
     @now += gap
     read = @now
     packets = []
@@ -61,6 +63,7 @@ class GateTest < D0Test
       bridge.transmit(alter || packet) do |p|
         packets << p
         @now = read + write
+        raise IO::EAGAINWaitWritable if timeout
         failure ? 1 : p.size
       end
       bridge.finish
@@ -71,12 +74,114 @@ class GateTest < D0Test
     check(fields[2..6] == plain[2..6] && fields[8..-1] == plain[8..-1])
     event = fields[7]
     if event.start_with?("gate_")
-      check(plain[7] == "held" && fields.length == 16 && fields[8, 2] == %w[0 0])
+      check(plain[7] == (event == "gate_ready" ? "idle" : "held") &&
+            fields.length == 16 && fields[8, 2] == %w[0 0])
       check(fields[10][26, 72] == fields[11][26, 72])
     else
       check(event == plain[7])
     end
     event
+  end
+
+  def timed_out_idle
+    check(step(raw, timeout: true, write: 10_000) == "idle")
+    check(@log.lines.last.include?(",-1,error,idle,0,0,"))
+    check(@log.lines.last.end_with?(",1,IO::EAGAINWaitWritable,timeout\n"))
+  end
+
+  def console
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "trial")
+      script = File.expand_path("../examples/gyro_d0/record.rb", __dir__)
+      out, err, status = Open3.capture3(RbConfig.ruby, script, path, "--gate-test", stdin_data: @log.lines.join)
+      check(status.success? && err.empty? && File.read(path) == @log.lines.join)
+      out
+    end
+  end
+
+  def startup
+    reset
+    timed_out_idle
+    15.times { step(raw) }
+    timed_out_idle
+    timed_out_idle
+    49.times { |i| check(step(raw, gap: i.zero? ? 39_000 : 44_000) == "idle") }
+    check(!console.include?("次は 1/6")) # Two seconds but insufficient count.
+    @shared = JSON.parse(JSON.generate(@shared))
+    check(step(raw) == "gate_ready")
+    check(step(raw) == "idle")
+    out = console
+    check(out.include?("連続成功") && out.index("復帰確認") < out.index("次は 1/6"))
+    check(@log.lines.count { |line| line.include?(",gate_ready,") } == 1)
+    check(@log.lines.count { |line| line.include?(",error,idle,") } == 3)
+    burst
+    send_line
+    check(step == "gate_r")
+
+    reset
+    timed_out_idle
+    50.times { check(step(raw, gap: 19_000) == "idle") } # 980ms.
+    check(step(raw, gap: 19_000) == "gate_ready")
+    check(!console.include?("次は 1/6"))
+    timed_out_idle # Any further error disarms permanently.
+    80.times { check(step(raw) == "idle") }
+    burst
+    send_line
+    check(step == "held")
+
+    reset
+    4.times { timed_out_idle }
+    100.times { check(step(raw, gap: 20_000) == "idle") }
+    check(!console.include?("次は 1/6") && console.include?("受付停止"))
+    burst
+    send_line
+    check(step == "held")
+
+    reset
+    timed_out_idle
+    step(raw)
+    burst # Pressing during the recovery interval must not arm the receiver.
+    send_line
+    check(step == "held")
+    80.times { check(step(raw) == "idle") }
+    burst
+    send_line
+    check(step == "held")
+
+    reset
+    burst
+    step(raw)
+    timed_out_idle # Inside the first second, but after the first press.
+    80.times { check(step(raw) == "idle") }
+    burst
+    send_line
+    check(step == "held")
+
+    reset
+    70.times { step(raw) }
+    timed_out_idle # Outside the startup window.
+    80.times { check(step(raw) == "idle") }
+    burst
+    send_line
+    check(step == "held")
+
+    reset
+    timed_out_idle
+    20.times { step(raw) }
+    check(step(raw, gap: 51_000) == "gap")
+    80.times { check(step(raw) == "idle") }
+    burst
+    send_line
+    check(step == "held")
+
+    reset
+    timed_out_idle
+    @shared["zl_sneak_calibration"]["gyro_d0"]["dropped"] = 1
+    @plain["zl_sneak_calibration"]["gyro_d0"]["dropped"] = 1
+    80.times { check(step(raw) == "idle") }
+    burst
+    send_line
+    check(step == "held")
   end
 
   def burst(n = 6, holds = 6)

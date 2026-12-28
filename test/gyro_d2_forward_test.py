@@ -41,12 +41,12 @@ def paired(root):
         os.close(fd)
 
 
-def local(root, rows):
+def local(root, rows, check_at=17):
     argv = local_command()
     src = argv[-1].replace("stream = open_current()",f"stream = open_current({root!r})")
     src = src.replace("open_current(gate=True)",f"open_current({root!r},gate=True)")
     # Use simulated Pi time, including a final completed marker. No sleeps.
-    check = int(rows[17][4])+1500
+    check = int(rows[check_at][4])+1500
     end = int(rows[-1][4])+5000
     argv[-1] = src.replace("time.monotonic_ns()",
                             f'(({end} if prompt==b"END\\n" else {check})*1000)')
@@ -250,6 +250,147 @@ class ForwardTest(unittest.TestCase):
             link.receive=MagicMock(return_value=dict(response,**override))
             with self.assertRaises(ValueError):
                 link.gate(1,"R",1500)
+
+
+def startup(errors=1, successes=51, period=20000):
+    rows=records()
+    prefix=[rows[0].copy() for _ in range(errors+successes)]
+    for i,row in enumerate(prefix[:errors]):
+        row[5:7]=["-1","error"]
+        row[14:16]=[("IO::EAGAINWaitWritable","Errno::EAGAIN","Errno::EWOULDBLOCK")[i%3],"timeout"]
+    prefix[-1][7]="gate_ready"
+    full=prefix+rows[2:]
+    n=len(prefix)
+    for i,row in enumerate(full):
+        read=1000000+period*min(i,n-1)+13000*max(0,i-n+1)
+        row[2:5]=[str(i+1),str(read),str(read+900)]
+    return full,n
+
+
+class StartupTest(unittest.TestCase):
+    def test_cold_imu_before_first_timeout(self):
+        for event in ("imu","gap","stale"):
+            rows,n=startup(1,57)
+            rows[0][5:7],rows[6][5:7]=rows[6][5:7],rows[0][5:7]
+            rows[0][14:16],rows[6][14:16]=rows[6][14:16],rows[0][14:16]
+            rows[0][7]=event
+            data=extract(io.BytesIO(serialize(rows)),stops=True,gate=True,gate_cutoff=n)
+            self.assertEqual(data["startup_errors"],1)
+            for col,byte in ((10,5),(11,5),(11,13)):
+                old=rows[0][col]
+                raw=bytearray.fromhex(old)
+                raw[byte]^=4
+                rows[0][col]=raw.hex()
+                with self.assertRaises(ValueError):
+                    extract(io.BytesIO(serialize(rows)),stops=True,gate=True,gate_cutoff=n)
+                rows[0][col]=old
+
+    def test_gate_worker_recovered_snapshot_and_end(self):
+        rows,n=startup(2)
+        with tempfile.TemporaryDirectory() as d,paired(d) as (log,pipe,fd):
+            log.write_bytes(serialize(rows[:n]))
+            with local(d,rows,n+15) as link:
+                first=link.snapshot(True,taps=True,gate=True)
+                self.assertEqual((first["idle_errors"],first["startup_errors"]),(2,2))
+                append(log,rows[n:n+16])
+                ack=link.check_held(1)
+                self.assertTrue(ack["held"])
+                expiry=ack["reply_us"]+30000
+                self.assertTrue(link.gate(1,"L",expiry)["queued"])
+                self.assertEqual(os.read(fd,256),f'G1 {rows[n][3]} {expiry} L\n'.encode("ascii"))
+                rows[n+16][7]="gate_l"
+                append(log,rows[n+16:])
+                end=link.snapshot(False)
+                self.assertEqual((end["idle_errors"],end["startup_errors"]),(2,2))
+                self.assertEqual(end["events"][0]["gate_dir"],"L")
+
+    def test_recovery_and_live_marker(self):
+        for faults,count,step in ((1,51,20000),(2,50,21000),(3,51,50000)):
+            rows,n=startup(faults,count,step)
+            stream=io.BytesIO(serialize(rows[:n]))
+            cursor=HeldReader(stream,gate=True)
+            first=extract(stream,initial=True,stops=True,cursor=cursor,gate=True)
+            self.assertEqual(cursor.initial_sequence,n)
+            self.assertEqual(first["idle_errors"],faults)
+            self.assertEqual(first["startup_errors"],faults)
+            rows[n+16][7]="gate_r"
+            stream.seek(0,2)
+            stream.write(serialize(rows[n:n+17]))
+            now=int(rows[n+16][4])+100
+            self.assertTrue(cursor.check(1,now,lambda:now+100)["held"])
+            stream.seek(0,2)
+            stream.write(serialize(rows[n+17:]))
+            end=extract(stream,stops=True,gate=True,gate_cutoff=n)
+            self.assertEqual(end["idle_errors"],faults)
+            self.assertEqual(end["startup_errors"],faults)
+            self.assertEqual(end["events"][0]["gate_dir"],"R")
+            with self.assertRaises(ValueError):
+                extract(stream,stops=True)
+
+    def test_marker_required_and_cutoff(self):
+        rows,n=startup()
+        prefix=io.BytesIO(serialize(rows[:n-1]))
+        cursor=HeldReader(prefix,gate=True)
+        first=extract(prefix,initial=True,stops=True,gate=True,cursor=cursor)
+        self.assertNotIn("startup_errors",first)
+        self.assertEqual(first["idle_errors"],1)
+        prefix.seek(0,2)
+        prefix.write(serialize(rows[n-1:n+16]))
+        now=int(rows[n+15][4])+100
+        self.assertFalse(cursor.check(1,now,lambda:now+100)["held"])
+        self.assertTrue(cursor.invalid)
+        with self.assertRaises(ValueError):
+            extract(io.BytesIO(serialize(rows)),stops=True,gate=True,gate_cutoff=n-1)
+        rows[n-1][7]="idle"
+        self.assertNotIn("startup_errors",extract(io.BytesIO(serialize(rows)),stops=True,gate=True))
+        rows[n+16][7]="gate_r"
+        with self.assertRaises(ValueError):
+            extract(io.BytesIO(serialize(rows)),stops=True,gate=True)
+
+    def test_marker_denied(self):
+        cases=[startup(*args) for args in ((0,51),(4,51),(1,49,25000),(1,51,19999),(1,51,50001))]
+        for i,j,value in ((0,14,"unknown"),(0,15,"limit"),(3,7,"stale"),(4,7,"imu"),
+                          (6,7,"gap"),(4,12,"1"),(51,9,"1"),(0,9,"1")):
+            rows,n=startup()
+            rows[i][j]=value
+            cases.append((rows,n))
+        rows,n=startup()
+        rows[n-1].append("C01.1")
+        cases.append((rows,n))
+        rows,n=startup(1,52)
+        rows[n-2][7]="gate_ready"
+        cases.append((rows,n))
+        rows,n=startup(1,53)
+        rows[n-3][7]="gate_ready"
+        rows[n-2][5:7]=rows[0][5:7]
+        rows[n-2][14:16]=rows[0][14:16]
+        rows[n-1][7]="idle"
+        cases.append((rows,n))
+        rows,n=startup(1,103)
+        rows[0][5:7],rows[51][5:7]=rows[51][5:7],rows[0][5:7]
+        rows[0][14:16],rows[51][14:16]=rows[51][14:16],rows[0][14:16]
+        cases.append((rows,n))
+        for ix,(rows,n) in enumerate(cases):
+            for initial in (False,True):
+                stream=io.BytesIO(serialize(rows[:n] if initial else rows))
+                with self.subTest(i=ix,initial=initial), self.assertRaises(ValueError):
+                    extract(stream,initial=initial,stops=True,gate=True)
+
+    def test_new_error_after_clean_snapshot(self):
+        rows,n=startup(1,53)
+        rows[0][5:7],rows[2][5:7]=rows[2][5:7],rows[0][5:7]
+        rows[0][14:16],rows[2][14:16]=rows[2][14:16],rows[0][14:16]
+        stream=io.BytesIO(serialize(rows[:2]))
+        cursor=HeldReader(stream,gate=True)
+        clean=extract(stream,initial=True,stops=True,cursor=cursor,gate=True)
+        self.assertNotIn("startup_errors",clean)
+        stream.seek(0,2)
+        stream.write(serialize(rows[2:]))
+        self.assertFalse(cursor.check(1,9999999,lambda:9999999)["held"])
+        self.assertTrue(cursor.invalid)
+        with self.assertRaises(ValueError):
+            extract(stream,stops=True,gate=True,gate_cutoff=2)
+        self.assertEqual(extract(stream,stops=True,gate=True,gate_cutoff=n)["startup_errors"],1)
 
 
 if __name__=="__main__":

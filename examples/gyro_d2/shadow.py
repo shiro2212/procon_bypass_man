@@ -140,6 +140,13 @@ def describe(rows, data, groups, bounds, valid=None):
     lines=["D2 追加補正の要否　試験番号だけをPiへ照会。追加出力なし。"]
     if "gate_test" in data:
         lines=["D2 追加補正の要否　方向候補の伝達と受理を検査。追加出力なし。"]
+    startup = data["pi"].get("startup_errors",0)
+    if startup:
+        if (type(startup) is not int or not 1 <= startup <= 3 or startup != data["pi"]["idle_errors"]
+                or data.get("gate_test") != 1 or data.get("gate_startup") != startup):
+            raise ValueError("起動時のUSB異常の確認が不十分です。")
+        lines.append(f"起動時のUSB待ち時間切れ{startup}件。セッション全体は保留。"
+                     "1秒以上の連続成功を確認し、復帰後の伝達のみ集計。")
     errors, agree, trips, ages = [],0,[],[]
     for index,(key,target,row,event) in enumerate(zip(KEYS,PLAN,rows,data["pi"]["events"]),1):
         guess = observations.get(key)
@@ -151,7 +158,7 @@ def describe(rows, data, groups, bounds, valid=None):
         if not reason:
             if event["end"]!="timeout" or event["count"] != (12 if event["trial"]>10 else 6):
                 reason = "途中解除または件数未達"
-            elif row["sync_half_ms"]>2 or data["pi"]["idle_errors"]:
+            elif row["sync_half_ms"]>2 or data["pi"]["idle_errors"] != startup:
                 reason = "時計の幅またはUSB異常"
             elif not guess:
                 reason = "判定条件を満たさず"

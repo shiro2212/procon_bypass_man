@@ -19,7 +19,8 @@ import time
 def snapshot(log, initial):
     t = time.monotonic_ns()//1000
     result = extract(log, initial=initial, stops=stops, cursor=cursor if initial else None,
-                     gate=pipe is not None)
+                     gate=pipe is not None,
+                     gate_cutoff=cursor.initial_sequence if pipe is not None and not initial else None)
     if not initial and pipe is not None:
         pipe.verify_markers(result["events"])
     if not t-300000 <= result["last_us"] <= time.monotonic_ns()//1000:
@@ -141,13 +142,20 @@ class Link:
     def snapshot(self, initial, *, taps=False, gate=False):
         if type(gate) is not bool or (gate and (initial is not True or taps is not True)):
             raise ValueError("試験用パイプは開始時にのみ指定できます。")
+        gate_session = gate if initial else self._gate
         self._gate = False
         self._ticket = None
         self._taps = False
         begin = b"GATES\n" if gate else b"TAPS\n" if taps else b"BEGIN\n"
         self.process.stdin.write(begin if initial else b"END\n")
         data = self.receive(12)
-        if (not isinstance(data,dict) or set(data)!={"events","idle_errors","last_us"}
+        fields = {"events","idle_errors","last_us"}
+        if gate_session and isinstance(data,dict) and "startup_errors" in data:
+            n = data["startup_errors"]
+            if type(n) is not int or not 1 <= n <= 3 or n != data.get("idle_errors"):
+                raise ValueError("Piの起動時のUSB復帰記録に矛盾があります。")
+            fields.add("startup_errors")
+        if (not isinstance(data,dict) or set(data)!=fields
                 or not isinstance(data["events"],list) or len(data["events"])!=(0 if initial else 12)
                 or any(type(data[k]) is not int or data[k]<0 for k in ("last_us","idle_errors"))):
             raise ValueError("Piの試行件数または集計が不正です。")

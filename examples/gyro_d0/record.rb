@@ -13,12 +13,15 @@ end
 # A separate unprivileged consumer. Never persist unrelated PBM messages.
 STDOUT.sync = true
 gate = ARGV[1] == "--gate-test"
+require_relative "../gyro_d2/gate" if gate
 horizontal = gate || ARGV[1] == "--horizontal"
 series = GyroD0::SERIES_BY_FLAG[ARGV[1]]
 vertical = series == GyroD0::Vertical
 File.open(ARGV.fetch(0), "ab") do |log|
   log.sync = true
   announced = false
+  boot = {}
+  gate_blocked = false
   previous = nil
   prompt_at = nil
   current = nil
@@ -40,9 +43,10 @@ File.open(ARGV.fetch(0), "ab") do |log|
     log.write(line)
     fields = line.chomp.split(",", -1)
     next unless [13, 16, 17].include?(fields.length)
-    _, session, seq, read, _, _, status, event, dy, dz, raw, _, _, attempts, cause, disposition, pitch = fields
+    _, session, seq, read, _, _, status, event, dy, dz, raw, out, dropped, attempts, cause, disposition, pitch = fields
     next unless raw.match?(/\A30(?:[0-9a-fA-F]{96}|[0-9a-fA-F]{126})\z/)
     if previous != session
+      gate_blocked = true if gate && previous
       puts "[D1] セッション再開。#{series::ORDER.size}回の対応が崩れたため、集計は保留です。" if series && previous
       previous = session
       held = false
@@ -52,12 +56,29 @@ File.open(ARGV.fetch(0), "ab") do |log|
       warnings.clear
       next_warning = 0
     end
+    down = (raw[10, 2].to_i(16) & 4) != 0
+    if gate && !gate_blocked
+      unmodified = !down && dy == "0" && dz == "0" && !pitch && raw[26, 72] == out[26, 72]
+      idle = %w[idle gate_ready].include?(event) && unmodified
+      retryable = status == "error" && disposition == "timeout" && GyroD2::Gate::AGAIN.include?(cause)
+      phase = GyroD2::Gate.startup(boot, read.to_i, down, idle, status == "ok", retryable)
+      if dropped != "0" || phase == :blocked || (phase == :ready) != (event == "gate_ready")
+        gate_blocked = true
+        puts "[D2] 受付停止。十字キーを離し、試験をCtrl+Cで終了してください。"
+      elsif phase == :waiting && status == "error"
+        puts "[D2] 起動時のUSB書込失敗を記録。押さずに1秒以上の連続成功を待ちます。"
+      elsif phase == :ready
+        puts "[D2] 復帰確認。起動時の失敗は記録に残ります。水平試験の案内を待ってください。"
+      end
+    end
     if !announced && event == "idle" && status == "ok"
       puts "[D0] 受信開始。プロコンを2秒間静置してください。"
       announced = true
       prompt_at = read.to_i + 2_000_000 if series || horizontal || %w[--pitch-ab --d0-check].include?(ARGV[1])
     end
-    if prompt_at && read.to_i >= prompt_at && event == "idle" && status == "ok"
+    if prompt_at && read.to_i >= prompt_at && status == "ok" &&
+       (event == "idle" || (gate && event == "gate_ready")) &&
+       !gate_blocked && (!boot["errors"] || boot["ready"])
       if series
         prompt = vertical ? series::PROMPT : "毎回Macの合図を待ち、十字キー右だけを約0.4秒押して離します。"
         puts "[D1] #{series::TITLE}#{series::ORDER.size}回。次は #{series.label(1)}。#{prompt}"
@@ -73,7 +94,6 @@ File.open(ARGV.fetch(0), "ab") do |log|
       prompt_at = nil
     end
 
-    down = (raw[10, 2].to_i(16) & 4) != 0
     edge = down && !held
     if held && !down
       if series && current

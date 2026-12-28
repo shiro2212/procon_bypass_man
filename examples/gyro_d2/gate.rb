@@ -9,6 +9,33 @@ module GyroD2
     LINE = /\AG1 ([1-9][0-9]{0,18}) ([1-9][0-9]{0,18}) ([RL])\n\z/n.freeze
     KEY = "d2_gate"
     FAULT = "d2_gate_fault"
+    AGAIN = %w[IO::EAGAINWaitWritable Errno::EAGAIN Errno::EWOULDBLOCK].freeze
+
+    # The only recoverable condition is a bounded, unpressed startup write
+    # timeout. These rows remain errors. Both the receiver and the separate
+    # console reader require a fresh contiguous run *after* the last error.
+    def self.startup(boot, read_us, down, idle, ok, retryable)
+      boot["first"] ||= read_us
+      boot["pressed"] = true if down
+      unless ok
+        return :blocked unless retryable && idle && !boot["pressed"] && !boot["ready"] &&
+                               (0..1_000_000).cover?(read_us - boot["first"]) && boot["errors"].to_i < 3
+        boot["errors"] = boot["errors"].to_i + 1
+        boot.delete("last")
+        return :waiting
+      end
+      return :normal unless boot["errors"] && !boot["ready"]
+      return :blocked if boot["pressed"] || !idle
+      unless boot["last"] && (1..50_000).cover?(read_us - boot["last"])
+        boot["since"] = read_us
+        boot["count"] = 0
+      end
+      boot["last"] = read_us
+      boot["count"] += 1
+      return :waiting if boot["count"] < 50 || read_us - boot["since"] < 1_000_000
+      boot["ready"] = true
+      :ready
+    end
 
     def self.open(path)
       uid = ENV.fetch("SUDO_UID", "")
@@ -66,9 +93,24 @@ module GyroD2
     # Advance only after confirmed USB writes. The state is JSON-safe for
     # BlueGreen worker changes. Return a log label only for an unchanged
     # held report that actually finished inside the same validity window.
-    def record(state, result, read_us, write_us, ok, candidate)
-      state[FAULT] = true unless ok && state["dropped"].to_i.zero?
+    def record(state, result, read_us, write_us, ok, candidate,
+               raw: nil, status: nil, disposition: nil, cause: nil)
+      state[FAULT] = true unless state["dropped"].to_i.zero?
       return result.event if state[FAULT]
+      boot = state["d2_startup"] ||= {}
+      if !ok || !boot["pressed"]
+        down = raw ? (raw.getbyte(5) & GyroD0::Pulse::TRIGGER) != 0 : result.event == :start
+        idle = result.event == :idle && !down && result.dy.zero? && result.dz.zero? && !result.pitch &&
+               raw && raw.byteslice(13, 36) == result.bytes.byteslice(13, 36)
+        retryable = status == "error" && disposition == :timeout && AGAIN.include?(cause)
+        case Gate.startup(boot, read_us, down, idle, ok, retryable)
+        when :waiting then return result.event
+        when :ready then return :gate_ready
+        when :blocked
+          state[FAULT] = true
+          return result.event
+        end
+      end
       press = state[KEY]
       case result.event
       when :start

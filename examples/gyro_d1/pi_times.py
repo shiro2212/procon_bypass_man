@@ -11,6 +11,8 @@ _BAD = "Piログに欠落・形式異常・時刻の不整合があります。"
 _PRESS = "Piの押下順・解放・補正件数が水平6回×2周と一致しません。"
 _PACKET = re.compile("30[0-9a-f]+")
 _CAUSE = re.compile("[-A-Za-z0-9_:]{1,100}")
+_AGAIN = ("IO::EAGAINWaitWritable", "Errno::EAGAIN", "Errno::EWOULDBLOCK")
+_STARTUP = "Piの起動時の書込失敗または復帰記録が条件外です。"
 
 
 def _need(ok, message=_BAD):
@@ -200,6 +202,8 @@ class HeldReader:
         self.events = []
         self.session = None
         self.seq = self.offset = self.last_read = self.last_write = self.idle_errors = 0
+        self.initial_sequence = None
+        self.startup_errors = 0
         self.idle_seen = self.eligible = self.invalid = False
         self.phase = "idle"
 
@@ -215,7 +219,7 @@ class HeldReader:
                     _scan(self, initial=False, stops=True, budget=budget)
                     if self.stream.seek(0,os.SEEK_END) != self.offset:
                         continue
-                    if (not self.idle_errors and self.eligible and self.phase == "held"
+                    if (self.idle_errors == self.startup_errors and self.eligible and self.phase == "held"
                             and len(self.events) == index):
                         e = self.events[-1]
                         if e["count"] == (12 if e["trial"]>10 else 6):
@@ -230,7 +234,7 @@ class HeldReader:
                     read_us=read_us, reply_us=reply_us)
 
 
-def extract(stream, *, initial=False, stops=False, cursor=None, gate=False):
+def extract(stream, *, initial=False, stops=False, cursor=None, gate=False, gate_cutoff=None):
     """Export successful USB timestamps only. No raw input leaves the Pi.
 
     A stop can precede physical release. In stops mode, record both USB
@@ -240,19 +244,34 @@ def extract(stream, *, initial=False, stops=False, cursor=None, gate=False):
     The top-level last_us always denotes the latest controller read.
     """
     _need(not gate or stops)
+    if gate_cutoff is not None:
+        _need(gate and not initial and type(gate_cutoff) is int and gate_cutoff > 0, _STARTUP)
     if cursor is not None:
         _need(initial and stops and stream is cursor.stream and not cursor.offset and cursor.gate==gate)
     state = cursor if cursor is not None else HeldReader(stream,gate=gate)
+    state.initial_sequence = gate_cutoff
     _scan(state, initial=initial, stops=stops)
     _need(state.idle_seen and state.last_read and state.phase == "idle" and
           len(state.events) == (0 if initial else len(_ORDER)), _PRESS)
-    return dict(events=state.events.copy(), idle_errors=state.idle_errors, last_us=state.last_read)
+    if gate_cutoff is not None:
+        _need(state.seq >= gate_cutoff, _STARTUP)
+    if initial and gate:
+        state.initial_sequence = state.seq
+    result = dict(events=state.events.copy(), idle_errors=state.idle_errors, last_us=state.last_read)
+    if gate and state.startup_errors:
+        result["startup_errors"] = state.startup_errors
+    return result
 
 
 def _scan(state, *, initial, stops, budget=512*1024):
     events = state.events
     session, phase, idle_seen = state.session, state.phase, state.idle_seen
     last_read, last_write, idle_errors = state.last_read, state.last_write, state.idle_errors
+    # A recovery marker is valid only in the initial snapshot. Both that
+    # snapshot and END parse from line 1; incremental scans cannot recover.
+    first_read = 0
+    recovery_ok = state.seq == 0
+    streak = since = 0
     if events:
         e = events[-1]
         limit = 12 if e["trial"] > 10 else 6
@@ -285,6 +304,29 @@ def _scan(state, *, initial, stops, budget=512*1024):
             idle_errors += 1
 
         _need(dy == "0")
+        if state.gate and not events:
+            if seq == 1:
+                first_read = read
+            if status != "ok" or event == "gate_ready":
+                _need(not state.startup_errors and
+                      (state.initial_sequence is None or seq <= state.initial_sequence), _STARTUP)
+            # A successful cold-start IMU/gap indication before the first
+            # timeout is permitted. After it, only an idle streak can recover.
+            if down or output[5] & 4 or (idle_errors and event not in ("idle", "gate_ready")):
+                recovery_ok = False
+            if status != "ok":
+                recovery_ok = (recovery_ok and result=="timeout" and cause in _AGAIN
+                               and read-first_read <= 1000000 and idle_errors <= 3)
+                streak = 0
+            elif idle_errors and recovery_ok:
+                if not streak or read-last_read > 50000:
+                    streak, since = 0, read
+                streak += 1
+            if event == "gate_ready":
+                _need(recovery_ok and 1 <= idle_errors <= 3 and streak >= 50
+                      and read-since >= 1000000, _STARTUP)
+                state.startup_errors = idle_errors
+                event = "idle"
         if status == "ok" and event == "idle":
             idle_seen = True
         if down or phase != "idle":
@@ -327,7 +369,8 @@ def _scan(state, *, initial, stops, budget=512*1024):
                 if state.gate and event in ("gate_r","gate_l"):
                     _need(stops and down and state.eligible and _tabletop(raw,output) and
                           e["count"]==limit and "gate_dir" not in e and
-                          not idle_errors and e["stop_us"]+100000 <= read <= write <= e["read_us"]+700000
+                          idle_errors == state.startup_errors and
+                          e["stop_us"]+100000 <= read <= write <= e["read_us"]+700000
                           and write-read <= 10000, _PRESS)
                     e.update(gate_dir=event[-1].upper(),gate_read_us=read,gate_write_us=write)
                 else:

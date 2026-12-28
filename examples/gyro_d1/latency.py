@@ -217,6 +217,12 @@ def replay(folder):
             t = float(r["cue_mono_s"])
             if not math.isfinite(t) or cues.setdefault(r["trial"],t)!=t:
                 raise ValueError("合図の時刻が不正です。")
+    if "startup_errors" in data["pi"] or "gate_startup" in data:
+        n = data["pi"].get("startup_errors")
+        if (type(n) is not int or not 1 <= n <= 3 or n != data["pi"]["idle_errors"]
+                or type(data.get("gate_startup")) is not int or data["gate_startup"] != n
+                or data.get("gate_test") != 1 or "shadow_px" not in data):
+            raise ValueError("起動時のUSB異常の初回確認と終了集計が一致しません。")
     rows = analyze(groups,size[0],data,cues)
     if "shadow_px" in data:
         if size != (1920,1080):
@@ -261,6 +267,7 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
         raise ValueError("短押しと距離比較は同時に使用できません。")
     plan = target_module() if targets or shadow else None
     model = target_module("shadow") if shadow else None
+    strict_start = require_clean
     if targets or shadow:
         require_clean = True
     stops = taps or targets or shadow
@@ -268,8 +275,17 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
         first = link.snapshot(True,taps=True,gate=True)
     else:
         first = link.snapshot(True,taps=True) if stops else link.snapshot(True)
-    if first["idle_errors"]:
+    startup = first.get("startup_errors",0)
+    if "startup_errors" in first and (not gate_test or type(startup) is not int
+            or not 1 <= startup <= 3 or startup != first["idle_errors"]):
+        raise ValueError("Piの起動時のUSB復帰記録を確認できません。")
+    if startup and not strict_start:
+        tell(f"[D2] 起動時のUSB待ち時間切れ{startup}件。1秒以上の連続成功を確認。"
+             "復帰後の伝達を測定します。起動時の失敗は記録に残します。")
+    elif first["idle_errors"]:
         warning = f'Piの開始前にUSB書込失敗が{first["idle_errors"]}件。セッション全体は保留。'
+        if gate_test and not startup:
+            warning += " 起動直後の復帰を確認できません。Piも更新し、1/6の案内を待ってください。"
         if require_clean:
             raise ValueError(warning + " 映像取得と合図を中止しました。十字キーを押さず、"
                              "PiでCtrl+C後に終了集計を確認し、再測定時はMacとPiの試験を新規起動してください。")
@@ -328,7 +344,12 @@ def capture(link, folder, camera, tracker, tell, clock=time.monotonic, *,
     if shadow:
         data.update(shadow_px=list(model.PLAN),observations=observer.decisions,acks=survey.acks)
     if gate_test:
+        if (result["idle_errors"] != first["idle_errors"]
+                or result.get("startup_errors") != first.get("startup_errors")):
+            raise ValueError("試験開始後のUSB異常または復帰記録の不一致があり、判定を中止しました。")
         data.update(gate_test=1,prime=survey.prime,forward=survey.forward)
+        if startup:
+            data["gate_startup"] = startup
     return save(folder,data)
 
 
@@ -376,7 +397,7 @@ def main():
         from capture import LiveCapture
         cv2.setNumThreads(2)
         if args.gate_test:
-            print("[D2] Piで --gate-test を新規起動。2秒間静置し初回の案内を待ちます。")
+            print("[D2] Piで更新版 --gate-test を新規起動。平置きで「水平6回。次は 1/6」が出るまで待ちます。")
         else:
             print("Piで --horizontal を新規起動。2秒静置し「水平6回。次は 1/6」を待ちます。")
         if args.shadow:

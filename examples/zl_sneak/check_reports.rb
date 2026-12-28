@@ -2,7 +2,7 @@
 
 # Exercise the real PBM report path in the --check process, without starting USB.
 module ZlSneakReports
-  def self.report(center, x, *buttons)
+  def self.report(center, x, *buttons, both_axes: false)
     raw = "\x30".b + "\0".b * 63
     raw[6..8] = ProconBypassMan::AnalogStickPosition.new(x: center.x + x, y: center.y).to_binary
     operation = ProconBypassMan::Procon::UserOperation.new(raw)
@@ -10,7 +10,43 @@ module ZlSneakReports
     packet = ProconBypassMan::Domains::InboundProconBinary.new(binary: raw)
     result = ProconBypassMan::Processor.new(packet).process
     reader = ProconBypassMan::ProconReader.new(binary: result)
-    [reader.pressing.sort, reader.left_analog_stick.fetch(:x)]
+    axes = reader.left_analog_stick
+    [reader.pressing.sort, both_axes ? axes.values_at(:x, :y) : axes.fetch(:x)]
+  end
+
+  # Isolate the synthetic clock from the actual player. No USB, sleep or
+  # changes to the calibration files. 30F of full tilt reaches any GP cap.
+  def self.check_roll!(center, **options)
+    original = ZlForwardRoll.current
+    now = 0
+    player = ZlForwardRoll.new(**options.merge(clock: -> { now }, log: false))
+    ZlForwardRoll.current = player
+    id = player.name == "auto" ? "gp#{player.gp}" : player.name
+    p = JSON.parse(File.read(options.fetch(:path))).fetch("patterns").fetch(id)
+    jump = p["jump"]...(p["jump"] + p["hold"])
+    [:l, :zl].each do |key|
+      ProconBypassMan::Procon.reset!
+      30.times do |i|
+        now = i * 1_000_000 / 60
+        report(center, 1900, key)
+      end
+      p["angles"].each_with_index do |angle, i|
+        now = 500_000 + (i * 1_000_000 + 59) / 60
+        a = angle * Math::PI / 180
+        u = Direction.new(Math.cos(a), Math.sin(a))
+        r = options.fetch(:calibration).threshold(u) / ZlSneakCalibration::RATIO * p["radii"][i]
+        keys, xy = report(center, 1900, key, :thumbl, both_axes: true)
+        unless keys == (jump.cover?(i) ? [:b, key] : [key]) &&
+               Math.hypot(xy[0] - u.relative_x * r, xy[1] - u.relative_y * r) <= 0.71
+          abort "前ロールの模擬出力が異なります。#{id} / #{key} / index #{i}"
+        end
+      end
+      now += 17_000
+      abort "前ロール後の手動復帰に失敗しました。" unless report(center, 350, key, :thumbl) == [[key], 350]
+    end
+  ensure
+    ProconBypassMan::Procon.reset!
+    ZlForwardRoll.current = original
   end
 
   def self.enter_sneak!(center, options, radius, button)

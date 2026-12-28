@@ -12,7 +12,16 @@ runtime=tmp/zl_sneak
 
 die() { echo "PBM: $*" >&2; exit 1; }
 [[ $EUID != 0 ]] || die "sudo を付けずに実行してください。"
-[[ $# == 0 || ( $# == 1 && $1 == rollback ) ]] || die "usage: bash $0 [rollback]"
+branch=codex/zl-sneak-dacan
+roll_options=()
+if [[ ${1:-} == roll ]]; then
+  [[ $# == 3 && $2 =~ ^(short|short3|instant|common|fixed|auto|gp(0|3|6|10|20|29|30|57))$ &&
+     $3 =~ ^(0|3|6|10|20|29|30|57)$ ]] || die "usage: bash $0 roll PATTERN GP"
+  branch=codex/pbm-forward-roll
+  roll_options=(--roll "$2" --roll-gp "$3")
+elif [[ $# != 0 && ! ( $# == 1 && $1 == rollback ) ]]; then
+  die "usage: bash $0 [rollback | roll PATTERN GP]"
+fi
 sudo -v
 exec 9>"$HOME/.pbm-zl-deploy.lock"
 flock -n 9 || die "別の切り替えが進行中です。"
@@ -46,10 +55,10 @@ if [[ ${1:-} == rollback ]]; then
 fi
 
 [[ $ruby =~ ^/[a-zA-Z0-9/._-]+$ && -x $ruby ]] || die "Ruby 3.0.1 を確認してください。"
-[[ $(git rev-parse --abbrev-ref HEAD) == codex/zl-sneak-dacan ]] || die "ブランチを確認してください。"
+[[ $(git rev-parse --abbrev-ref HEAD) == "$branch" ]] || die "ブランチを確認してください。"
 git diff --quiet HEAD -- || die "未コミットの変更があります。"
 head=$(git rev-parse HEAD)
-[[ $head == "$(git rev-parse origin/codex/zl-sneak-dacan)" ]] || die "先に git pull --ff-only を実行してください。"
+[[ $head == "$(git rev-parse "origin/$branch")" ]] || die "先に git pull --ff-only を実行してください。"
 fragment=$(systemctl show -p FragmentPath --value "$unit")
 [[ -f $fragment ]] || die "既存の pbm.service が見つかりません。"
 if [[ -e $override || -L $override ]]; then
@@ -75,7 +84,7 @@ for file in full_tilt.json sneak_speed.json; do
   fi
 done
 sudo test -s "$release/$runtime/full_tilt.json" || die "左スティックの外周データがありません。"
-sudo "$ruby" "$release/examples/zl_sneak/app.rb" --check
+sudo "$ruby" "$release/examples/zl_sneak/app.rb" --check ${roll_options[@]+"${roll_options[@]}"}
 sudo systemctl cat "$unit" | sudo tee "$release/previous-unit.txt" >/dev/null
 if [[ -f $override ]]; then sudo cp "$override" "$release/previous.conf"; fi
 if systemctl is-active --quiet "$unit"; then sudo touch "$release/was-active"; fi
@@ -83,7 +92,7 @@ sudo tee "$release/service.conf" >/dev/null <<UNIT
 [Service]
 WorkingDirectory=$release
 ExecStart=
-ExecStart=$ruby $release/examples/zl_sneak/app.rb --run
+ExecStart=$ruby $release/examples/zl_sneak/app.rb --run${roll_options[*]:+ ${roll_options[*]}}
 KillMode=mixed
 UNIT
 

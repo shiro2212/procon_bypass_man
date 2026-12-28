@@ -3,6 +3,8 @@
 # Run the local checkout with a separate configuration, PID and log.
 require "optparse"
 trace = false
+roll_name = roll_gp = nil
+roll_log = roll_lab = false
 ENV["PBM_ZL_SNEAK_FIXED"] = "0"
 ENV.delete("PBM_ZL_HALF_MIN")
 ENV.delete("PBM_ZL_HALF_MAX")
@@ -18,6 +20,13 @@ parser = OptionParser.new do |o|
   o.on("--tune-fine", "Include the 8 intermediate directions") { actions << :fine }
   o.on("--fixed") { ENV["PBM_ZL_SNEAK_FIXED"] = "1" }
   o.on("--trace") { trace = true }
+  o.on("--roll NAME", "Forward roll on L3 with L or ZL (common, auto or pattern ID)") { |v| roll_name = v }
+  o.on("--roll-gp GP", "Swim Speed Up GP for speed estimation (default 0)") do |v|
+    abort "GP は整数で指定してください。" unless /\A[0-9]+\z/.match?(v)
+    roll_gp = v.to_i
+  end
+  o.on("--roll-lab", "Choose a pattern using D-pad left/right without holding L or ZL") { roll_lab = true }
+  o.on("--roll-log", "Nonblocking roll and report timing log to stderr") { roll_log = true }
   o.on("--full-at N", "Override directional release with a fixed radius (1360..1600)") do |value|
     unless /\A[0-9]+\z/.match?(value) && (1360..1600).cover?(value.to_i)
       abort "全倒しの判定値は1360〜1600の整数を指定してください。"
@@ -51,6 +60,12 @@ check_only = actions.first == :check
 calibrate = actions.first == :calibrate
 tuning = { tune: 8, fine: 16 }[actions.first]
 manual = ENV["PBM_ZL_SNEAK_FIXED"] == "1" || ENV["PBM_ZL_FULL_AT"]
+roll_name ||= "common" if roll_lab
+if roll_name
+  abort "--roll は --run か --check で使用し、--trace、--fixed、--full-at とは併用できません。" if calibrate || tuning || trace || manual
+elsif roll_log || roll_gp
+  abort "--roll-log と --roll-gp には --roll NAME または --roll-lab が必要です。"
+end
 if tuning && (manual || trace || ENV["PBM_ZL_SNEAK_RADIUS"] || ENV["PBM_ZL_HALF_MIN"])
   abort "--tune または --tune-fine は単独で使用してください。"
 end
@@ -111,6 +126,21 @@ if !ENV["PBM_ZL_SNEAK_RADIUS"] && (tuning || File.file?(speed_path))
   end
 end
 puts "ZL sneak 固定半径 #{ENV.fetch('PBM_ZL_SNEAK_RADIUS', '1172')}" unless tuning || speed&.active?
+if roll_name
+  require_relative "forward_roll"
+  roll_options = { path: File.join(__dir__, "roll_patterns.json"), calibration: ZlSneakCalibration.current,
+                   name: roll_name, gp: roll_gp || 0, lab: roll_lab, log: roll_log }
+  begin
+    roll = ZlForwardRoll.new(**roll_options)
+  rescue JSON::ParserError, ArgumentError, KeyError, SystemCallError => e
+    abort "[ROLL] #{e.message}"
+  end
+  ZlForwardRoll.current = roll
+  ProconBypassMan::Processor.prepend(ZlForwardRoll::Processor)
+  puts "[ROLL] #{roll.name} GP#{roll.gp} / 上レイヤーで L または ZL＋全倒し直進中に左スティック押し込み"
+  puts "[ROLL] 試し撃ち専用。LとZLを離し十字←/→で切替 #{roll.names.join(' ')}" if roll_lab
+  puts "[ROLL] stderr: ROLL,now_us,dt_us,name,index,b,event,speed,base_deg,raw_x,raw_y,out_x,out_y" if roll_log
+end
 if tuning
   require_relative "tune"
   ProconBypassMan::Processor.prepend(ZlSneakTune)
@@ -145,6 +175,10 @@ if check_only
   puts "dacan OK threshold=1100 ZR=20ms ZR+ZL=250ms / ZR+L=250ms"
   require_relative "check_reports"
   ZlSneakReports.check!(config.neutral_position, filter)
+  if roll_name
+    ZlSneakReports.check_roll!(config.neutral_position, **roll_options)
+    puts "Forward roll OK #{roll.name} / L, ZL / virtual clock"
+  end
   puts filter.options[:full_at] ? "ZL full speed OK" : "ZL fixed sneak OK"
 else
   ProconBypassMan.run(setting_path: settings)

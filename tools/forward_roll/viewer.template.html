@@ -1,0 +1,574 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>前イカロールの軌跡比較 | PBM Motion Study 04</title>
+<style>
+:root{color-scheme:light;--ink:#162539;--muted:#576b7c;--line:#dbe3e9;--green:#006d61;--pale:#e2f6f0;--navy:#122137;--mono:"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5f7;color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1380px;margin:auto;padding:24px clamp(14px,3vw,44px) 34px}
+h1,h2,h3,p,dl,dd{margin:0}
+h1{font-size:clamp(23px,2.2vw,32px);letter-spacing:.025em;line-height:1.35}
+h2{font-size:17px;letter-spacing:.015em}
+header,.line,.transport,.labels,.directions,.readout,nav{display:flex;align-items:center;gap:10px}
+header,.line,.readout{justify-content:space-between}
+header{margin-bottom:17px}
+.eyebrow{font:700 11px/1.7 var(--mono);color:var(--green);letter-spacing:.14em;margin-bottom:4px}
+.tag{font-weight:700;font-size:12px;white-space:nowrap;background:#fff2d7;color:#805017;padding:4px 10px;border-radius:7px}
+.note,small,dt,label,summary{color:var(--muted);font-size:12px}
+.note{line-height:1.75}
+button,select,input{font:inherit;color:inherit;accent-color:var(--green)}
+button,select,input[type=number]{background:white;border:1px solid #cbd7df;border-radius:8px;height:36px;font-weight:600;padding:0 10px;cursor:pointer}
+input[type=number]{cursor:text}
+button:hover,select:hover,summary:hover{color:var(--green);border-color:var(--green)}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid #2683d3;outline-offset:2px}
+select{max-width:100%}
+.card{background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 3px 8px #142c4304;min-width:0;overflow:hidden}
+#setup,section.card{padding:15px 18px}
+.fields{display:grid;grid-template-columns:1.2fr 1fr 1.05fr 1.35fr 1.55fr;gap:12px}
+label{font-weight:600;display:block;min-width:0}
+label select,label input{display:block;margin-top:4px;width:100%;font-size:14px;color:var(--ink)}
+summary{cursor:pointer;font-weight:600}
+#setup details{margin-top:12px}
+#setup details .fields{margin-top:10px;grid-template-columns:repeat(6,1fr)}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) 315px;gap:14px;margin:14px 0}
+.map{background:var(--navy);color:white;padding:16px 18px 12px}
+.map small{color:#b3c4db}#zoom{height:28px;border-color:#59718e;background:#21344e;color:#f0f6ff;font-size:12px;padding:0 8px}#zoom[aria-pressed=true]{color:#122137;background:#a8eee3}
+#legend{display:flex;flex-wrap:wrap;gap:5px 12px;margin:10px 0 5px}
+#legend button{display:flex;gap:6px;align-items:center;border:none;height:26px;border-radius:6px;padding:0 6px;font-size:12px;color:#c8d3e2;background:transparent;}
+#legend button[aria-pressed=true],#legend button:hover{color:white;background:#30435f}
+i{display:inline-block;background:var(--color);width:15px;height:3px;border-radius:2px;vertical-align:middle}
+#plot{width:100%;height:clamp(246px,22vw,320px);display:block;cursor:crosshair}
+#plot text,#compass text,#strip text{font:11px var(--mono)}
+#plot text{fill:#aebfd4}
+#plot .axis{stroke:#73869d;stroke-dasharray:4 4}
+.map .line:last-child{flex-wrap:wrap;gap:2px 10px}
+.transport{padding:14px 18px;flex-wrap:wrap}
+.transport nav{gap:6px}
+#play{background:var(--green);color:#fff;border-color:var(--green);min-width:68px}
+#seek{flex:1;min-width:90px;accent-color:#058375;cursor:pointer}
+.counter{font:600 14px var(--mono)}
+#strip{display:block;width:100%;height:68px;cursor:pointer}
+.stripWrap{padding:0 18px 12px}
+aside.card{display:flex;flex-direction:column;padding:17px 18px;gap:12px}
+#summary{font-weight:700;font-size:14px}
+#atB{padding:9px 10px;background:#f2f6f8;border-radius:9px;font-size:12px}
+#atB.good{color:#005c4f;background:var(--pale)}
+#atB.bad{color:#8d3a22;background:#fff0e8}
+.directions{gap:7px}
+#compass{width:45%;max-width:154px;flex-shrink:0;display:block}
+.vectors{flex:1}
+.vectors div{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;white-space:nowrap}
+.vectors b,td{font-family:var(--mono)}
+.vectors b{font-size:13px}
+.vectors i{width:9px;margin-right:4px}
+dl{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px}
+dl div{border-top:1px solid var(--line);padding-top:8px}
+dd{font-size:20px;font-weight:700}
+dd small{font-weight:500}
+#graceAlert{color:var(--muted);font-size:12px}
+#graceAlert.warn{color:#9a3c19}
+#export{font-size:13px}
+.scroll{overflow-x:auto;overscroll-behavior-x:contain;margin:8px -8px}
+table{border-collapse:collapse;white-space:nowrap;width:100%;font-size:13px;text-align:right}
+th,td{padding:9px 8px;border-bottom:1px solid var(--line);font-weight:500}
+th{font-size:12px;color:var(--muted)}
+th:first-child,td:first-child{text-align:left}
+td:first-child,td:nth-child(2){font-family:inherit}
+td:first-child{display:flex;align-items:center;gap:6px}
+td input{width:16px;height:16px;cursor:pointer}
+td button{height:26px;border:0;padding:0;background:transparent}
+tr.active{background:#edf8f5}
+tr.off{opacity:.63}
+td.pass{color:#006658;font-weight:700}
+td.fail{color:#9e4021}
+.notes{margin-top:15px;padding:0 4px}
+.notes summary{font-size:14px}
+.notes p{font-size:13px;line-height:1.85;color:var(--muted);margin-top:8px}
+@media(max-width:1040px){.stage{grid-template-columns:minmax(0,1fr) 295px}.transport{gap:8px;padding:12px}.transport button,.transport select{padding:0 7px}.fields{grid-template-columns:repeat(6,1fr)}.fields label{grid-column:span 2}.fields label:nth-child(n+4){grid-column:span 3}#setup details label{grid-column:span 2}}
+@media(max-width:850px){.stage{grid-template-columns:1fr}aside.card{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:10px 24px}aside .line,aside .note{grid-column:1/-1}.directions{grid-column:1;grid-row:3}dl{grid-column:2;grid-row:2/4}}
+@media(max-width:610px){main{padding:16px 10px 26px}header{align-items:flex-end;gap:6px}header nav{flex-direction:column;gap:5px}header button{font-size:12px;height:29px}.tag{font-size:11px}.eyebrow{font-size:10px}#setup,section.card,.map,aside.card{padding:12px}.fields,#setup details .fields{grid-template-columns:1fr 1fr;gap:9px}.fields label,.fields label:nth-child(n+4),#setup details label{grid-column:span 1}#setup>.fields label:last-child{grid-column:1/-1}label select,label input{font-size:13px;padding:0 6px}.map .line:first-child{flex-wrap:wrap;gap:3px}#legend{gap:2px 4px}#plot{height:237px}#seek{order:4;flex-basis:100%}.transport{justify-content:space-between;gap:8px 3px}.transport nav{gap:3px}.transport button,.transport select{font-size:13px;padding:0 6px}.counter{font-size:13px}.stripWrap{padding:0 12px 12px}aside.card{display:flex;align-items:stretch}#compass{width:42%;max-width:140px}.directions{justify-content:center;gap:16px}.vectors{max-width:180px}dl{grid-template-columns:repeat(3,1fr);gap:7px}dd{font-size:17px}dd small{font-size:10px}.line h2{font-size:16px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div><div class="eyebrow">PBM &nbsp; / &nbsp; MOTION STUDY &nbsp; 04</div><h1>前イカロールの軌跡比較</h1></div>
+ <nav><span class="tag">実機未検証</span><button id="reset">初期設定</button></nav>
+</header>
+<form id="setup" class="card">
+ <div class="fields">
+  <label>竹乙・イカ速 GP<select id="gear"></select></label>
+  <label>初速（DU/F）<select id="speed"><option value="max">最高速</option><option value="ninety">最高速の90%</option><option>1.800</option><option>1.600</option><option>1.500</option><option>1.450</option><option>1.440</option><option>1.400</option><option value="manual">手動指定</option></select></label>
+  <label>旋回モデル<select id="physics"><option value="add">加算式</option><option value="follow" selected>追従式</option></select></label>
+  <label>判定で参照する方向<select id="ref"><option value="current">B直前</option><option value="last" selected>最後の適格速度</option><option value="peak">窓内の最高速</option><option value="mean">窓内の平均</option><option value="same">同一時点で両立</option></select></label>
+  <label>比較する入力列<select id="pattern"></select></label>
+ </div>
+ <details id="more"><summary>速度猶予・入力履歴・送信周期・空中の仮定</summary>
+  <div class="fields">
+   <label>猶予上限（F）<input type="number" id="grace" min="0" max="30" value="10"></label>
+   <label>方向を遡る幅（F）<input type="number" id="windowF" min="0" max="30" value="10"></label>
+   <label>猶予の更新<select id="refresh"><option value="yes">毎回更新</option><option value="no">初回のみ</option></select></label>
+   <label>準備のずれ（F）<select id="offset"><option>-2</option><option>-1</option><option selected>0</option><option>1</option><option>2</option></select></label>
+   <label>必要角度（°）<input type="number" id="limit" min="0" max="180" value="60"></label>
+   <label>手動初速（DU/F）<input type="number" id="v0" min="0" max="2.4" step="0.001" value="1.450"></label>
+   <label>前歴を補完（F）<input type="number" id="prefill" min="0" max="30" value="0"></label>
+   <label>周期を適用<select id="sampling"><option value="legacy">旧PBMのみ</option><option value="all">全ての再生列</option></select></label>
+   <label>送信周期（ms）<input type="number" id="cycle" min="1" max="60" step="0.01" value="8"></label>
+   <label>初回読取（ms）<input type="number" id="phase" min="0" max="16.66" step="0.01" value="0"></label>
+   <label>空中の長さ（F）<input type="number" id="duration" min="1" max="35" value="22"></label>
+   <label>空中加速度（DU/F²）<input type="number" id="airAcc" min="0" max="1" step="0.01" value="0.20"></label>
+   <label>離陸速度の仮定<select id="launch"><option value="scaled">最高速×半径</option><option value="full">常に最高速</option></select></label>
+  </div>
+  <p class="note">猶予は上限を含みます。0で直前のみ、9で10F目を除外。手動初速は選んだギアの最高速まで。「全ての再生列」は旧PBMと時間制御の入力列に同じ送信周期を適用。毎F直角の理想値は常に同期とします。</p>
+ </details>
+</form>
+<div class="stage">
+ <article class="card">
+  <div class="map">
+   <div class="line"><h2>移動軌跡</h2><small>上が左 ＋Y　／　右が前 ＋X</small><button id="zoom" aria-pressed="false">横ずれを拡大</button></div>
+   <nav id="legend" aria-label="詳しく見る方式"></nav>
+   <svg id="plot" role="img" aria-label="各方式の移動軌跡"></svg>
+   <div class="line"><small>● 現在位置　◇ B直前　○ 仮の着地</small><small>薄線はこの先の予測・単位 DU</small></div>
+  </div>
+  <div class="transport">
+   <nav aria-label="再生操作">
+    <button id="play">再生</button><button id="back" title="1F戻る">−1F</button><button id="next" title="1F進む">＋1F</button><button id="jump" title="B入力フレームへ">Bへ</button>
+   </nav>
+   <input type="range" id="seek" min="0" max="60" value="0" aria-label="フレーム">
+   <span class="counter" id="clock"></span>
+   <select id="rate" aria-label="再生速度"><option value="0.05">0.05×</option><option value="0.1">0.1×</option><option value="0.25" selected>0.25×</option><option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option></select>
+  </div>
+  <div class="stripWrap">
+   <div class="line"><small>各Fの入力角　＋左 / −右</small><small>橙帯は B を保持</small></div>
+   <svg id="strip" role="img" aria-label="各フレームの入力角を示す棒グラフ"></svg>
+  </div>
+ </article>
+ <aside class="card">
+  <div class="line"><h2 id="focusName"></h2><span class="counter" id="focusF"></span></div>
+  <div id="atB"><div id="summary"></div><div id="detail"></div></div>
+  <div class="directions">
+   <svg id="compass" viewBox="0 0 136 136" role="img" aria-label="入力方向・直前の慣性・判定方向"></svg>
+   <div class="vectors">
+    <div><span><i style="--color:#00776b"></i>入力角</span><b id="aIn"></b></div>
+    <div><span><i style="--color:#3467bc"></i>慣性</span><b id="aVel"></b></div>
+    <div><span><i style="--color:#ac5914"></i>参照</span><b id="aRef"></b></div>
+    <div><span>入力半径</span><b id="radius"></b></div>
+    <div><span>ボタン</span><b id="key"></b></div>
+   </div>
+  </div>
+  <dl>
+   <div><dt>直前の速さ</dt><dd id="velocity"></dd></div>
+   <div><dt>入力と参照の差</dt><dd id="delta"></dd></div>
+   <div><dt>猶予の残り</dt><dd id="left"></dd></div>
+   <div><dt>累積移動距離</dt><dd id="distance"></dd></div>
+   <div><dt>前進 X</dt><dd id="forward"></dd></div>
+   <div><dt>横移動 Y</dt><dd id="side"></dd></div>
+  </dl>
+  <div class="note"><div id="graceAlert"></div>角度・速さ・猶予は入力直前、座標・距離はそのFの移動後。空中の軌跡と着地は仮定です。</div>
+ </aside>
+</div>
+<section class="card">
+ <div class="line"><h2>各方式の予測値</h2><button id="export">全FをCSV保存</button></div>
+ <p class="note">方式名で詳細を切り替え、チェックで軌跡を表示。前進差は通常のイカダッシュとの差です。</p>
+ <div class="scroll"><table>
+  <thead><tr><th>表示 / 方式</th><th>判定</th><th>B入力</th><th>角度差</th><th>直前速さ</th><th>60F 前進</th><th>前進差</th><th>最大 |Y|</th><th>着地 Y</th><th>着地速さ</th></tr></thead>
+  <tbody id="scores"></tbody>
+ </table></div>
+ <p class="note">位置は DU、速さは DU/F。着地は成立時のみ表示します。条件不足のときは地上移動を続けた場合の試算です。通常ジャンプの軌道は含みません。</p>
+</section>
+<details class="notes">
+ <summary>判定の読み方と計算の前提</summary>
+ <p>竹乙・イカニンジャなし、平地の自インク上でカメラを固定し、初回の床ロールを試算します。0Fが入力前で1F目が最初の入力です。Bが18F目なら17Fの準備後、約283msでBを入力します。アーマー開始とゲーム側の遅延は未計測です。</p>
+ <p>速度が1.45 DU/F以上なら適格とし、既定では最後の適格時点を毎回更新します。「初回のみ」では最初の連続した適格区間と現在の速度だけを候補にします。「前歴を補完」を指定すると、その数のサンプルを初速のまま直進していたと仮定して履歴に加えます。既定は0です。猶予は直前の速度サンプルから数え、角度の参照は直前・最後の適格・窓内の最高速（同率なら最新）・平均ベクトル・同一時点での両立を切り替えられます。窓は直前と指定F前の両端を含みます。同一時点方式は両方の窓内で速度も満たすサンプルに限定し、最も角度差の大きいものを表示します。</p>
+ <p>入力半径が0.15未満なら中立とし、毎F 0.1 DU/F減速します。加算式は入力方向に0.1×半径を加えて最高速で制限。追従式は入力方向の最高速×半径を目標に、毎F最大0.1 DU/Fだけ速度ベクトルを近づけます。直前または参照ベクトルの速さが0.05 DU/F未満のときは方向不定として不成立にします。</p>
+ <p>既定では成立時にB入力を含む22Fを仮の空中区間とし、最初はB方向へ最高速×半径で飛び、その後は入力目標に毎F最大0.20 DU/Fで追従すると仮定します。入力列の後は前方へ全倒しを想定。成立は選んだ仮説の計算結果です。実機での成功率や着地保証は表しません。</p>
+ <p>毎F直角の理想値は実速度の向きに毎F 90°を加え、準備時間とB以降は事前計算列と同じです。旧PBMは＋90°を11回、その後−30°＋Bを2回送信。初回読取から1/60秒間隔で直近の送信を標本化しています。既定ではその他の方式は各入力が想定どおり1Fずつ読まれた場合です。「全ての再生列」では各読取時点で直近の送信時刻から入力列の添字を求めます。送信間隔は一定で、処理の遅れや欠落は含みません。「猶予試験」の名はGP0の最高速から開始した場合の経過Fです。「準備のずれ」は旧PBM以外で準備列の末尾を削るか、最後の準備角を繰り返します。準備がなく遅れる場合は0°です。</p>
+ <p>画面の余白にフォーカスがあるとき、スペースで再生・停止、左右キーで1Fずつ移動できます。軌跡上を選ぶと、選択中の方式で近い位置のFに移動します。</p>
+</details>
+</main>
+<script>
+(function(){
+"use strict";
+const data=__PATTERNS__;
+const patterns=data.patterns, gear={0:2.016,3:2.053,6:2.088,10:2.132,20:2.228,29:2.296,30:2.303,57:2.400};
+const $=id=>document.getElementById(id), RAD=Math.PI/180, EPS=1e-10, N=60, AIR=22;
+const fmt=(v,k=2)=>Number.isFinite(v)?v.toFixed(k):"—", deg=v=>v==null?"—":fmt(v,1)+"°";
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const wrap=a=>a>=-180&&a<=180?a:((a+180)%360+360)%360-180;
+const labels={short3:"短時間・Bを3F保持",short56:"独立・短時間（旧）",fixed56:"固定角・比較用",grace_fast:"猶予活用・短時間",instant:"即時・半径に余裕",common:"独立・共通",free:"角度制限なし",low:"低速用",mid:"中速用",grace:"猶予活用",previous:"前回の候補",snap:"即時B",short:"独立・短時間",fixed:"固定角",perpendicular:"直角・事前列"};
+function title(id){
+ if(labels[id])return labels[id];
+ if(id.endsWith("_mirror"))return title(id.slice(0,-7))+"（鏡像）";
+ if(/^neutral\d+$/.test(id))return "中立 "+id.slice(7)+"F";
+ if(/^ref_[abc]$/.test(id))return "参照試験 "+id.slice(-1).toUpperCase();
+ if(id==="refresh")return "猶予再更新";
+ if(/^angle\d+$/.test(id))return "角度試験 "+id.slice(5)+"°";
+ if(/^gp\d+$/.test(id))return "GP"+id.slice(2)+" 専用";
+ if(/^probe\d+$/.test(id))return "猶予試験 "+id.slice(5)+"F";
+ return id;
+}
+function options(select,values,initial){
+ for(const [key,label] of values){
+  const option=document.createElement("option");
+  option.value=key;option.textContent=label;option.defaultSelected=String(key)===initial;
+  select.add(option);
+ }
+ select.value=initial;
+}
+options($("gear"),Object.entries(gear).map(([g,v])=>[g,"GP"+g+"　"+fmt(v,3)]),"0");
+options($("pattern"),Object.keys(patterns).map(id=>[id,title(id)===id?id:title(id)+" · "+id]),"short3");
+function settings(){
+ for(const e of document.querySelectorAll("#setup input")){
+  let v=clamp(e.value===""?+e.defaultValue:+e.value,+e.min,+e.max);
+  e.value=e.step?+v.toFixed(3):Math.round(v);
+ }
+ const cap=gear[$("gear").value], start=$("speed").value;
+ return {cap,start:start==="max"?cap:start==="ninety" ? .90*cap : Math.min(cap,start==="manual"?+$("v0").value:+start),
+  ref:$("ref").value,follow:$("physics").value==="follow",grace:+$("grace").value,
+  window:+$("windowF").value,limit:+$("limit").value,refresh:$("refresh").value==="yes",
+  offset:+$("offset").value,prefill:+$("prefill").value,sampleAll:$("sampling").value==="all",
+  duration:+$("duration").value,airAcc:+$("airAcc").value,full:$("launch").value==="full",period:+$("cycle").value,phase:+$("phase").value};
+}
+
+// Velocity samples include v0. State k is just before the next game input.
+function vector(x,y){
+ const speed=Math.hypot(x,y);
+ return {x,y,speed,angle:speed<.05?null:Math.atan2(y,x)/RAD};
+}
+function judge(history,input,c){
+ const k=history.length-1,v=history[k],first=Math.max(0,k-c.window);
+ let last=null,peak=first,ax=0,ay=0,same=null,best=-1;
+ for(let i=0;i<=k;i++){
+  const u=history[i];
+  const qualified=u.speed>=1.45-EPS && (c.refresh||last===null||last===i-1||i===k);
+  if(qualified)last=i;
+  if(i<first)continue;
+  ax+=u.x;ay+=u.y;
+  if(u.speed>=history[peak].speed-EPS)peak=i;
+  if(qualified&&k-i<=c.grace){
+   const gap=Math.abs(wrap(u.angle-input.a));
+   if(gap>=best-EPS){best=gap;same=i}
+  }
+ }
+ const ref={current:v,last:history[last],peak:history[peak],mean:vector(ax/(k-first+1),ay/(k-first+1)),same:history[same]}[c.ref];
+ const ra=ref?ref.angle:null, age=last==null?null:k-last;
+ const gap=ra==null||input.r<.15-EPS?null:Math.abs(wrap(ra-input.a));
+ let reason="";
+ if(age===null)reason="速度未到達";
+ else if(age>c.grace)reason="猶予切れ";
+ else if(v.angle===null)reason="慣性が不定";
+ else if(input.r<.15-EPS)reason="中立入力";
+ else if(ra===null)reason="参照方向なし";
+ else if(gap<c.limit-EPS)reason="角度不足";
+ return {age,gap,ra,reason,ok:!reason};
+}
+function advance(v,u,c,air,launch){
+ const r=u.r<.15-EPS?0:u.r, ux=r*Math.cos(u.a*RAD),uy=r*Math.sin(u.a*RAD);
+ if(launch){const speed=c.cap/(c.full?r:1);return vector(speed*ux,speed*uy)}
+ if(c.follow||air||!r){
+  const dx=c.cap*ux-v.x,dy=c.cap*uy-v.y;
+  const ratio=Math.min(1,(air ? (c.airAcc??.2) : .1)/Math.max(EPS,Math.hypot(dx,dy)));
+  return vector(v.x+dx*ratio,v.y+dy*ratio);
+ }
+ const x=v.x+.1*ux,y=v.y+.1*uy,s=Math.min(1,c.cap/Math.max(EPS,Math.hypot(x,y)));
+ return vector(x*s,y*s);
+}
+function command(mode,p,k,c,v){
+ if(mode==="old"){
+  const report=Math.floor((k*1000/60+c.phase+EPS)/c.period);
+  return {a:report<11?90:report<13?-30:0,r:1,b:report>=11&&report<13};
+ }
+ if(!p)return {a:0,r:1,b:false};
+ if(c.sampleAll&&mode!=="ideal"){
+  const report=Math.floor((k*1000/60+c.phase+EPS)/c.period);
+  k=Math.floor(report*c.period*.06+EPS);
+ }
+ const j=Math.max(0,p.jump+c.offset);
+ if(k<j&&mode==="ideal")return {a:wrap(Math.atan2(v.y,v.x)/RAD+90),r:1,b:false};
+ const i=k<j?Math.min(k,p.jump-1):p.jump+k-j;
+ return {a:wrap(p.angles[i]??0),r:p.radii[i]??1,b:k>=j&&k<j+p.hold};
+}
+function trace(mode,p,c){
+ let v=vector(c.start,0),x=0,y=0,distance=0,jump=null,land=null;
+ const history=Array(1+(c.prefill||0)).fill(v),pre={a:0,r:1,b:false};
+ const frames=[{f:0,x,y,distance,v,out:v,u:pre,test:judge(history,pre,c)}];
+ for(let k=0;k<Math.max(N,land||0);k++){
+  const f=k+1,u=command(mode,p,k,c,v),test=judge(history,u,c);
+  if(u.b&&jump===null){
+   jump=f;
+   if(test.ok)land=f+(c.duration??AIR)-1;
+  }
+  const air=land!==null&&f<=land;
+  const out=advance(v,u,c,air,air&&f===jump);
+  x+=out.x;y+=out.y;distance+=out.speed;
+  frames.push({f,x,y,distance,u,v,out,test,air});
+  history.push(out);v=out;
+ }
+ return {frames,jump,land,peak:Math.max(...frames.slice(0,N+1).map(h=>Math.abs(h.y)))};
+}
+
+const tracks=[
+ ["dash","イカダッシュ","#b3c6dd"],["old","旧PBM","#ffac6d"],
+ ["fixed","固定角","#fc8fb8"],["ideal","毎F直角・理想","#79bcff"],
+ ["perpendicular","直角・事前列","#f79191"],["previous","前回の候補","#c5a7ff"],
+ ["common","独立・共通","#ffe991"],["free","角度制限なし","#82c894"],
+ ["instant","即時・半径に余裕","#f3abf8"],["short","短時間・Bを2F保持","#6fbfee"],["short3","短時間・Bを3F保持","#54efd0"],["pick","比較列","#fcfd9f"]
+];
+let focus="short3",hidden=new Set(["common","perpendicular","short","free"]),series,config,at=0;
+let raf=null,playing=false,projection=null,zoom=false;
+function calculate(){
+ config=settings();
+ series={};
+ for(const [key,name,color] of tracks){
+  const id=key==="pick"?$("pattern").value:key==="ideal"?"perpendicular":key;
+  if(key==="pick"&&tracks.some(t=>t[0]===id))continue;
+  const p=(key==="dash"||key==="old")?null:patterns[id];
+  const label=key==="pick"?title(id):name;
+  series[key]={key,color,label,id,...trace(key,p,config)};
+ }
+}
+function status(s){
+ if(s.key==="dash")return "直進";
+ if(s.jump==null)return "B未読取";
+ return s.land===null?"条件不足":"成立";
+}
+function select(key){
+ pause();
+ focus=key;hidden.delete(key);paint();
+}
+function table(){
+ const rows=$("scores"),nav=$("legend");
+ rows.replaceChildren();nav.replaceChildren();
+ for(const s of Object.values(series)){
+  const active=s.key===focus,visible=!hidden.has(s.key),j=s.frames[s.jump],land=s.frames[s.land];
+  const tr=document.createElement("tr");
+  tr.title=s.key==="ideal"?"理想直角・準備の長さは perpendicular":s.id;
+  if(active)tr.className="active";
+  if(!visible)tr.className="off";
+  const td=tr.insertCell();
+  const check=document.createElement("input");
+  check.type="checkbox";check.checked=visible;check.setAttribute("aria-label",s.label+"を表示");
+  check.onchange=()=>{
+   if(check.checked)hidden.delete(s.key);else hidden.add(s.key);
+   if(Object.keys(series).every(k=>hidden.has(k)))hidden.delete(s.key);
+   if(hidden.has(focus))focus=Object.keys(series).find(k=>!hidden.has(k));
+   paint();
+  };
+  td.append(check);
+  const button=document.createElement("button");
+  button.textContent=s.label;button.setAttribute("aria-pressed",active);button.onclick=()=>select(s.key);
+  td.append(button);
+  if(visible){
+   const tab=button.cloneNode(true),mark=document.createElement("i");
+   mark.style.setProperty("--color",s.color);tab.prepend(mark);
+   tab.onclick=button.onclick;nav.append(tab);
+  }
+  const badge=tr.insertCell();badge.textContent=status(s);
+  badge.className=s.land!==null?"pass":s.key!=="dash"?"fail":"";
+  const x=s.frames[N].x;
+  for(const val of [j?j.f+"F":"—",j?deg(j.test.gap):"—",j?fmt(j.v.speed,3):"—",fmt(x),
+          fmt(x-series.dash.frames[N].x),fmt(s.peak),land?fmt(land.y):"—",land?fmt(land.out.speed,3):"—"]){
+   tr.insertCell().textContent=val;
+  }
+  rows.append(tr);
+ }
+}
+function line(x,y,a,b,style){
+ return '<path d="M'+x+' '+y+' L'+a+' '+b+'" '+style+'/>';
+}
+function label(x,y,s,anchor="middle"){
+ return '<text x="'+x+'" y="'+y+'" text-anchor="'+anchor+'">'+s+'</text>';
+}
+function circle(x,y,r,attr){
+ return '<circle cx="'+x+'" cy="'+y+'" r="'+r+'" '+attr+'/>';
+}
+function chart(){
+ const svg=$("plot"),w=Math.max(120,svg.clientWidth||680),h=Math.max(90,svg.clientHeight||284);
+ svg.setAttribute("viewBox","0 0 "+w+" "+h);
+ const visible=Object.values(series).filter(s=>!hidden.has(s.key)).sort((a,b)=>Number(a.key===focus)-Number(b.key===focus));
+ const all=visible.flatMap(s=>s.frames.slice(0,N+1));
+ const minX=Math.min(...all.map(f=>f.x)),maxX=Math.max(...all.map(f=>f.x));
+ const minY=Math.min(...all.map(f=>f.y)),maxY=Math.max(...all.map(f=>f.y));
+ const scale=Math.min((w-64)/Math.max(20,maxX-minX),(h-54)/Math.max(20,maxY-minY));
+ const magnify=zoom?Math.max(1,Math.floor(10*Math.min(8,(h-54)/Math.max(8,maxY-minY)/scale))/10):1;
+ const sy=scale*magnify;
+ $("zoom").textContent=zoom?"横ずれ ×"+fmt(magnify,1)+"・戻す":"横ずれを拡大";
+ $("zoom").setAttribute("aria-pressed",zoom);
+ const X=x=>w/2+(x-(maxX+minX)/2)*scale+6,Y=y=>h/2-(y-(maxY+minY)/2)*sy-4;
+ const step=[2,5,10,20,25,50,100].find(d=>d*scale>31)||200;
+ let g="";
+ for(let i=Math.ceil((minX+(30-X(minX))/scale)/step);X(i*step)<w-8;i++){
+  const x=X(i*step);
+  g+=line(x,6,x,h-22,'stroke="#2b3c54"')+label(x,h-5,i*step);
+ }
+ const dy=[1,2,5,10,20,25,50,100].find(d=>d*sy>28)||200;
+ for(let j=Math.ceil((minY+(Y(minY)-h+22)/sy)/dy);Y(j*dy)>6;j++){
+  const y=Y(j*dy);
+  g+=line(31,y,w-7,y,j===0?'class="axis"':'stroke="#2b3c54"')+label(25,y+4,j*dy,"end");
+ }
+ for(const s of visible){
+  s.points=s.frames.slice(0,N+1).map(f=>fmt(X(f.x))+","+fmt(Y(f.y)));
+  const attr=' stroke="'+s.color+'" stroke-width="'+(s.key===focus?3:1.7)+'" stroke-linecap="round" stroke-linejoin="round" fill="none"'+(s.key==="dash"?' stroke-dasharray="6 5"':'');
+  s.stroke=attr;
+  g+='<polyline points="'+s.points.join(" ")+'"'+attr+' opacity="'+(s.key===focus ? .55 : .32)+'"/>';
+ }
+ const s=series[focus],b=s.jump!==null?s.frames[s.jump-1]:null,t=s.land<=N?s.frames[s.land]:null;
+ let flags="";
+ if(b)flags+='<rect x="-5" y="-5" width="10" height="10" transform="translate('+X(b.x)+' '+Y(b.y)+') rotate(45)" fill="#122137" stroke="'+s.color+'" stroke-width="2"/>';
+ if(t)flags+=circle(X(t.x),Y(t.y),6,'stroke="'+s.color+'" stroke-width="2" fill="#122137"');
+ svg.innerHTML=g+'<g id="progress"></g>'+flags+'<g id="positions"></g>';
+ projection={X,Y,visible};
+ const strip=$("strip"),sw=Math.max(120,strip.clientWidth||w);
+ let bars="";
+ strip.setAttribute("viewBox","0 0 "+sw+" 68");
+ const dx=(sw-40)/N;
+ for(let n=1;n<=N;n++){
+  const x=36+(n-1)*dx,{u}=s.frames[n];
+  if(u.b)bars+='<rect x="'+x+'" y="3" width="'+(dx+.2)+'" height="46" fill="#ffd694"/>';
+  const angle=u.r<.15?0:u.a;
+  bars+=line(x+dx/2,26,x+dx/2,26-angle*22/180,'stroke="'+(angle>=0?"#0b8c79":"#3467bc")+'" stroke-width="'+Math.max(1,dx*.78)+'"');
+  if(n%10===0||n===1)bars+=label(x+dx/2,64,n,n===N?"end":"middle");
+ }
+ strip.innerHTML='<g fill="#576b7c">'+bars+line(35,26,sw-2,26,'stroke="#99acbd"')+label(32,12,"+180","end")+label(32,48,"−180","end")+'</g><path id="stripHead" stroke="#1c314c" stroke-width="2"/>';
+ projection.dx=dx;
+}
+function compass(f){
+ const polar=(a,r)=>[68+r*Math.cos(a*RAD),68-r*Math.sin(a*RAD)];
+ let q=circle(68,68,54,'fill="#f3f7f9" stroke="#d4dfe8"');
+ q+=line(14,68,122,68,'stroke="#c8d6e0"')+line(68,14,68,122,'stroke="#c8d6e0"');
+ q+='<g fill="#597183">'+label(68,10,"左")+label(68,135,"右")+label(130,72,"X")+'</g>';
+ const input=f.f&&f.u.r>=.15?f.u.a:null,ref=f.f?f.test.ra:null;
+ if(input!=null&&ref!=null&&f.test.gap>1){
+  const sweep=wrap(input-ref)>0?0:1;
+  q+='<path d="M'+polar(ref,25)+' A25 25 0 0 '+sweep+' '+polar(input,25)+'" fill="none" stroke="#a66227" stroke-width="1.5" stroke-dasharray="3 2"/>';
+ }
+ for(const [a,r,c] of [[f.v.angle,46,"#3467bc"],[input,54*f.u.r,"#00776b"],[ref,34,"#ac5914"]]){
+  if(a==null)continue;
+  q+='<g transform="translate(68 68) rotate('+(-a)+')" fill="'+c+'"><path d="M0 -1.5 H'+(r-8)+' V-4.5 L'+r+' 0 L'+(r-8)+' 4.5 V1.5 H0Z"/></g>';
+ }
+ $("compass").innerHTML=q+circle(68,68,3,'fill="#14253b"');
+ $("aIn").textContent=input==null&&f.f?"中立":deg(input);
+ $("aVel").textContent=deg(f.v.angle);
+ $("aRef").textContent=deg(ref);
+ $("radius").textContent=f.f?fmt(f.u.r*100,2)+"%":"—";
+ $("key").textContent=f.u.b?"B":"—";
+}
+function metric(id,v,unit){
+ $(id).innerHTML=v+(v==="—"?"":" <small>"+unit+"</small>");
+}
+function frame(index){
+ at=clamp(index,0,N);
+ const s=series[focus],f=s.frames[at],test=f.test;
+ $("clock").textContent=String(at).padStart(2,"0")+" / 60 F";
+ $("focusF").textContent=at+"F";
+ $("seek").value=at;$("jump").disabled=s.jump===null;
+ $("back").disabled=at===0;$("next").disabled=at===N;
+ const {X,Y,visible,dx}=projection;
+ let paths="",dots="";
+ for(const track of visible){
+  const p=track.frames[at],active=track.key===focus,c=track.color;
+  paths+='<polyline points="'+track.points.slice(0,at+1).join(" ")+'"'+track.stroke+' opacity="'+(active?1:.82)+'"/>';
+  if(active)dots+=circle(X(p.x),Y(p.y),12,'fill="'+c+'" opacity=".18"');
+  dots+=circle(X(p.x),Y(p.y),active?5:3.5,'fill="'+c+'" stroke="#122137" stroke-width="1.5"');
+ }
+ $("progress").innerHTML=paths;$("positions").innerHTML=dots;
+ $("stripHead").setAttribute("d","M"+(36+Math.max(0,at-.5)*dx)+" 1v49");
+ compass(f);
+ metric("velocity",fmt(f.v.speed,3),"DU/F");
+ metric("delta",at?deg(test.gap):"—","");
+ const remaining=test.age===null?null:config.grace-test.age;
+ metric("left",remaining==null?"—":remaining<0?"期限外":remaining,remaining<0?"":"F");
+ metric("distance",fmt(f.distance),"DU");
+ metric("forward",fmt(f.x),"DU");
+ metric("side",fmt(f.y),"DU");
+ const timer=remaining==null?"適格速度の記録なし":remaining<0?"適格速度から "+test.age+"F 経過":test.age===0?"速度条件を満たす":"適格速度から "+test.age+"F 経過（猶予内）";
+ $("graceAlert").textContent=f.air&&at!==s.jump?"空中を仮定。猶予は参考表示。":timer;
+ $("graceAlert").className=remaining==null||remaining<0?"warn":"";
+}
+function paint(){
+ table();chart();
+ const s=series[focus],j=s.frames[s.jump];
+ $("focusName").textContent=s.label;
+ $("atB").className=s.land!==null?"good":s.key==="dash"?"":"bad";
+ $("summary").textContent=j?"B "+j.f+"F目　"+status(s)+(s.land?"":"・"+j.test.reason):s.key==="dash"?"通常のイカダッシュ":"B入力の読取なし";
+ $("detail").textContent=j?"準備 "+(j.f-1)+"F　角度差 "+deg(j.test.gap)+(s.land?"　着地 "+s.land+"F":""):s.key==="dash"?"前方へ全倒しを継続":"送信周期・初回読取を確認";
+ frame(at);
+}
+function pause(){
+ playing=false;cancelAnimationFrame(raf);raf=null;$("play").textContent="再生";
+}
+function play(){
+ if(playing){pause();return}
+ if(at>=N)frame(0);
+ playing=true;$("play").textContent="停止";
+ let prev=performance.now(),carry=0;
+ function tick(t){
+  carry+=(t-prev)*.06*+$("rate").value;prev=t;
+  if(carry>=1){frame(at+Math.floor(carry));carry%=1}
+  if(at===N)pause();else raf=requestAnimationFrame(tick);
+ }
+ raf=requestAnimationFrame(tick);
+}
+function seek(n){pause();frame(n)}
+function reset(){
+ pause();zoom=false;$("setup").reset();$("rate").value="0.25";
+ focus="short3";hidden=new Set(["common","perpendicular","short","free"]);calculate();at=series.short3.jump??0;paint();
+}
+$("setup").onsubmit=e=>e.preventDefault();
+$("setup").onchange=e=>{
+ pause();
+ const old=series[focus].jump;
+ if(e.target.id==="speed"&&$("speed").value==="manual")$("more").open=true;
+ if(e.target.id==="v0")$("speed").value="manual";
+ if(e.target.id==="pattern"){
+  const id=e.target.value;
+  focus=tracks.some(t=>t[0]===id)?id:"pick";hidden.delete(focus);
+ }
+ calculate();
+ if(e.target.id==="pattern"||old===at)at=series[focus].jump??at;
+ paint();
+};
+$("zoom").onclick=()=>{zoom=!zoom;chart();frame(at)};
+$("reset").onclick=reset;$("play").onclick=play;
+$("back").onclick=()=>seek(at-1);$("next").onclick=()=>seek(at+1);
+$("jump").onclick=()=>seek(series[focus].jump??at);
+$("seek").oninput=()=>seek(+$("seek").value);
+$("strip").onclick=e=>seek(Math.ceil((e.clientX-$("strip").getBoundingClientRect().left-36)/projection.dx));
+$("plot").onclick=e=>{
+ const r=$("plot").getBoundingClientRect(),{X,Y}=projection;
+ let best=Infinity,index=at;
+ for(const f of series[focus].frames.slice(0,N+1)){
+  const d=Math.hypot(X(f.x)-e.clientX+r.left,Y(f.y)-e.clientY+r.top);
+  if(d<best){best=d;index=f.f}
+ }
+ seek(index);
+};
+document.addEventListener("keydown",e=>{
+ if(e.target.closest("input,select,summary")||e.metaKey||e.ctrlKey||e.altKey)return;
+ if(e.key==="ArrowLeft")seek(at-1);
+ else if(e.key==="ArrowRight")seek(at+1);
+ else if(e.code==="Space"&&!e.target.closest("button"))play();
+ else return;
+ e.preventDefault();
+});
+window.addEventListener("resize",()=>{chart();frame(at)});
+$("export").onclick=()=>{
+ const rows=["series,pattern,cap,start,model,ref,grace,window,threshold_deg,refresh,offset,period_ms,phase_ms,prefill,sampling_all,duration,air_acc,launch,F,input_deg,radius,B,prev_deg,prev_speed,ref_deg,gap_deg,age,grace_left,x,y,distance,out_speed,air,roll"];
+ const c=config;
+ for(const s of Object.values(series))for(const z of s.frames.slice(0,N+1)){
+  const a=z.test.age;
+  rows.push([s.key,s.id,c.cap,c.start,c.follow?"follow":"add",c.ref,c.grace,c.window,c.limit,+c.refresh,c.offset,c.period,c.phase,c.prefill,+c.sampleAll,c.duration,c.airAcc,c.full?"full":"scaled",z.f,z.f?z.u.a:null,z.f?z.u.r:null,+z.u.b,z.v.angle,z.v.speed,z.f?z.test.ra:null,z.f?z.test.gap:null,a,a===null?null:Math.max(0,c.grace-a),z.x,z.y,z.distance,z.out.speed,+!!z.air,z.f===s.jump?+z.test.ok:null].join(","));
+ }
+ const a=document.createElement("a");
+ a.href=URL.createObjectURL(new Blob([rows.join("\r\n")],{type:"text/csv;charset=utf-8"}));
+ a.download="PBM_roll_60F.csv";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+reset();
+})();
+</script>
+</body>
+</html>

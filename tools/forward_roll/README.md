@@ -1,0 +1,141 @@
+# PBM 前イカロール実験キット
+
+2026-12-28 ｜ 14式竹筒銃・乙、軽量級、イカニンジャなし。試し撃ち場・合意のあるプライベートマッチ向け。**Piへの導入とSwitchでの確認は未実施。通常起動では新機能は無効。**
+
+まず **short3** で左右のズレを確認し、次に **instant** を試す。short3 は全ギア共通で、準備13Fを使い、Bを3F保持する。instant は最初の出力でBを入れる。速度が足りないときや、浅い入力でも大きく飛び出す実装の場合は不利になる。実測後に選び直す。
+
+| 読みたい内容 | 参照先 |
+|---|---|
+| 公開検証、特許、未確定事項、5つの参照方式 | [PHYSICS.md](PHYSICS.md) |
+| 最適化・条件別の比較・数値の読み方 | [RESULTS.md](RESULTS.md) |
+| 実測ログ、試射記録、地上モデルの再推定 | [MEASURE.md](MEASURE.md) |
+| 実際の角度・半径・Bの開始と長さ | [roll_patterns.json](../../examples/zl_sneak/roll_patterns.json) |
+| PBMの再生と既存処理との切替 | [forward_roll.rb](../../examples/zl_sneak/forward_roll.rb) |
+| 半倒し、98%解除、飛沫測定、外周の再校正 | [既存の操作説明](../../docs/setting/splatoon3_zl_sneak.md) |
+
+## 1　Piの事前確認
+
+元ブランチは `codex/zl-sneak-dacan` の `20710c86fa5e1badc0cfb846559d65bed964f95b`。GitHub上のこの版と同じソースをPCで検査した。過去の「PBMコード導入方法」、3件の比較HTML、竹乙開発指示書v1.15のF114も参照した。Piでは以下を確認する。手動起動中のPBMは先にその端末で終了する。以下は通常ユーザー tommy で実行する。
+
+```bash
+cd ~/pbm-zl-sneak
+git status -sb
+git remote get-url origin
+git rev-parse HEAD
+/home/tommy/.rbenv/versions/3.0.1/bin/ruby -v
+systemctl is-active pbm.service
+systemctl show pbm.service -p FragmentPath -p WorkingDirectory -p ExecStart
+readlink -f /usr/share/pbm/current
+sudo ls -l tmp/zl_sneak/full_tilt.json
+```
+
+リモートが shiro2212/procon_bypass_man で、起動中のサービスがこの開発ディレクトリを直接参照していないことを確認する。未コミットの編集や別ブランチの手動プロセスがある状態では切り替えない。既存の作業を消す操作は不要。
+
+```bash
+cd ~/pbm-zl-sneak &&
+git diff --quiet HEAD -- &&
+git fetch origin refs/heads/codex/pbm-forward-roll:refs/remotes/origin/codex/pbm-forward-roll &&
+git switch codex/pbm-forward-roll &&
+git merge --ff-only origin/codex/pbm-forward-roll &&
+test "$(git rev-parse HEAD)" = "$(git rev-parse origin/codex/pbm-forward-roll)" &&
+git log -1 --oneline
+```
+
+この方法は同一作業ディレクトリにある未追跡の測定値を再利用する。中心は (2080, 2114)。`tmp/zl_sneak/full_tilt.json` の36方向がない、または中心が異なる場合はロールを有効化できない。既存の `--calibrate` を単独で行い、36/36 と SAVED を確認する。サービスを手動で止めた場合は元の起動状態を記録し、測定終了後に戻す。速度補正の `sneak_speed.json` は従来通り任意。初回起動で不足gemの取得が必要な場合がある。
+
+## 2　一時試験
+
+USBをつなぎ、Switchで有線通信と本体のボタン割り当てを確認する。物理Lがセンプク、Rがメイン、ZRがサブ、Bがジャンプ、左スティック押し込みが発動。ZLもPBMの受付対象だが、本体の割り当ては変換しない。
+
+```bash
+cd ~/pbm-zl-sneak
+bash examples/zl_sneak/roll_trial.sh short3 0
+```
+
+最後の数値はGP。0 / 3 / 6 / 10 / 20 / 29 / 30 / 57 に対応する。自動試験と `--check` が通り `Forward roll OK` が出てから、稼働中だったサービスを一時停止して `--run --roll short3 --roll-gp 0 --roll-lab --roll-log` を起動する。出力先は `~/pbm-roll-logs/` の新規ファイル。サービス定義と本番ディレクトリは変更しない。Ctrl+C で終了し、元が稼働中なら再開を試みる。終了後に `systemctl is-active pbm.service` を確認する。sudo認証が切れたときは再入力が必要になる場合がある。
+
+1. 上レイヤーを使う。必要なら物理ZR＋ZL＋マイナスを押しながら十字上を押し、一度すべて離す。
+2. 試し撃ち場で平らな床を広く塗り、カメラを固定する。スティックを先に進行方向へ全倒しで安定させ、Lを押して潜る。Lを先に押して急に全倒しにすると既存の慣性キャンセルが動くことがある。
+3. 十分に泳ぐ。最初は30F以上、余裕を持って約1秒直進する。Lと全倒しを維持して左スティックを1回押し込む。押し込みを離しても列は最後まで続く。再実行には押し直しが必要。
+4. 物理R、ZR、B、両方の潜伏ボタンの解放、レイヤー切替などで中断する。手動射撃に移る場合は通常通りRを押す。ロール中は自動でRもZRも出さない。ロール前の既存マクロ実行中、スニーキング固定中の押し込みは棄却する。
+5. 比較するときはLとZLを離し、上レイヤーで十字左右を1回ずつ押す。端末の `[ROLL]` 表示で選択名を確認。並びはJSONの順。次の実験はロール終了後2秒以上空ける。右レイヤーでは補助なし。
+6. Ctrl+C で終了する。別系列から始める場合、例えば `bash examples/zl_sneak/roll_trial.sh probe8 0` で直接選べる。自動選択は `bash examples/zl_sneak/roll_trial.sh auto 20` のようにGPを渡す。auto中は十字キーでの選択を行わない。
+
+単独起動に慣れている場合はサービス停止中に以下を実行できる。終了後は元のサービス状態へ手動で戻す。
+
+```bash
+RUBY=/home/tommy/.rbenv/versions/3.0.1/bin/ruby
+sudo "$RUBY" examples/zl_sneak/app.rb --check --roll short3 &&
+sudo "$RUBY" examples/zl_sneak/app.rb --run --roll short3
+```
+
+## 3　試験の順番
+
+| 順 | 実験 | 判別する内容 |
+|---|---|---|
+| 1 | short3、angle120、angle0 | Bが読まれること、ロールと通常ジャンプの見分け、助走とキー設定。120°が陽性、0°が陰性の予想 |
+| 2 | GP0で probe8 から probe12、neutral10、neutral22、refresh | 閾値を下回った後の境界と再到達。中立の送信時間自体は13〜17F |
+| 3 | ref_a、ref_b、ref_c、左右反転 | 5つの履歴参照方式。判別表は物理調査を参照 |
+| 4 | fixed56、perpendicular、previous、short、short3、instant | 同じ床・装備で成功、通常ジャンプ、不発、時間、軌跡、手動復帰を比較 |
+| 5 | 8方向以上、異なるGP、短い助走、細い塗り、R割り込み | 実用条件の崩れ。左右の幅が片側に偏る場合は鏡像も比較する |
+
+GP0の境界・方向識別は各20回を目安に順序を変えて記録する。1回の成功だけで10Fを確定しない。計測周期はPBMの処理開始間隔であり、USB書込完了やSwitchの受付時刻は分からない。60fpsの録画で直進、Bに伴う最初の動き、回転、発光、着地、復帰を分け、重複コマを確認する。ログと映像の時刻が対応しない場合、絶対遅延は未測定として残す。
+
+## 4　再生の仕様と切り分け
+
+- `--roll` も `--roll-lab` もなければ既存経路のみ。調整・校正中、固定解除無効化、固定閾値上書き、既存traceとの併用は不可。上レイヤーで潜伏中の左クリックは不成立でも消費し、押し続けている間の再発動を防ぐ。
+- 方向別外周90%以上で、基準から12°以内の直進が約33.3ms継続した場合に手動列を受け付ける。方向Xは時定数30msの円周平均。正の角度はXから左。再生開始時にXを固定し、出力先の角度で隣接する10°区間の外周を線形補間する。従来の98%はスニーキングの解除境界であり、再生での半径1は外周100%。
+- autoは直進開始から秒数×6をGPの上限で抑えた速度推定。1.45未満は棄却、1.70未満はlow、最高速の94%未満はmid、以降はgp別。直前の慣性、塗り、壁、視点変化、ギア違いで外れる。手動列は加速中も試せる。
+- JSONの各列は `angles`、`radii`（0〜1）、`jump`（0始まり）、`hold`（B保持数）。最後は0°・半径1でBなし。単調時計の経過µs×60÷1,000,000の整数部分で選択。ゲームに同期しない。手動復帰は長さを超えた最初のレポート。サンプルが飛べば復帰用の1Fも読まれないことがある。実行中の基準方向と押下状態をPBMのワーカー間で共有する。
+- 擬似入力をスニーキングや慣性キャンセルの判定へ戻さない。終了・中断時にスティック変化の履歴を消す。50msを超す空白・時計逆行・B区間飛びは中断する。例外時は加工済みデータを破棄して手入力へ復帰。USB断や強制終了で次のレポート自体が出せない場合は解除を保証できない。コントローラーを中立にして手動版を止め、USBをつなぎ直し、元のサービス状態を確認する。
+- 反応なしはログの reject / abort、上レイヤー、L割当、半倒し固定、外周データを確認する。通常ジャンプならB角度、助走、受付位相、直前の連続ロールを確認。B自体がなければログのindex飛びとB保持時間を優先して見る。ログ欠落は処理が詰まるのを避けるための非ブロック出力でも起こる。
+
+## 5　PCで再現する
+
+リポジトリ直下でRubyのテストを実行し、以降はPCのPython環境で試す。計算の確認環境はPython 3.12、NumPy 2.3.5。PiにPythonやPC接続は不要。
+
+```bash
+for test in test/*_test.rb; do ruby "$test" || exit 1; done
+python3 test/forward_roll_trial_test.py
+cd tools/forward_roll
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install numpy==2.3.5
+python3 -m unittest discover -v
+python3 reproduce.py
+python3 physics.py grace_fast --start 1.6 --ref current
+python3 physics.py grace_fast --start 1.6 --ref same
+python3 build_viewer.py
+```
+
+再探索と全表の再計算は次の通り。無指定の探索は作業ツリーの入力列と探索記録を更新するので、別候補だけを見るときは `--out next-experiment` を付ける。HTMLはネットワーク不要で動く。
+
+```bash
+python3 optimize.py --jobs 3
+python3 evaluate.py
+python3 -m unittest discover -v
+python3 build_viewer.py
+```
+
+## 6　実機合格後の本番切替と復旧
+
+**今回の実行対象外。** 同じコミット・装備で起動、操作、既存機能、解除、復旧を実機確認した後に限り、選んだパターンを明示する。手動試験を終了し、既存の起動状態・サービス設定・校正データを確認する。例はGP0でshort3を選んだ場合。
+
+```bash
+cd ~/pbm-zl-sneak
+git status -sb
+systemctl is-active pbm.service
+systemctl cat pbm.service
+bash examples/zl_sneak/deploy.sh roll short3 0
+systemctl status pbm.service --no-pager
+```
+
+既存の切替機構を使い、専用ブランチのリモート一致・変更なし・測定値・模擬入力を検査する。新しいリリースを `/opt/pbm-zl-sneak/` に展開し、サービスの起動先をドロップインで切り替える。試験用の十字キー選択・周期ログは有効にしない。既存の `/usr/share/pbm/current/` は上書きしない。起動確認失敗時は以前の設定へ戻す。問題があったら次の手順で一つ前のサービス設定に戻す。
+
+```bash
+cd ~/pbm-zl-sneak
+bash examples/zl_sneak/deploy.sh rollback
+systemctl status pbm.service --no-pager
+```
+
+一時試験だけならrollbackは不要。手動版終了後、開発元へ戻す場合は `git switch codex/zl-sneak-dacan`。起動前が停止中なら停止が元の状態。強制終了で自動復帰できず元が稼働中だった場合は、手動版終了を確認して `sudo systemctl start pbm.service` を実行する。

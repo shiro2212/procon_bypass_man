@@ -1,0 +1,119 @@
+"""Run in this directory with python3 -m unittest discover -v."""
+import unittest
+from itertools import product
+from evaluate import criteria, choose, legacy_rates
+from physics import (np, GEAR, REFS, history, judge, polar, simulate, read_patterns, pattern,
+                     shift, move, packets, delta)
+from reproduce import reproduce
+
+class Rules(unittest.TestCase):
+    def test_published_boundaries(self):
+        self.assertTrue(judge(np.array([1.45+0j]),polar(60)).all())
+        self.assertFalse(judge(np.array([1.45+0j]),polar(59.999)).any())
+        self.assertFalse(judge(np.array([1.449+0j]),polar(90)).any())
+
+    def test_timer_endpoints(self):
+        for age,g in product(range(8,13),(0,9,10,11)):
+            vs=history(2.016+0j,[0j]*(5+age),2.016,1.)
+            detail=judge(vs,polar(180),grace=g,window=max(10,g),return_details=True)
+            self.assertEqual(detail['age'],age)
+            self.assertTrue(np.all(detail['ok']==(age<=g)))
+
+    def test_no_cross_frame_shortcut(self):
+        vs=np.array([1.51+0j,polar(90,1.2)])
+        d=judge(vs,1+0j)
+        self.assertTrue(d[0])
+        self.assertFalse(d[1] or d[2] or d[4])
+
+    def test_same_sample_and_tie(self):
+        d=judge(np.array([1.8j,1.8+0j]),1+0j,return_details=True)
+        self.assertEqual(d['peak_age'],0)
+        self.assertEqual(d['same_age'],1)
+        self.assertEqual(list(d['ok']),[False,False,False,False,True])
+
+    def test_zero_and_deadzone(self):
+        self.assertFalse(judge(np.array([2j,.01j]),1+0j).any())
+        self.assertFalse(judge(np.array([2j]),.149).any())
+        self.assertFalse(judge(np.array([2j,-2j]),1)[3])
+        self.assertAlmostEqual(move(1.,.1j,2.,0.),.9)
+        self.assertAlmostEqual(delta(polar(179),polar(-179)),2)
+
+    def test_cap_and_acceleration(self):
+        for f in [0,.5,1]:
+            vs=history(0j,polar(np.arange(300)*2.),2.016,f)
+            self.assertLessEqual(abs(vs).max(),2.016+1e-10)
+            self.assertLessEqual(abs(np.diff(vs)).max(),.1+1e-10)
+
+    def test_no_refresh(self):
+        p=read_patterns()['refresh']
+        for refresh,age in [(True,5),(False,17)]:
+            d=simulate(p,refresh=refresh)
+            self.assertEqual(d['age'],age)
+            self.assertEqual(d['success'],refresh)
+
+    def test_five_patterns_distinguished(self):
+        for letter,split,expected in [('a',6,'00101'),('b',6,'11001'),('c',4,'10000')]:
+            p=read_patterns()['ref_'+letter]
+            for k,m,g,f in product([-1,0,1],[-1,0,1],[9,10],[0,1]):
+                pre,tail=shift(p,k)
+                pre[split-1:split+1]=pre[split-1 if m==1 else split] if m else pre[split-1:split+1]
+                vs=history(2.016+0j,pre,2.016,f)
+                check=judge(np.r_[np.full(10,2.016),vs],tail[0],grace=g,window=g)
+                self.assertEqual(''.join(str(int(x)) for x in check),expected)
+
+    def test_previous_grid(self):
+        rows=reproduce()
+        for f,dt,old,new,*_ in rows:
+            if abs(dt)<=1:self.assertEqual(old,3841)
+            if dt==0:self.assertEqual(new,3841)
+            if dt==-1:self.assertEqual(new,[3591,2785][f])
+
+    def test_grace_experiment(self):
+        for f in [0.,1.]:
+            p=read_patterns()['grace_fast']
+            d=simulate(p,start=1.6,follow=f,ref='current')
+            self.assertTrue(d['success'])
+            self.assertLess(d['speed'],1.45)
+            self.assertFalse(simulate(p,start=1.6,follow=f,ref='same')['success'])
+            self.assertFalse(simulate(p,start=1.6,follow=f,grace=0,ref='current')['success'])
+
+    def test_gear_and_timing(self):
+        for name,g in product(['common','short','short3','instant','gear'],GEAR):
+            self.assertEqual(criteria(name,g,'max')[6:9],[10,30,50],(name,g))
+        self.assertIsNone(choose('auto',0,1.44))
+        for speed,tag in [(1.45,'low'),(1.70,'mid'),(.94*2.016,'gp0')]:
+            self.assertEqual(choose('auto',0,speed),read_patterns()[tag])
+
+    def test_reports_are_not_frames(self):
+        rows=list(legacy_rates())
+        self.assertEqual(rows[0][2],58)
+        self.assertEqual(rows[1][2],115)
+        self.assertEqual(rows[4][2],120)
+        p=pattern([90]*11,-30)
+        for period in [4,8,12]:
+            times=np.arange(0,500,period)
+            pre,tail=packets(p,times,phase=0)
+            self.assertIsNotNone(tail)
+            self.assertIn(len(pre),[11,12])
+
+    def test_shared_arrays(self):
+        for name,p in read_patterns().items():
+            a,r,j,h=map(p.get,['angles','radii','jump','hold'])
+            self.assertTrue(len(a)==len(r)>j+h and j>=0 and h>0,name)
+            self.assertTrue(all(0<=v<=1 for v in r))
+            self.assertEqual((a[-1],r[-1]),(0,1))
+            if name.endswith('_mirror'):
+                x,y=(simulate(read_patterns()[k]) for k in (name,name[:-7]))
+                np.testing.assert_allclose(x['positions'],y['positions'].conj())
+
+    def test_straight_and_horizon(self):
+        d=simulate(pattern([0]*11,0))
+        self.assertFalse(d['success'])
+        self.assertAlmostEqual(d['x'],2.016*60)
+        self.assertAlmostEqual(d['loss'],0)
+        self.assertIsNone(d['armor'])
+        for k in ['common','short','short3','instant']:
+            p=read_patterns()[k]
+            self.assertEqual(simulate(p,armor_delay=2)['armor'],p['jump']+3)
+
+if __name__=="__main__": unittest.main()

@@ -1,0 +1,253 @@
+# frozen_string_literal: true
+
+require "json"
+
+# Only installed by the zl_sneak example with --roll. The core macro queue
+# counts reports. This player instead samples a precomputed 60 Hz timeline.
+class ZlForwardRoll
+  GP = { 0 => 2.016, 3 => 2.053, 6 => 2.088, 10 => 2.132,
+         20 => 2.228, 29 => 2.296, 30 => 2.303, 57 => 2.400 }.freeze
+  RAD = Math::PI / 180.0
+  GAP_US = 50_000
+  Direction = Struct.new(:relative_x, :relative_y)
+  Sample = Struct.new(:time, :delta, :name, :index, :event, :speed, :base)
+  LEFT = ProconBypassMan::Procon::ButtonCollection::LEFT_ANALOG_STICK.fetch(:byte_position)
+
+  class << self
+    attr_accessor :current
+  end
+
+  module Processor
+    def process(external_input_data: nil)
+      return super unless @binary.user_operation_data?
+
+      # Same entry and fallback as PBM::Processor. A roll takes ownership
+      # BEFORE apply! can start a ZR macro. Never rewrite the inbound report.
+      controller = ProconBypassMan::Procon.new(@binary.raw)
+      ZlForwardRoll.current.process(controller, external_input_data) do
+        controller.apply!
+        controller.to_binary(external_input_data: external_input_data)
+      end
+    end
+  end
+
+  attr_reader :names, :name, :gp, :lab
+
+  def initialize(path:, calibration:, name:, gp: 0, lab: false, log: false,
+                 clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :microsecond) },
+                 console: STDERR)
+    raise ArgumentError, "先に --calibrate で36方向を測定してください。" unless calibration
+    @calibration = calibration.bind_center([2080, 2114])
+    @gp = gp
+    @limit = GP.fetch(gp) { raise ArgumentError, "GP = #{GP.keys.join(', ')}" }
+    @patterns = load_patterns(path)
+    @names = @patterns.keys.freeze
+    @name, @lab, @log, @clock, @console = name, lab, log, clock, console
+    if name == "auto"
+      raise ArgumentError, "auto と --roll-lab は併用できません。" if lab
+      %W[low mid gp#{gp}].each { |id| @patterns.fetch(id) }
+    elsif !@patterns.key?(name)
+      raise ArgumentError, "不明なパターン。auto または #{@names.join(', ')}"
+    end
+  end
+
+  def process(controller, external)
+    data = BlueGreenProcess::SharedVariable.instance.data
+    # PBM copies a fixed list of JSON slots on each worker handover. The
+    # calibration *measurement* mode is mutually exclusive with this player.
+    slot = data["zl_sneak_calibration"] ||= {}
+    state = slot["forward_roll"] ||= {}
+    now = @clock.call
+    dt = now - (state["time"] || now)
+    sample = Sample.new(now, dt, state["choice"] || @name, -1, "idle", 0.0, 0.0)
+    state["time"] = now
+    begin
+      step(controller, data, state, sample, external)
+    rescue StandardError => e
+      # Discard even partially written axes/B. Only the original human
+      # report (minus the consumed click) may escape a player exception.
+      state.clear
+      controller.recent_left_stick_hypotenuses.clear
+      clean = ProconBypassMan::Procon::UserOperation.new(controller.raw_input_binary.dup)
+      clean.unpress_button(:thumbl)
+      sample = Sample.new(now, dt, @name, -1, "error", 0.0, 0.0)
+      message("[ROLL] 中断 #{e.class}\n")
+      output = clean.binary.raw
+    else
+      # Let PBM handle its own errors. Never retry an underlying macro step.
+      output = sample.index >= 0 ? controller.user_operation.binary.raw : yield
+    end
+    trace(controller.raw_input_binary, output, sample) if @log
+    output
+  end
+
+  private
+
+  def load_patterns(path)
+    doc = JSON.parse(File.read(path))
+    unless doc.is_a?(Hash) && doc["version"] == 1 && doc["fps"] == 60 &&
+           doc["patterns"].is_a?(Hash) && !doc["patterns"].empty?
+      raise ArgumentError, "期待する形式は version 1, fps 60, patterns です。"
+    end
+    doc.fetch("patterns").each do |id, p|
+      raise ArgumentError, "不正なパターン名" unless /\A[a-zA-Z0-9_-]{1,48}\z/.match?(id) && id != "auto" && p.is_a?(Hash)
+      a, r, j, h = p.values_at("angles", "radii", "jump", "hold")
+      valid = a.is_a?(Array) && r.is_a?(Array) && a.size == r.size && (2..180).cover?(a.size) &&
+              a.all? { |v| v.is_a?(Numeric) && (-360..360).cover?(v) } &&
+              r.all? { |v| v.is_a?(Numeric) && (0..1).cover?(v) } &&
+              j.is_a?(Integer) && j >= 0 && h.is_a?(Integer) && h > 0 &&
+              j + h < a.size && r[j].positive? && a.last.zero? && r.last == 1
+      raise ArgumentError, "角度・半径・B区間・末尾のX復帰を確認してください: #{id}" unless valid
+    end.freeze
+  end
+
+  def step(controller, data, state, s, external)
+    op = controller.user_operation
+    down = op.pressing_button?(:thumbl)
+    held = op.pressing_button?(:l) || op.pressing_button?(:zl)
+    prefix = ProconBypassMan::ButtonsSettingConfiguration.instance.prefix_keys
+    switching = !prefix.empty? && op.pressing_all_buttons?(prefix)
+    up = controller.current_layer_key == :up && !switching
+    # A process starting with L3 down must see a release before arming.
+    edge = down && state["down"] == false
+    state["down"] = down
+    state["mask"] = down && (state["mask"] || (up && held))
+    op.unpress_button(:thumbl) if state["mask"]
+    interrupted = s.delta.negative? || s.delta > GAP_US
+    blocked = !up || !held || external || (data["zl_sneak"] || {})["locked"] ||
+              controller.ongoing_macro.ongoing? || controller.ongoing_mode.name != :manual ||
+              op.pressing_button?(:r) || op.pressing_button?(:zr) || op.pressing_button?(:b) ||
+              op.pressing_button?(:home) || op.pressing_button?(:plus) || op.pressing_button?(:minus)
+
+    if (run = state["run"])
+      s.name, s.speed, s.base = run.values_at("name", "speed", "base")
+      if blocked || interrupted
+        finish(controller, state, s, "abort")
+      else
+        play(controller, state, s)
+      end
+      return
+    end
+
+    select_pattern(op, state, s, up && !held && !external) if @lab
+    if blocked || interrupted
+      state.delete("straight")
+      s.event = "reject" if edge && up && held
+      return
+    end
+
+    stick = ProconBypassMan::Procon::AnalogStick.new(binary: controller.raw_input_binary)
+    stable = estimate(stick, state, s)
+    return unless edge
+    unless stable && (@name != "auto" || s.speed >= 1.45)
+      s.event = "reject"
+      return
+    end
+    s.name = automatic(s.speed) if @name == "auto"
+    state.delete("straight")
+    state["run"] = { "start" => s.time, "name" => s.name, "base" => s.base, "speed" => s.speed }
+    controller.recent_left_stick_hypotenuses.clear
+    data["zl_sneak"] = {}
+    play(controller, state, s)
+  end
+
+  # Infer a straight swim only from physical reports. No game-state feedback:
+  # leaving ink, level geometry and camera movement are invisible to PBM.
+  def estimate(stick, state, s)
+    radius = stick.relative_hypotenuse
+    if radius < rim(stick) * 0.90
+      state.delete("straight")
+      return false
+    end
+    angle = Math.atan2(stick.relative_y, stick.relative_x)
+    straight = state["straight"]
+    if !straight || Math.cos(angle - straight["anchor"]) < Math.cos(12 * RAD)
+      straight = state["straight"] = { "since" => s.time, "anchor" => angle, "heading" => angle }
+    end
+    # Exponential circular average, 30 ms time constant. Interpolate across
+    # +180/-180 via the signed shortest arc, not the scalar degree values.
+    d = angle - straight["heading"]
+    straight["heading"] += Math.atan2(Math.sin(d), Math.cos(d)) * (1 - Math.exp(-s.delta / 30_000.0))
+    s.base = straight["heading"]
+    age = s.time - straight["since"]
+    s.speed = [age * 6.0e-6, @limit].min
+    age * 60 >= 2_000_000
+  end
+
+  def automatic(speed)
+    return "low" if speed < 1.70
+    return "mid" if speed < 0.94 * @limit
+    "gp#{@gp}"
+  end
+
+  def play(controller, state, s)
+    run = state.fetch("run")
+    pattern = @patterns.fetch(s.name)
+    index = ((s.time - run.fetch("start")) * 60).div(1_000_000)
+    first = pattern.fetch("jump")
+    past = first + pattern.fetch("hold")
+    # Never deliver a late jump if a gap swallowed its entire window.
+    return finish(controller, state, s, "abort") if index >= past && !run["sent"]
+    return finish(controller, state, s, "done") if index >= pattern["angles"].size
+
+    s.event = run["seen"] ? "play" : "start"
+    run["seen"] = true
+    s.index = index
+    a = s.base + pattern["angles"].fetch(index) * RAD
+    u = Direction.new(Math.cos(a), Math.sin(a))
+    radius = pattern["radii"].fetch(index) * rim(u)
+    pos = ProconBypassMan::AnalogStickPosition.new(x: 2080 + (u.relative_x * radius).round,
+                                                   y: 2114 + (u.relative_y * radius).round)
+    op = controller.user_operation
+    op.binary.raw[LEFT] = pos.to_binary
+    if index >= first && index < past
+      op.press_button(:b)
+      run["sent"] = true
+    end
+  end
+
+  def rim(stick)
+    # Undo the sneak-release factor, retaining the exact same 36-bin
+    # interpolation at the physical/output angle, including the 350° seam.
+    @calibration.threshold(stick) / ZlSneakCalibration::RATIO
+  end
+
+  def finish(controller, state, s, event)
+    s.event = event
+    state.delete("run")
+    controller.recent_left_stick_hypotenuses.clear
+  end
+
+  def select_pattern(op, state, s, permitted)
+    keys = [:left, :right].select { |k| op.pressing_button?(k) }.map(&:to_s)
+    if permitted && keys.size == 1 && !state["arrow"]
+      offset = keys.first == "left" ? -1 : 1
+      s.name = state["choice"] = @names[(@names.index(s.name) + offset) % @names.size]
+      state["arrow_mask"] = keys.first
+      s.event = "select"
+      message("[ROLL] #{s.name}\n")
+    end
+    state["arrow"] = !keys.empty?
+    mask = state["arrow_mask"]
+    if keys.include?(mask) && !op.pressing_all_buttons?(ProconBypassMan::ButtonsSettingConfiguration.instance.prefix_keys)
+      op.unpress_button(mask.to_sym)
+    else
+      state.delete("arrow_mask")
+    end
+  end
+
+  def message(line)
+    @console.write_nonblock(line, exception: false)
+  rescue IOError, SystemCallError
+    nil
+  end
+
+  def trace(raw, out, s)
+    stick = ProconBypassMan::Procon::AnalogStick
+    a, b = stick.new(binary: raw), stick.new(binary: out)
+    jump = ProconBypassMan::PressButtonAware.new(out).pressing_button?(:b) ? 1 : 0
+    message(format("ROLL,%d,%d,%s,%d,%d,%s,%.4f,%.3f,%d,%d,%d,%d\n",
+                   s.time, s.delta, s.name, s.index, jump, s.event, s.speed, s.base / RAD,
+                   a.abs_x, a.abs_y, b.abs_x, b.abs_y))
+  end
+end

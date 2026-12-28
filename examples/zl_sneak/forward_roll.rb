@@ -9,6 +9,12 @@ class ZlForwardRoll
          20 => 2.228, 29 => 2.296, 30 => 2.303, 57 => 2.400 }.freeze
   RAD = Math::PI / 180.0
   GAP_US = 50_000
+  TRIGGER = :y
+  LAYER_SETS = {
+    "layers" => { up: "short3", down: "instant", left: "short" }.freeze,
+    "methods" => { up: "fixed", down: "perpendicular", left: "short3" }.freeze
+  }.freeze
+  LAYER_LABELS = { up: "上", down: "下", left: "左", right: "右" }.freeze
   Direction = Struct.new(:relative_x, :relative_y)
   Sample = Struct.new(:time, :delta, :name, :index, :event, :speed, :base)
   LEFT = ProconBypassMan::Procon::ButtonCollection::LEFT_ANALOG_STICK.fetch(:byte_position)
@@ -31,7 +37,11 @@ class ZlForwardRoll
     end
   end
 
-  attr_reader :names, :name, :gp, :lab
+  attr_reader :names, :name, :gp, :lab, :layer_patterns
+
+  def layered?
+    !@layer_patterns.nil?
+  end
 
   def initialize(path:, calibration:, name:, gp: 0, lab: false, log: false,
                  clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :microsecond) },
@@ -43,11 +53,15 @@ class ZlForwardRoll
     @patterns = load_patterns(path)
     @names = @patterns.keys.freeze
     @name, @lab, @log, @clock, @console = name, lab, log, clock, console
-    if name == "auto"
+    @layer_patterns = LAYER_SETS[name]
+    if layered?
+      raise ArgumentError, "#{name} と --roll-lab は併用できません。" if lab
+      @layer_patterns.each_value { |id| @patterns.fetch(id) }
+    elsif name == "auto"
       raise ArgumentError, "auto と --roll-lab は併用できません。" if lab
       %W[low mid gp#{gp}].each { |id| @patterns.fetch(id) }
     elsif !@patterns.key?(name)
-      raise ArgumentError, "不明なパターン。auto または #{@names.join(', ')}"
+      raise ArgumentError, "不明なパターン。layers, methods, auto または #{@names.join(', ')}"
     end
   end
 
@@ -65,11 +79,13 @@ class ZlForwardRoll
       step(controller, data, state, sample, external)
     rescue StandardError => e
       # Discard even partially written axes/B. Only the original human
-      # report (minus the consumed click) may escape a player exception.
+      # report (minus a reserved trigger) may escape a player exception.
+      mask = state["mask"]
       state.clear
+      state["mask"] = true if mask
       controller.recent_left_stick_hypotenuses.clear
       clean = ProconBypassMan::Procon::UserOperation.new(controller.raw_input_binary.dup)
-      clean.unpress_button(:thumbl)
+      clean.unpress_button(TRIGGER) if mask
       sample = Sample.new(now, dt, @name, -1, "error", 0.0, 0.0)
       message("[ROLL] 中断 #{e.class}\n")
       output = clean.binary.raw
@@ -90,7 +106,7 @@ class ZlForwardRoll
       raise ArgumentError, "期待する形式は version 1, fps 60, patterns です。"
     end
     doc.fetch("patterns").each do |id, p|
-      raise ArgumentError, "不正なパターン名" unless /\A[a-zA-Z0-9_-]{1,48}\z/.match?(id) && id != "auto" && p.is_a?(Hash)
+      raise ArgumentError, "不正なパターン名" unless /\A[a-zA-Z0-9_-]{1,48}\z/.match?(id) && id != "auto" && !LAYER_SETS.key?(id) && p.is_a?(Hash)
       a, r, j, h = p.values_at("angles", "radii", "jump", "hold")
       valid = a.is_a?(Array) && r.is_a?(Array) && a.size == r.size && (2..180).cover?(a.size) &&
               a.all? { |v| v.is_a?(Numeric) && (-360..360).cover?(v) } &&
@@ -103,25 +119,35 @@ class ZlForwardRoll
 
   def step(controller, data, state, s, external)
     op = controller.user_operation
-    down = op.pressing_button?(:thumbl)
+    down = op.pressing_button?(TRIGGER)
     held = op.pressing_button?(:l) || op.pressing_button?(:zl)
     prefix = ProconBypassMan::ButtonsSettingConfiguration.instance.prefix_keys
     switching = !prefix.empty? && op.pressing_all_buttons?(prefix)
-    up = controller.current_layer_key == :up && !switching
-    # A process starting with L3 down must see a release before arming.
+    layer = controller.current_layer_key
+    enabled = !switching && (layered? ? @layer_patterns.key?(layer) : layer == :up)
+    if layered?
+      s.name = @layer_patterns[layer] || "off"
+      if state["layer"] != layer.to_s
+        state.delete("straight")
+        message("[ROLL] #{LAYER_LABELS[layer]} / #{s.name}\n") if @log && state["layer"]
+        state["layer"] = layer.to_s
+      end
+    end
+    # The Y latch spans layer changes and worker handovers. A button held
+    # at startup must be released before it can arm a new roll.
     edge = down && state["down"] == false
     state["down"] = down
-    state["mask"] = down && (state["mask"] || (up && held))
-    op.unpress_button(:thumbl) if state["mask"]
+    state["mask"] = down && (state["mask"] || (enabled && held) || switching)
+    op.unpress_button(TRIGGER) if state["mask"]
     interrupted = s.delta.negative? || s.delta > GAP_US
-    blocked = !up || !held || external || (data["zl_sneak"] || {})["locked"] ||
+    blocked = !enabled || !held || external || (data["zl_sneak"] || {})["locked"] ||
               controller.ongoing_macro.ongoing? || controller.ongoing_mode.name != :manual ||
               op.pressing_button?(:r) || op.pressing_button?(:zr) || op.pressing_button?(:b) ||
               op.pressing_button?(:home) || op.pressing_button?(:plus) || op.pressing_button?(:minus)
 
     if (run = state["run"])
-      s.name, s.speed, s.base = run.values_at("name", "speed", "base")
-      if blocked || interrupted
+      s.name, s.speed, s.base = run.fetch_values("name", "speed", "base")
+      if blocked || interrupted || run.fetch("layer") != layer.to_s
         finish(controller, state, s, "abort")
       else
         play(controller, state, s)
@@ -129,10 +155,10 @@ class ZlForwardRoll
       return
     end
 
-    select_pattern(op, state, s, up && !held && !external) if @lab
+    select_pattern(op, state, s, enabled && !held && !external) if @lab
     if blocked || interrupted
       state.delete("straight")
-      s.event = "reject" if edge && up && held
+      s.event = "reject" if edge && enabled && held
       return
     end
 
@@ -145,7 +171,8 @@ class ZlForwardRoll
     end
     s.name = automatic(s.speed) if @name == "auto"
     state.delete("straight")
-    state["run"] = { "start" => s.time, "name" => s.name, "base" => s.base, "speed" => s.speed }
+    state["run"] = { "start" => s.time, "name" => s.name, "base" => s.base, "speed" => s.speed,
+                     "layer" => layer.to_s }
     controller.recent_left_stick_hypotenuses.clear
     data["zl_sneak"] = {}
     play(controller, state, s)

@@ -10,12 +10,12 @@ die() { echo "[ROLL] $*" >&2; exit 1; }
 [[ -x $ruby ]] || die "Ruby 3.0.1 がありません。"
 [[ $# -le 2 || ( $# == 3 && ${3:-} == --stopped-only ) ]] ||
   die "usage: bash $0 [PATTERN] [GP] [--stopped-only]"
-id=${1:-short3}
+id=${1:-layers}
 gp=${2:-0}
 priv=(sudo)
 if [[ ${3:-} == --stopped-only ]]; then priv+=(-n); fi
 options=(--roll "$id" --roll-gp "$gp")
-if [[ $id != auto ]]; then options+=(--roll-lab); fi
+if [[ $id != auto && $id != layers && $id != methods ]]; then options+=(--roll-lab); fi
 "$ruby" -v
 "$ruby" test/forward_roll_test.rb
 exec 9>"$HOME/.pbm-zl-deploy.lock"

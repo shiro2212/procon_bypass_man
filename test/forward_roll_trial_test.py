@@ -55,7 +55,7 @@ esac''',
         (base / 'calls').write_text('')
         (base / 'priv').write_text('')
         env = dict(HOME=d, FAULT=fault, PATH=d + ':/bin:/usr/bin', **extra)
-        args = [pattern, '0'] + (['--stopped-only'] if guarded else [])
+        args = [] if pattern is None else [pattern, '0'] + (['--stopped-only'] if guarded else [])
         proc = subprocess.run(['bash', str(app), *args], env=env, text=True,
                               capture_output=True, timeout=10)
         calls = (base / 'calls').read_text().splitlines()
@@ -68,7 +68,10 @@ esac''',
         change = state == 'active' and attempt and not guarded
         commands = [line for line in calls if line.startswith(('stop ', 'start ', 'reset-failed '))]
         assert commands == (['stop pbm.service', 'start pbm.service'] if change else []), detail
-        opts = f'--roll {pattern} --roll-gp 0' + (' --roll-lab' if pattern != 'auto' else '')
+        pattern = pattern or 'layers'
+        opts = f'--roll {pattern} --roll-gp 0'
+        if pattern not in ('auto', 'layers', 'methods'):
+            opts += ' --roll-lab'
         prefix = 'sudo ' + ('-n ' if guarded else '') + f'{base}/ruby examples/zl_sneak/app.rb '
         expected = [] if fault == 'lock' else [prefix + '--check ' + opts]
         if change:
@@ -98,3 +101,6 @@ esac''',
         for fault in ('incomplete', 'query', 'lock'):
             trial(state, fault, guarded=True, blocked=True)
     trial('failed', guarded=True, pattern='auto')
+    trial('failed', guarded=True, pattern='layers')
+    trial('failed', guarded=True, pattern='methods')
+    trial('inactive', pattern=None)

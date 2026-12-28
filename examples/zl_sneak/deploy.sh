@@ -15,7 +15,7 @@ die() { echo "PBM: $*" >&2; exit 1; }
 branch=codex/zl-sneak-dacan
 roll_options=()
 if [[ ${1:-} == roll ]]; then
-  [[ $# == 3 && $2 =~ ^(short|short3|instant|common|fixed|auto|gp(0|3|6|10|20|29|30|57))$ &&
+  [[ $# == 3 && $2 =~ ^(layers|methods|short|short3|instant|common|fixed|auto|gp(0|3|6|10|20|29|30|57))$ &&
      $3 =~ ^(0|3|6|10|20|29|30|57)$ ]] || die "usage: bash $0 roll PATTERN GP"
   branch=codex/pbm-forward-roll
   roll_options=(--roll "$2" --roll-gp "$3")

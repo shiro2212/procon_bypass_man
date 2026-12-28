@@ -74,7 +74,6 @@ require_relative "../examples/zl_sneak/check_reports"
 class RollReplay
   PBM = ProconBypassMan
   DIR = File.expand_path("../examples/zl_sneak", __dir__)
-  L3 = :thumbl
   class Console
     attr_accessor :closed
     attr_reader :lines
@@ -152,42 +151,42 @@ class RollReplay
 
   def begin_roll
     warm(:l)
-    packet(50_000, :l, L3)
+    packet(50_000, :l, :y)
   end
 
   def timing
     select
     check("direction +90", begin_roll == [[:l], [0, 1570]])
     check("start log", last[0..6] == %w[ROLL 50000 10000 common 0 0 start] && last.size == 13)
-    check("duplicate report", packet(66_666, :l, L3) == [[:l], [0, 1570]])
-    check("half radius", packet(66_667, :l, L3) == [[:l], [539, 539]])
+    check("duplicate report", packet(66_666, :l, :y) == [[:l], [0, 1570]])
+    check("half radius", packet(66_667, :l, :y) == [[:l], [539, 539]])
     check("B not early", packet(83_333, :l).first == [:l])
     check("B on", packet(83_334, :l, :zl).first == [:b, :l, :zl])
-    check("independent B angle", packet(100_000, :l, L3).first == [:b, :l] && last[4] == "3")
-    check("X return", packet(116_667, :l, L3, radius: 350) == [[:l], [1480, 0]])
-    check("manual no ZR", packet(133_334, :l, L3, radius: 350) == [[:l], [350, 0]] && last[6] == "done")
-    20.times { |n| packet(150_000 + 8_000 * n, :l, L3, radius: 1380) }
+    check("independent B angle", packet(100_000, :l, :y).first == [:b, :l] && last[4] == "3")
+    check("X return", packet(116_667, :l, :y, radius: 350) == [[:l], [1480, 0]])
+    check("manual no ZR", packet(133_334, :l, :y, radius: 350) == [[:l], [350, 0]] && last[6] == "done")
+    20.times { |n| packet(150_000 + 8_000 * n, :l, :y, radius: 1380) }
     check("no hold repeat", @console.lines.count { |l| l.include?(",start,") } == 1)
     packet(310_000, :l)
-    check("release and press again", packet(320_000, :l, L3).last == [0, 1570])
-    check("L3 mask remains after L release", packet(330_000, L3).first.empty?)
+    check("release and press again", packet(320_000, :l, :y).last == [0, 1570])
+    check("Y mask remains after L release", packet(330_000, :y).first.empty?)
     packet(340_000)
-    check("normal L3 without L/ZL", packet(350_000, L3).first == [L3])
+    check("normal Y without L/ZL", packet(350_000, :y).first == [:y])
     select
     warm(:l)
-    packet(50_000, :l, L3)
+    packet(50_000, :l, :y)
     check("skipped frame", packet(87_000, :l).first == [:b, :l] && last[4] == "2")
     select("quick")
     warm(:zl)
-    check("instant B", packet(50_000, :zl, L3).first == [:b, :zl])
-    check("no sticky B", packet(70_000, :zl, L3).first == [:zl])
+    check("instant B", packet(50_000, :zl, :y).first == [:b, :zl])
+    check("no sticky B", packet(70_000, :zl, :y).first == [:zl])
   end
 
   def directions
     360.times do |deg|
       select
       warm(:zl, angle: deg, radius: 1830)
-      buttons, (x, y) = packet(50_000, :zl, L3, angle: deg, radius: 1830)
+      buttons, (x, y) = packet(50_000, :zl, :y, angle: deg, radius: 1830)
       expected = ((deg + 90) % 360) / 10.0
       lo, hi = @maxima[expected.floor], @maxima[expected.ceil % 36]
       r = lo + (hi - lo) * (expected - expected.floor)
@@ -196,55 +195,55 @@ class RollReplay
     end
     select
     warm(:l, angle: 179, radius: 1700)
-    check("wrap-around circular average", packet(50_000, :l, L3, angle: -179, radius: 1700).last[1] < -1600)
+    check("wrap-around circular average", packet(50_000, :l, :y, angle: -179, radius: 1700).last[1] < -1600)
   end
 
   def conflicts
     select
-    packet(0, :l, L3)
-    check("held at boot", packet(40_000, :l, L3) == [[:l], [1480, 0]])
+    packet(0, :l, :y)
+    check("held at boot", packet(40_000, :l, :y) == [[:l], [1480, 0]])
     select
     warm(:l)
-    check("changed heading", packet(50_000, :l, L3, angle: 90, radius: 1570).last == [0, 1570] && last[6] == "reject")
+    check("changed heading", packet(50_000, :l, :y, angle: 90, radius: 1570).last == [0, 1570] && last[6] == "reject")
     select
     @shared["zl_sneak"] = { "locked" => true }
     check("sneak prevails", packet(0, :l, radius: 800).last == [1172, 0])
-    check("no activation during sneak", packet(10_000, :l, L3, radius: 800) == [[:l], [1172, 0]])
-    check("98% releases", packet(20_000, :l, L3, radius: 1451) == [[:l], [1451, 0]])
+    check("no activation during sneak", packet(10_000, :l, :y, radius: 800) == [[:l], [1172, 0]])
+    check("98% releases", packet(20_000, :l, :y, radius: 1451) == [[:l], [1451, 0]])
     [:r, :zr, :b, :home, :plus].each do |button|
       select
       begin_roll
-      check("override #{button}", packet(85_000, :l, L3, button, radius: 350) == [[:l, button].sort, [350, 0]] && last[6] == "abort")
+      check("override #{button}", packet(85_000, :l, :y, button, radius: 350) == [[:l, button].sort, [350, 0]] && last[6] == "abort")
     end
     select
     begin_roll
-    packet(90_000, :l, L3)
-    check("clock jump", packet(149_000, :l, L3) == [[:l], [1480, 0]] && last[6] == "abort")
+    packet(90_000, :l, :y)
+    check("clock jump", packet(149_000, :l, :y) == [[:l], [1480, 0]] && last[6] == "abort")
     select
     begin_roll
-    packet(80_000, :l, L3)
-    check("missed B window", packet(120_000, :l, L3) == [[:l], [1480, 0]] && last[6] == "abort")
+    packet(80_000, :l, :y)
+    check("missed B window", packet(120_000, :l, :y) == [[:l], [1480, 0]] && last[6] == "abort")
     select
     begin_roll
-    check("reversed time", packet(49_999, :l, L3) == [[:l], [1480, 0]] && last[6] == "abort")
+    check("reversed time", packet(49_999, :l, :y) == [[:l], [1480, 0]] && last[6] == "abort")
     select
     begin_roll
     @shared["zl_sneak_calibration"]["forward_roll"]["run"].clear
-    check("fault -> fresh raw", packet(90_000, :l, L3, radius: 333) == [[:l], [333, 0]] && last[6] == "error")
+    check("fault -> fresh raw", packet(90_000, :l, :y, radius: 333) == [[:l], [333, 0]] && last[6] == "error")
     select
     begin_roll
     external = OpenStruct.new(press_buttons: [:a], unpress_buttons: [], to_binary: nil)
     check("external priority", packet(85_000, :l, external: external).first == [:a, :l] && last[6] == "abort")
     select
     begin_roll
-    packet(60_000, :zl, :zr, :minus, :right, L3)
+    packet(60_000, :zl, :zr, :minus, :right, :y)
     check("switch layer", @shared["current_layer_key"] == "right" && last[6] == "abort")
     packet(70_000, :l)
-    check("other layer untouched", packet(80_000, :l, L3) == [[:l, L3], [1480, 0]])
+    check("other layer untouched", packet(80_000, :l, :y) == [[:l, :y], [1480, 0]])
     select
     packet(0, :l, radius: 0)
     check("normal dacan", packet(8_000, :l).first == [:zr])
-    check("existing dacan priority", packet(15_000, :l, L3).first.include?(:zr) && last[6] == "reject")
+    check("existing dacan priority", packet(15_000, :l, :y).first.include?(:zr) && last[6] == "reject")
     other = "\x21".b + "\x00".b * 63
     check("non-operation passthrough", PBM::Processor.new(PBM::Domains::InboundProconBinary.new(binary: other)).process == other)
   end
@@ -263,7 +262,7 @@ class RollReplay
      [320_000, 0, "gp0"], [320_000, 57, "mid"], [380_000, 57, "gp57"]].each do |us, gp, id|
       select("auto", gp: gp)
       (0...us).step(10_000) { |t| packet(t, :l) }
-      packet(us, :l, L3)
+      packet(us, :l, :y)
       check("auto GP#{gp} #{us}", last[3] == id && last[6] == (id == "auto" ? "reject" : "start"))
     end
     select("common", log: false)
@@ -274,7 +273,78 @@ class RollReplay
     @console.closed = false
   end
 
+  def check_layer(layer, key, id, jump, hold)
+    PBM::Procon.reset!
+    packet(0, :zr, :zl, :minus, layer)
+    check("prefix #{layer}", @shared["current_layer_key"] == layer.to_s)
+    check("#{layer} normal Y", packet(10_000, :y).first == [:y])
+    [20_000, 40_000, 60_000].each { |t| packet(t, key) }
+    check("#{layer} #{key} L3 passthrough", packet(70_000, key, :thumbl) == [[key, :thumbl].sort, [1480, 0]])
+    (0..jump + hold + 1).each do |i|
+      keys, xy = packet(80_000 + (i * 1_000_000 + 59) / 60, key, :y)
+      expected = (jump...jump + hold).cover?(i) ? [:b, key] : [key]
+      event = i.zero? ? "start" : (i > jump + hold ? "done" : "play")
+      check("#{layer} #{key} #{id} frame #{i}", keys == expected && last[3] == id && last[6] == event)
+      check("#{layer} full return", xy == [1480, 0]) if i >= jump + hold
+    end
+    @shared["zl_sneak"] = { "locked" => true }
+    packet(@time + 10_000, key, radius: 800)
+    check("#{layer} #{key} sneak", packet(@time + 10_000, key, :y, radius: 800) == [[key], [1172, 0]])
+    check("#{layer} #{key} release", packet(@time + 10_000, key, :y, radius: 1451) == [[key], [1451, 0]])
+    PBM::Procon.reset!
+    packet(0, :zr, :zl, :minus, layer)
+    packet(10_000, key, radius: 0)
+    check("#{layer} #{key} normal dacan", packet(20_000, key).first == [:zr])
+    check("#{layer} #{key} busy dacan", packet(25_000, key, :y).first.include?(:zr) && last[6] == "reject")
+  end
+
+  def layer_replays(path)
+    previous = ZlForwardRoll.current
+    mappings = {
+      "methods" => { up: ["fixed", 20, 2], down: ["perpendicular", 13, 2], left: ["short3", 13, 3] },
+      "layers" => { up: ["short3", 13, 3], down: ["instant", 0, 2], left: ["short", 13, 2] }
+    }
+    mappings.each do |mode, mapping|
+      select(mode, path: path)
+      @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
+      ZlSneakReports.check_roll!(@config.neutral_position, path: path, calibration: @profile, name: mode)
+      mapping.each do |layer, pattern|
+        [:l, :zl].each { |key| check_layer(layer, key, *pattern) }
+      end
+    end
+
+    # Switch from short3 to instant while Y remains down.
+    PBM::Procon.reset!
+    begin_roll
+    packet(60_000, :zr, :zl, :minus, :down, :y)
+    check("switch during roll aborts", last[6] == "abort" && @shared["current_layer_key"] == "down")
+    (70_000..180_000).step(10_000) do |t|
+      check("held Y across layers", packet(t, :l, :y) == [[:l], [1480, 0]])
+    end
+    packet(190_000, :l)
+    check("new press on down", packet(200_000, :l, :y).first == [:b, :l] && last[3] == "instant")
+    packet(210_000, :zr, :zl, :minus, :right)
+    [220_000, 240_000, 260_000].each { |t| packet(t, :l) }
+    check("right manual", packet(270_000, :l, :y) == [[:l, :y], [1480, 0]])
+    packet(280_000, :zr, :zl, :minus, :up)
+    check("D-pad alone leaves preset intact", packet(290_000, :left).first == [:left] && last[3] == "short3")
+    packet(300_000, :y)
+    [310_000, 330_000, 350_000].each { |t| packet(t, :l, :y) }
+    check("Y before swim does not fire", last[6] == "idle")
+  ensure
+    ZlForwardRoll.current = previous
+    @config = PBM::ButtonsSettingConfiguration::Loader.load(setting_path: File.join(DIR, "swim.yml"))
+  end
+
   def invalid
+    %w[layers methods].each do |mode|
+      begin
+        select(mode, path: File.join(DIR, "roll_patterns.json"), lab: true)
+        raise "accepted #{mode} with lab"
+      rescue ArgumentError
+        check("no lab in #{mode}", true)
+      end
+    end
     [{ hold: 0 }, { jump: -1 }, { jump: 3 }, { hold: 1.5 }, { radii: [1, 1] },
      { radii: [1, 1, 0, 1, 1] }, { radii: [1, -1, 1, 1, 1] }, { radii: [1, 2, 1, 1, 1] },
      { angles: [0, 0, 0, 0, 3] }, { angles: [0, 0, "1", 0, 0] }].each do |bad|
@@ -290,8 +360,8 @@ class RollReplay
   end
 
   def run
-    before = packet(0, :l, L3)
-    check("default passthrough", before == [[:l, L3], [1480, 0]])
+    before = packet(0, :l, :y)
+    check("default passthrough", before == [[:l, :y], [1480, 0]])
     PBM::Processor.prepend(ZlForwardRoll::Processor)
     timing
     directions
@@ -301,6 +371,8 @@ class RollReplay
     select("common", log: false)
     ZlSneakReports.check!(@config.neutral_position, @config.layers.fetch(:up).zl_sneak_filter)
     path = File.join(DIR, "roll_patterns.json")
+    layer_replays(path)
+    check("legacy layers restored", [:down, :left].none? { |layer| @config.layers.fetch(layer).zl_sneak_filter })
     patterns = JSON.parse(File.read(path)).fetch("patterns")
     patterns.each_key do |name|
       ZlSneakReports.check_roll!(@config.neutral_position, path: path, calibration: @profile, name: name)

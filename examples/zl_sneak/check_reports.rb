@@ -22,27 +22,32 @@ module ZlSneakReports
     player = ZlForwardRoll.new(**options.merge(clock: -> { now }, log: false))
     ZlForwardRoll.current = player
     id = player.name == "auto" ? "gp#{player.gp}" : player.name
-    p = JSON.parse(File.read(options.fetch(:path))).fetch("patterns").fetch(id)
-    jump = p["jump"]...(p["jump"] + p["hold"])
-    [:l, :zl].each do |key|
-      ProconBypassMan::Procon.reset!
-      30.times do |i|
-        now = i * 1_000_000 / 60
-        report(center, 1900, key)
-      end
-      p["angles"].each_with_index do |angle, i|
-        now = 500_000 + (i * 1_000_000 + 59) / 60
-        a = angle * Math::PI / 180
-        u = Direction.new(Math.cos(a), Math.sin(a))
-        r = options.fetch(:calibration).threshold(u) / ZlSneakCalibration::RATIO * p["radii"][i]
-        keys, xy = report(center, 1900, key, :thumbl, both_axes: true)
-        unless keys == (jump.cover?(i) ? [:b, key] : [key]) &&
-               Math.hypot(xy[0] - u.relative_x * r, xy[1] - u.relative_y * r) <= 0.71
-          abort "前ロールの模擬出力が異なります。#{id} / #{key} / index #{i}"
+    patterns = JSON.parse(File.read(options.fetch(:path))).fetch("patterns")
+    (player.layer_patterns || { up: id }).each do |layer, pattern|
+      p = patterns.fetch(pattern)
+      jump = p["jump"]...(p["jump"] + p["hold"])
+      [:l, :zl].each do |key|
+        ProconBypassMan::Procon.reset!
+        now = 0
+        report(center, 0, :zr, :zl, :minus, layer) if player.layered?
+        30.times do |i|
+          now = i * 1_000_000 / 60
+          report(center, 1900, key)
         end
+        p["angles"].each_with_index do |angle, i|
+          now = 500_000 + (i * 1_000_000 + 59) / 60
+          a = angle * Math::PI / 180
+          u = Direction.new(Math.cos(a), Math.sin(a))
+          r = options.fetch(:calibration).threshold(u) / ZlSneakCalibration::RATIO * p["radii"][i]
+          keys, xy = report(center, 1900, key, :y, both_axes: true)
+          unless keys == (jump.cover?(i) ? [:b, key] : [key]) &&
+                 Math.hypot(xy[0] - u.relative_x * r, xy[1] - u.relative_y * r) <= 0.71
+            abort "前ロールの模擬出力が異なります。#{layer} / #{pattern} / #{key} / index #{i}"
+          end
+        end
+        now += 17_000
+        abort "前ロール後の手動復帰に失敗しました。" unless report(center, 350, key, :y) == [[key], 350]
       end
-      now += 17_000
-      abort "前ロール後の手動復帰に失敗しました。" unless report(center, 350, key, :thumbl) == [[key], 350]
     end
   ensure
     ProconBypassMan::Procon.reset!

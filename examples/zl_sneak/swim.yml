@@ -5,26 +5,39 @@ setting: |-
   profile = ::ZlSneakCalibration.current&.bind_center(neutral_position.to_a) if defined?(::ZlSneakCalibration)
   speeds = ::ZlSneakSpeed.current&.for_center(neutral_position.to_a) if defined?(::ZlSneakSpeed)
 
+  sneak = { radius: ENV.fetch("PBM_ZL_SNEAK_RADIUS", "1172").to_i,
+             half_min: ENV.fetch("PBM_ZL_HALF_MIN", "560").to_i,
+             half_max: ENV.fetch("PBM_ZL_HALF_MAX", "1040").to_i, settle_ms: 50, dead_zone: 200,
+             cancel_macro: :dacan, l_cancel_macro: :dacan_l, full_profile: profile, speed_profile: speeds,
+             full_at: (ENV["PBM_ZL_SNEAK_FIXED"] == "1" ? nil : ENV.fetch("PBM_ZL_FULL_AT", "1480").to_i) }
+
   # 上: LまたはZLで固定。両方押したときの慣性キャンセルはLを優先する。
   layer :up do
     open_macro :dacan_l, steps: [:pressing_zr_for_0_02sec, :pressing_zr_and_pressing_l_for_0_25sec], if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:l]
     open_macro :dacan, steps: [:pressing_zr_for_0_02sec, :pressing_zr_and_pressing_zl_for_0_25sec], if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:zl]
-    zl_sneak radius: ENV.fetch("PBM_ZL_SNEAK_RADIUS", "1172").to_i,
-             half_min: ENV.fetch("PBM_ZL_HALF_MIN", "560").to_i,
-             half_max: ENV.fetch("PBM_ZL_HALF_MAX", "1040").to_i, settle_ms: 50, dead_zone: 200,
-             cancel_macro: :dacan, l_cancel_macro: :dacan_l, full_profile: profile, speed_profile: speeds,
-             full_at: (ENV["PBM_ZL_SNEAK_FIXED"] == "1" ? nil : ENV.fetch("PBM_ZL_FULL_AT", "1480").to_i)
+    zl_sneak **sneak
   end
 
-  # 下: 比較用。同じマクロに従来のLでの上限制御を組み合わせる。
-  layer :down do
-    macro :dacan, if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:zl]
-    left_analog_stick_cap cap: 1172, if_pressed: [:l], combined_press_is_pressed: [:zl], force_neutral: [:l]
+  if defined?(::ZlForwardRoll) && ::ZlForwardRoll.current&.layered?
+    # 比較中は3方向の助走、スニーキングと慣性キャンセルの条件をそろえる。
+    [:down, :left].each do |direction|
+      layer direction do
+        macro :dacan_l, if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:l]
+        macro :dacan, if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:zl]
+        zl_sneak **sneak
+      end
+    end
+  else
+    # 従来の比較用レイヤーは単独パターン・通常起動・測定時に維持する。
+    layer :down do
+      macro :dacan, if_tilted_left_stick: { threshold: 1100 }, if_pressed: [:zl]
+      left_analog_stick_cap cap: 1172, if_pressed: [:l], combined_press_is_pressed: [:zl], force_neutral: [:l]
+    end
+    layer :left do
+      left_analog_stick_cap cap: 1160, if_pressed: [:zl, :a], force_neutral: [:a]
+    end
   end
 
-  # 右: 補助なし。左: ZL + Aの間だけ上限1160。
+  # 右は常に補助なし。
   layer :right do
-  end
-  layer :left do
-    left_analog_stick_cap cap: 1160, if_pressed: [:zl, :a], force_neutral: [:a]
   end

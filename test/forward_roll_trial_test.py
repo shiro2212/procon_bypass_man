@@ -44,7 +44,13 @@ esac''',
         'ruby': '''echo "$*" >> "$HOME/calls"
 case "$*" in
 *--check*) if [[ $FAULT == check ]]; then exit 75; fi;;
-*--run*) echo ROLL,1,0,short3,0,0,start,0,0,0,0,0,0 >&2
+*--run*)
+  if [[ " $* " == *" --roll-log "* ]]; then
+    echo '[ROLL] 上 / hardbrake' >&2
+    echo ROLL,1000,0,hardbrake,0,0,start,0,0,0,0,0,0 >&2
+    echo ROLL,18000,17000,hardbrake,1,1,play,0,0,0,0,2398,1605 >&2
+    echo ROLL,35000,17000,hardbrake,-1,0,done,0,0,0,0,0,0 >&2
+  fi
   if [[ $FAULT == runtime ]]; then exit 76; fi;;
 esac''',
     }.items():
@@ -53,7 +59,7 @@ esac''',
         p.chmod(0o755)
 
     def trial(state, fault='none', *, guarded=False, pattern='short3', blocked=False,
-              reject=None, reverse=False, **extra):
+              reject=None, reverse=False, tansan=None, roll_log=False, **extra):
         (base / 'state').write_text(state)
         (base / 'calls').write_text('')
         (base / 'priv').write_text('')
@@ -61,6 +67,11 @@ esac''',
         flags = ['--stopped-only'] if guarded else []
         if reject is not None:
             flags.append('--reject' if reject else '--no-reject')
+        if tansan:
+            flags.append(tansan)
+        if roll_log:
+            flags.append('--roll-log')
+        logs_before = set((base / 'pbm-roll-logs').glob('roll-GP*'))
         if reverse:
             flags.reverse()
         args = ([] if pattern is None else [pattern, '0']) + flags
@@ -82,21 +93,32 @@ esac''',
             opts += ' --roll-lab'
         if reject is not None:
             opts += ' --roll-reject' if reject else ' --roll-no-reject'
+        if tansan:
+            opts += ' ' + tansan
         prefix = 'sudo ' + ('-n ' if guarded else '') + f'{base}/ruby examples/zl_sneak/app.rb '
         expected = [] if fault == 'lock' else [prefix + '--check ' + opts]
         if change:
             expected.append('sudo systemctl stop pbm.service')
         if attempt:
-            expected.append(prefix + '--run ' + opts + ' --roll-log')
+            expected.append(prefix + '--run ' + opts + (' --roll-log' if roll_log else ''))
         if change:
             expected.append('sudo systemctl start pbm.service')
         assert priv == expected, detail
-        if attempt:
+        logs_after = set((base / 'pbm-roll-logs').glob('roll-GP*'))
+        output = proc.stdout + proc.stderr
+        assert 'ROLL,1000,' not in output, detail
+        if attempt and roll_log:
             log = pathlib.Path(proc.stdout.split('ログ ')[-1].strip())
-            assert log.parent == base / 'pbm-roll-logs', detail
-            marker = 'sudo: denied' if fault == 'denied' else 'ROLL,1,0'
+            assert logs_after - logs_before == {log}, detail
+            marker = 'sudo: denied' if fault == 'denied' else 'ROLL,1000,'
             assert marker in log.read_text(), detail
-            assert 'ROLL,1,0' not in proc.stdout + proc.stderr, detail
+            if fault != 'denied':
+                assert '[ROLL] 上 / hardbrake' in output and '[ROLL] hardbrake / B開始' in output, detail
+        else:
+            assert logs_before == logs_after and 'ログ ' not in output, detail
+            assert '[ROLL] 上 / hardbrake' not in output and 'B開始' not in output, detail
+        if fault == 'denied' and attempt:
+            assert 'sudo: denied' in proc.stderr, detail
         print('PASS', state, fault, args, extra)
 
     for state in ('active', 'inactive', 'failed'):
@@ -120,6 +142,9 @@ esac''',
     trial('failed', guarded=True, pattern='brake')
     trial('failed', guarded=True, pattern='line')
     trial('inactive', pattern=None)
+    trial('active', pattern=None, tansan='--no-tansan')
+    trial('active', pattern='powerstop', tansan='--tansan-legacy')
+    trial('failed', pattern='powerstop', tansan='--tansan-frames=30', reject=True, reverse=True)
     for reject in (True, False):
         trial('inactive', pattern=None, reject=reject)
         trial('active', pattern='hardbrake', reject=reject)
@@ -127,7 +152,17 @@ esac''',
             trial('failed', guarded=True, pattern='powerstop', reject=reject, reverse=reverse)
             trial('active', guarded=True, pattern='powerstop', reject=reject, reverse=reverse, blocked=True)
 
-    for args in (['--no-rejec'], ['powerstop', '--no-reject', '0'], ['powerstop', 'not-gp'],
+    assert not (base / 'pbm-roll-logs').exists()
+    for fault in ('none', 'runtime', 'denied'):
+        trial('active', fault, pattern='powerstop', roll_log=True)
+    trial('inactive', pattern=None, roll_log=True, guarded=True, reject=True, reverse=True)
+    trial('active', pattern='powerstop', tansan='--no-tansan', roll_log=True)
+    trial('active', pattern='powerstop')  # leave the previous log untouched
+
+    for args in (['--roll-log', '--roll-log'], ['--roll-lo'], ['--tansan-frames=0'], ['--tansan-frames=121'], ['--tansan-frames=x'],
+                 ['--tansan-legacy', '--no-tansan'], ['--tansan-frames=30', '--tansan-legacy'],
+                 ['--no-tansan', '--tansan-frames=30'], ['--no-tansan', '--no-tansan'],
+                 ['--no-rejec'], ['powerstop', '--no-reject', '0'], ['powerstop', 'not-gp'],
                  ['powerstop', '0', '--no-reject', '--stopped-onl'],
                  ['powerstop', '0', '--no-reject', '--no-reject'],
                  ['powerstop', '0', '--reject', '--reject'],

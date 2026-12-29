@@ -98,6 +98,49 @@ def trace(rows, method, *, early=False, limit=LIMIT):
     return states
 
 
+def _merge(intervals):
+    """Union of closed intervals, including fractional positions."""
+    result = []
+    for a,b in sorted(intervals):
+        if a>b:
+            continue
+        if result and a<=result[-1][1]:
+            result[-1] = result[-1][0],max(b,result[-1][1])
+        else:
+            result.append((a,b))
+    return result
+
+
+def reachability(first,known):
+    """After scoring only. Bound horizontal hits from the movement cap alone.
+
+    Relax stops, timing faults and the dead zone. An ideal trajectory may
+    know all destinations in advance. No trajectory or actions are returned.
+    """
+    # positions[j] holds all distances from the origin that can be reached
+    # with at least j hits so far. Preserve disjoint choices after a turn.
+    positions = [[(0.,0.)]]
+    previous = first+FIRST+DELAY-STEP
+    outside = 0
+    for frame,target in known:
+        if frame<=previous or (frame-previous)%STEP or not isfinite(target):
+            raise ValueError("横追従の採点位置と順序を確認してください。")
+        budget = LIMIT*((frame-previous)//STEP)
+        previous = frame
+        expanded = [_merge((a-budget,b+budget) for a,b in group)
+                    for group in positions]
+        if abs(target)>expanded[0][0][1]+5:
+            outside += 1
+        positions = [expanded[0]]
+        for j,group in enumerate(expanded):
+            keep = expanded[j+1] if j+1<len(expanded) else []
+            hit = [(max(a,target-5),min(b,target+5)) for a,b in group]
+            possibilities = _merge(keep+hit)
+            if possibilities:
+                positions.append(possibilities)
+    return outside,len(positions)-1
+
+
 def summary(rows,truth):
     """Score relative displacement at labeled destinations, including holds.
 
@@ -118,6 +161,9 @@ def summary(rows,truth):
              "時刻不良は分母に残し誤差集計から除外。"]
     if not known:
         return lines
+    outside,ceiling = reachability(first,known)
+    lines.append(f"移動上限だけで届かない点 {outside}/{len(known)}　"
+                 f"全正解を事前に知り停止も無視した理論上限 {ceiling}/{len(known)}点")
     for name in ("加速考慮","短期減衰",*METHODS):
         states = trace(rows,name)
         errors = []

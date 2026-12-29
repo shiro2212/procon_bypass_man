@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d4"))
 from follow import Row
-from shadow import METHODS, summary, trace, local_segments, local_errors
+from shadow import METHODS, summary, trace, local_segments, local_errors, reachability
 
 
 def series(xs, first=0):
@@ -18,6 +18,31 @@ def labels(rows):
 
 
 class ShadowTest(unittest.TestCase):
+    def test_reachability_accounts_for_delay_gaps_and_turns(self):
+        # Each of the first two positions is reachable from the origin,
+        # but no single trajectory can cover both in one 12px step.
+        self.assertEqual(reachability(0,[(12,17),(15,-17)]),(0,1))
+        self.assertEqual(reachability(0,[(12,17),(15,-17),(18,-27)]),(0,2))
+        self.assertEqual(reachability(100,[(112,17.01),(118,41)]),(1,1))
+        self.assertEqual(reachability(0,[]),(0,0))
+        for bad in [[(9,0)],[(13,0)],[(12,0),(12,2)],[(12,float("nan"))]]:
+            with self.assertRaises(ValueError):
+                reachability(0,bad)
+
+    def test_reachability_matches_exhaustive_integer_paths(self):
+        # For integer labels and step limits all interval ends are integers.
+        for goals in ((-16,9,27,-5,35), (30,26,10,-12,-20), (0,20,40,10,0)):
+            best = {0:0}
+            for goal in goals:
+                choices = {}
+                for pos,score in best.items():
+                    for dest in range(pos-12,pos+13):
+                        updated = score+int(abs(dest-goal)<=5)
+                        choices[dest] = max(choices.get(dest,0),updated)
+                best = choices
+            points = [(12+3*i,x) for i,x in enumerate(goals)]
+            self.assertEqual(reachability(0,points)[1],max(best.values()))
+
     def test_stationary_relative_to_camera(self):
         rows = [replace(r,flow=(3.,0.)) for r in series(range(0,115,3))]
         lengths,errors = local_errors(rows,labels(rows))

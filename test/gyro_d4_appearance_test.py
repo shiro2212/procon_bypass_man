@@ -35,6 +35,14 @@ def tilted(x=960,count=4,opposite=False):
     return image
 
 
+def upright(shift):
+    image = np.zeros((1080,1920,3),np.uint8)
+    cv.ellipse(image,(960,540),(35,80),0,0,360,(22,186,202),-1)
+    for n in range(4):
+        cv.ellipse(image,(960+shift,509+17*n),(21,5),0,0,360,(72,30,42),-1)
+    return image
+
+
 class TiltedTest(unittest.TestCase):
     def setUp(self):
         cv.setNumThreads(2)
@@ -42,12 +50,6 @@ class TiltedTest(unittest.TestCase):
         self.assertIsNotNone(self.ref.side)
 
     def test_offset_upright_bars_require_both_ends_and_a_unique_axis(self):
-        def upright(shift):
-            image = np.zeros((1080,1920,3),np.uint8)
-            cv.ellipse(image,(960,540),(35,80),0,0,360,(22,186,202),-1)
-            for n in range(4):
-                cv.ellipse(image,(960+shift,509+17*n),(21,5),0,0,360,(72,30,42),-1)
-            return image
         pos = (960,540)
         side = upright(11)
         self.assertEqual(initial_height(side,pos),(161,False))
@@ -58,6 +60,32 @@ class TiltedTest(unittest.TestCase):
             initial_height(upright(0),pos)
         side[:485] = 0
         self.assertIsNone(_stripe_stack(side,pos,161))
+
+    def test_narrow_tip_refines_level_bars_only_when_body_agrees(self):
+        pos = (960,540)
+        _,height,pose = _stripe_stack(upright(11),pos,161)
+        for offset,expected in ((-8,956),(8,964),(-17,960),(17,960)):
+            with self.subTest(offset=offset):
+                image = upright(11)
+                image[:471] = np.roll(image[:471],offset,axis=1)
+                center,_,_ = _stripe_stack(image,pos,height,pose)
+                self.assertAlmostEqual(center[0],expected,delta=.25)
+
+    def test_dense_base_requires_previous_pose_and_consistent_direction(self):
+        pos = (960,540)
+        _,height,pose = _stripe_stack(tilted(),pos,160)
+        # Four visible rows suffice at full resolution, only two when
+        # subsampled. A conflicting shift or just two rows cannot qualify.
+        for rows,shift,accept in ((4,7,True),(2,7,False),(4,-7,False)):
+            with self.subTest(rows=rows,shift=shift):
+                image = tilted()
+                image[574:595] = np.roll(image[574:595],shift,axis=1)
+                image[574+rows:595] = 0
+                self.assertIsNone(_stripe_stack(image,pos,height))
+                result = _stripe_stack(image,pos,height,pose)
+                self.assertEqual(result is not None,accept)
+                if result:
+                    self.assertLess(dist(result[0],pos),2.)
 
     def test_shift_with_intact_bars(self):
         for x in (966,971,968):

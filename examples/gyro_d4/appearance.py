@@ -137,9 +137,9 @@ def _stripe_stack(image,anchor,height,previous=None,*,allow_offset=True):
         guess = rx
     color = (red>85)&(g>52)&(red+g-2*b>-8)
     upper = (red>100)&(g>85)&(red+g-2*b>10)
-    def midpoint(mask,a,b,minimum,maximum):
+    def midpoint(mask,a,b,minimum,maximum,stride=2):
         center = []
-        for j in range(round(y+a*h),round(y+b*h),2):
+        for j in range(round(y+a*h),round(y+b*h),stride):
             row = np.flatnonzero(mask[j])
             row = row[abs(row-guess)<.39*h]
             if len(row)>minimum*h and row[-1]-row[0]<maximum*h:
@@ -147,6 +147,12 @@ def _stripe_stack(image,anchor,height,previous=None,*,allow_offset=True):
         return float(np.median(center)) if len(center)>=3 else None
     crown = midpoint(upper,-.45,-.37,.1,.38)
     base = midpoint(color,.22,.33,.38,.64)
+    if base is None and previous is not None and crown is not None:
+        # A strong pitch angle leaves only the top of the base in view.
+        # Check adjacent rows and agree with the existing orientation.
+        dense = midpoint(color,.22,.33,.38,.64,1)
+        if dense is not None and abs(dense-.6*tilt-guess)<.04*h:
+            base = dense
     if base is None:
         return
     if crown is not None and abs(crown-guess)<.12*h:
@@ -166,6 +172,14 @@ def _stripe_stack(image,anchor,height,previous=None,*,allow_offset=True):
         # Smooth only the offset between the rotating bars and the body.
         # The measured image displacement itself stays on the current frame.
         tx = guess+.3*(tx-guess)
+        # The fin may bias the broad crown as the bars become level.
+        # A narrow tip gives a second axis only when the base agrees.
+        if abs(tilt)<.04*h and crown is not None:
+            tip = midpoint(upper,-.50,-.46,.04,.24)
+            if (tip is not None and np.ptp([tx,tip,crown,base])<.06*h
+                    and abs(tip-rx)<=26 and abs(tip-x)<.2*h
+                    and min(left+tip,1919-left-tip)>=.38*h):
+                tx = .5*(tx+tip)
     return (left+tx,top+y),round(h),(tx-x,tilt,width)
 
 

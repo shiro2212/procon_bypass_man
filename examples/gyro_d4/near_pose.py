@@ -129,6 +129,32 @@ def refine_axis(image,center,h):
     return center
 
 
+def _one_sided_overlap(original,patch,bgr,old,clean,halo):
+    """Recheck the same peak against the torso when one neighbor enters.
+
+    Keep both flanks of the original and a three-pixel border. Only a
+    substantial, one-sided yellow intrusion outside that border qualifies.
+    Never restore missing foreground or move a competing peak.
+    """
+    b,g,r = bgr.astype(np.int16).transpose(2,0,1)
+    spill = (np.minimum(g,r)-b>40)&(g>60)&(halo==0)
+    left,right = spill[12:-12,:30].sum(),spill[12:-12,31:].sum()
+    if max(left,right)<.05*old.sum() or min(left,right)>.1*max(left,right):
+        return False
+    for part in (np.s_[:,:30],np.s_[:,31:]):
+        mask = old[part]
+        if mask.sum()<6 or clean[part][mask].mean()<.65:
+            return False
+    torso = np.s_[12:-12,8:-8]
+    if cv.matchTemplate(patch[torso],original[torso],cv.TM_CCOEFF_NORMED)[0,0]<.55:
+        return False
+    # Ignore only new pixels on the intruding side outside the border.
+    side = np.s_[:,:30] if left>right else np.s_[:,31:]
+    visible = clean.copy()
+    visible[side] &= halo[side]!=0
+    return np.sum(old&visible)>=.60*np.sum(old|visible)
+
+
 def locate(image,anchor,original,height,proposal=None,split=False,*,measured=False):
     """Compare the same identity at neighboring scales without adapting the template."""
     sizes = [round(height*f) for f in (1.,1-SCALE_STEP,1+SCALE_STEP)]
@@ -143,7 +169,10 @@ def locate(image,anchor,original,height,proposal=None,split=False,*,measured=Fal
     # A minor scale change can shift the peak on the same body. Compare
     # in the same four-pixel radius as in the 80px template. Keep the competing peak test
     # within each scale even for large objects.
-    if (peak<.55 or dist(center,anchor)>32 or min(x,1919-x)<.38*h
+    # A marginal score can pass only the stricter, same-position overlap
+    # check below. All candidates still participate in the original veto.
+    minimum = .50 if measured and split else .55
+    if (peak<minimum or dist(center,anchor)>32 or min(x,1919-x)<.38*h
             or min(y,1079-y)<.54*h
             or peak-second<.12 or any(dist(center,p)>max(6.,.05*min(h,h2)) and peak-q<.12
                                      for q,p,h2,*_ in choices)):
@@ -152,14 +181,19 @@ def locate(image,anchor,original,height,proposal=None,split=False,*,measured=Fal
     current = patch[:,:,0]>.25
     foot = np.s_[70:81,19:42]
     overlap = np.sum(old&current)/max(1,np.sum(old|current))
-    if measured and split and overlap<.60 and np.sum(old&current)>=.80*np.sum(old):
+    if current[:18,19:42].mean()<.45:
+        return
+    if peak<.55 or overlap<.60:
+        if not (measured and split and np.sum(old&current)>=.80*np.sum(old)):
+            return
         # Keep the supported silhouette, excluding low-chroma spill beyond
         # a small halo around the reference. Never restore missing pixels.
         halo = cv.dilate(old.astype(np.uint8),np.ones((7,7),np.uint8))
         clean = current & ((halo!=0)|(patch[:,:,0]>.35))
         overlap = np.sum(old&clean)/max(1,np.sum(old|clean))
-    if overlap<.60 or current[:18,19:42].mean()<.45:
-        return
+        if peak<.55 or overlap<.60:
+            if peak-second<.15 or not _one_sided_overlap(original,patch,bgr,old,clean,halo):
+                return
     # A thin foot must still cover half its original area. Require
     # stronger torso and full-mask agreement before measuring both ends.
     if current[foot].mean()<.25 and (

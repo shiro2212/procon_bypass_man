@@ -251,6 +251,8 @@ def main(argv=None):
                       help="12Fごとに目視中心から新しく開始して採点")
     mode.add_argument("--auto-start-sweep",action="store_true",
                       help="12Fごとに目視中心を指定し、各開始画像で全高を推定して採点")
+    mode.add_argument("--selection-sweep",action="store_true",
+                      help="目視中心を使わずD3の静止選択とD4の移動確認を録画で比較")
     mode.add_argument("--seed",type=float,nargs=3,metavar=("X","Y","全高"))
     mode.add_argument("--click",type=float,nargs=2,metavar=("X","Y"),
                       help="指定した中心と初期画像だけから全高を推定")
@@ -262,11 +264,15 @@ def main(argv=None):
     try:
         seek,first,last,t0,t1 = args.window
         truth = labels(args.truth,first,last)
-        if args.start_sweep is not None or args.auto_start_sweep:
+        if args.start_sweep is not None or args.auto_start_sweep or args.selection_sweep:
             if args.landmark or args.other:
                 p.error("開始位置の比較には目印・別個体を使いません。")
             with closing(recording(args.video,seek,first,last,t0,t1)) as images:
-                result = start_sweep(images,first,args.start_sweep,truth)
+                if args.selection_sweep:
+                    import handoff
+                    result = handoff.sweep(images,first,truth)
+                else:
+                    result = start_sweep(images,first,args.start_sweep,truth)
             if args.auto_start_sweep:
                 print("各開始画像で全高を自動推定")
             print(result)

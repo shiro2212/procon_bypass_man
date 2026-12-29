@@ -80,6 +80,31 @@ class NearPoseTest(unittest.TestCase):
                       np.zeros((1080,1920,3),np.uint8)):
             self.assertIsNone(self.target.locate(image,(960,540)))
 
+    def test_marginal_peak_needs_one_sided_spill_and_intact_body(self):
+        image = balloon()
+        pos = (960,540)
+        original = self.target.ref.target
+        hit = near_pose._search(image,pos,original,160,split=True,measured=True)
+        def match(sides,*,cut=False,rival=.30,measured=True):
+            area,bgr = hit[4].copy(),hit[5].copy()
+            for side in sides:
+                area[12:-12,side,0] = .5
+                bgr[12:-12,side] = (22,186,202)
+            if cut:
+                area[:,:18] = 0
+                bgr[:,:18] = 0
+            candidate = (.53,hit[1],160,rival,area,bgr)
+            with patch.object(near_pose,"_search",side_effect=[candidate,None,None]):
+                return near_pose.locate(image,pos,original,160,split=True,measured=measured)
+        left,right = np.s_[:5],np.s_[-5:]
+        for side in (left,right):
+            self.assertIsNotNone(match([side]))
+            self.assertIsNone(match([side],measured=False))
+            self.assertIsNone(match([side],rival=.40))
+        self.assertIsNone(match([]))
+        self.assertIsNone(match([left,right]))
+        self.assertIsNone(match([right],cut=True))
+
     def test_reject_competing_matches_within_and_across_scales(self):
         pos = (960,540)
         original = self.target.ref.target

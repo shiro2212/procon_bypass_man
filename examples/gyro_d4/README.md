@@ -1,5 +1,47 @@
 # D4　対戦録画の敵追跡と試し撃ちの移動バルーン追跡
 
+## 第28版　保留画像を17枚の前後関係で見直す
+
+第27版で保留にした画像に絞り、画面を拡大して時間を前後できるようにする。保留にした理由が別の敵の見落としなら、すでに枠のある画像も対象になる。第27版のCVATプロジェクトをそのまま使い、確認画面からは注釈を変更しない。
+
+### 抽出と比較
+
+第25版と同じ環境で実行する。`--previous` は第27版の `decisions.json`、`compare/drafts.json`、`jobs.csv` があるフォルダ。第25版の全録画を各1回指定する。第24版の除外条件を適用し、2種類の記録で保留・矩形・画像ハッシュが一致することを確認する。保留のある録画から対象と前後1・2・3・5・8・12・18・24フレームを抽出する。中央のJPEGと表示時刻を照合し、前後がそろわない場合は中断する。
+
+```bash
+python3 examples/gyro_d4/enemy_holds.py --inventory validation24 --batch review25 \
+  --previous context27 --out holds28 extract --video "$MATCH_A" --video "$MATCH_B" \
+  --video "$MATCH_C" --video "$MATCH_D"
+
+python3 examples/gyro_d4/enemy_holds.py --inventory validation24 --batch review25 \
+  --previous context27 --out holds28/compare review --context holds28 --suggestions suggestions.json
+```
+
+`suggestions.json` は前後を比較して作成する判断案。保留画像ごとに1件の配列とし、`filename`、`sha256`、`task_frame`（0始まりの整数）、`decision`、`evidence`（根拠）、`focus`（拡大する箇所）、`boxes`（提案する全枠）を指定する。後者2項目はそれぞれ元画像の画素座標 `[左, 上, 右, 下]` の配列。拡大箇所は最低1か所を指定する。
+
+| decision | 扱い |
+| --- | --- |
+| revise | 対象画像に見える本体に基づき、矩形の変更を提案する |
+| check | 敵か飛沫かなど判断が分かれる箇所を示す |
+| keep | 第27版と同じ枠、または枠なしを提案する |
+| exclude | 遮蔽などで判別できず、画像全体を学習から外すよう提案する |
+
+枠を変更できる案は `revise` だけ。`compare/review.html` は修正案、要判断、現状維持案、除外案の順に開く。`queue.csv` で該当ジョブとフレーム、`summary.json` で集計を確認できる。
+
+### 確認結果をCVATのバックアップと照合する
+
+1. 比較画面で「全体」も確認し、リンク先で対象画像のすべての敵の枠を直す。敵なしを確認した画像には枠を付けない。判断できない画像はCVATの当該フレームを除外する。前後の画像は注釈対象に含めない。
+2. CVATで保存後、比較画面で画像全体の確認結果を記録する。初期値は全件「未確認」。中断・終了時は「確認記録を保存」でJSONをダウンロードし、再開時は「記録を開く」で読み込む。途中保存はできるが、未確認の記録を含むと変換できない。
+3. 第27版の保留以外も含め全件を確認し、第26版の手順で4ジョブを Acceptance / Completed にして画像付きバックアップを新規に書き出す。保留の確認記録も照合する場合は下記の第28版コマンドを使う。
+
+```bash
+python3 examples/gyro_d4/enemy_holds.py --inventory validation24 --batch review25 \
+  --previous context27 --out addition28 stage --backup reviewed27.zip \
+  --outcomes D4-v28-outcomes.json --reviewed-including-empty
+```
+
+確認記録は画像ハッシュ、タスク、ジョブ、フレーム番号と突き合わせる。各保留画像について、敵ありは1枠以上、敵なしは0枠、除外は削除済みフレームに一致することを確認する。判定の不一致や未確認があるとラベルを書き出さない。矩形位置の妥当性や個体ごとの正否は人が確認する。既存データへの結合や学習は行わない。
+
 ## 第27版　前後のフレームで第26版の下書きを見直す
 
 遠くの敵やインクから一瞬だけ出た敵を見分けるため、第25版で選んだ画像と、同じ録画の前後3・8フレームを並べる。注釈の対象は中央の1枚だけ。前後の画像は判断材料として使い、追加学習に混ぜない。

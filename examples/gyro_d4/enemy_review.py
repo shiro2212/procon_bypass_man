@@ -120,7 +120,7 @@ def yolo(box):
     return "0 " + " ".join(f"{n:.10f}" for n in values) + "\n"
 
 
-def stage(batch, inventory, reviewed, out, *, confirmed=False):
+def stage(batch, inventory, reviewed, out, *, confirmed=False, outcomes=None):
     """Build an isolated YOLO addition. Never edit a dataset or start training."""
     require(confirmed, "Confirm full review, including images without any boxes")
     require(not out.exists() and not out.is_symlink(), "Use a new output directory")
@@ -148,6 +148,12 @@ def stage(batch, inventory, reviewed, out, *, confirmed=False):
                 require(rows[filename]["sha256"] == digest, "Backup image mismatch")
             frames.update(boxes)
         require(seen == set(folders), "Incomplete project")
+    if outcomes is not None:
+        # A missing box on an ambiguous frame must never imply a reviewed negative.
+        require(outcomes and outcomes.keys() <= rows.keys(), "Unknown or empty review group")
+        for name, outcome in outcomes.items():
+            actual = "exclude" if name not in frames else ("positive" if frames[name] else "empty")
+            require(actual == outcome, f"Review disagrees with CVAT for {name}")
     count = sum(map(len, frames.values()))
     require(count > 0, "Empty project cannot be used for additional training")
     # Finish all checks before writing any new labels, including negative examples.

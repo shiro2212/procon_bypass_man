@@ -212,6 +212,24 @@ class ReviewDraftTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "new output"):
             review.stage(self.batch, self.inventory, ready, target, confirmed=True)
 
+    def test_hold_log_must_agree_with_completed_cvat_before_any_output(self):
+        def exclude(name, obj):
+            if name == "task_1/task.json":
+                obj["data"]["deleted_frames"] = [0]
+        ready = self.completed_fixture(exclude)
+        target = self.batch.parent / "addition"
+        empty, positive, removed, _ = [p.name for p in self.images]
+        for mismatch in [{}, {empty: "positive"}, {positive: "exclude"}, {removed: "empty"},
+                         {positive: "empty"}, {empty: "pending"}, {"extra.jpg": "exclude"}]:
+            with self.subTest(outcomes=mismatch), self.assertRaises(ValueError):
+                review.stage(self.batch, self.inventory, ready, target,
+                             confirmed=True, outcomes=mismatch)
+            self.assertFalse(target.exists())
+        outcomes = {empty: "empty", positive: "positive", removed: "exclude"}
+        report = review.stage(self.batch, self.inventory, ready, target, confirmed=True,
+                              outcomes=outcomes)
+        self.assertEqual(report, dict(images=3, excluded=1, empty=2, boxes=1))
+
     def test_refuse_incomplete_jobs_or_missing_review_confirmation(self):
         ready = self.completed_fixture()
         target = self.batch.parent / "addition"

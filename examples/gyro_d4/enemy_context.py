@@ -32,8 +32,9 @@ def prepare(batch, inventory, videos):
     return work
 
 
-def extract(video, targets, directory):
-    indices = sorted({i + d for i in targets for d in OFFSETS})
+def extract(video, targets, directory, *, offsets=OFFSETS):
+    require(targets and min(targets) + min(offsets) >= 0, "Missing earlier context")
+    indices = sorted({i + d for i in targets for d in offsets})
     photos = {}
     for frame, value in sample(video, 1, indices=indices):
         if frame is None:
@@ -56,7 +57,7 @@ def extract(video, targets, directory):
     for index, row in targets.items():
         require(abs(float(row["pts"]) - times[index]) <= 1e-6, "Selected timestamp mismatch")
         strip = [dict(photos[index+d], frame=index+d, pts=times[index+d],
-                      offset=d, ms=round((times[index+d]-times[index])*1000, 3)) for d in OFFSETS]
+                      offset=d, ms=round((times[index+d]-times[index])*1000, 3)) for d in offsets]
         require(all(a["pts"] < b["pts"] for a, b in zip(strip, strip[1:])),
                 "Unordered timestamps")
         result.append(dict(recording=video.stem, task_frame=int(row["task_frame"]),
@@ -64,8 +65,13 @@ def extract(video, targets, directory):
     return result
 
 
-def context(batch, inventory, videos, out):
+def context(batch, inventory, videos, out, *, selected=None, offsets=OFFSETS):
     work = prepare(batch, inventory, videos)
+    if selected is not None:
+        work = [(video, {i: r for i, r in targets.items() if r["filename"] in selected})
+                for video, targets in work]
+        require(selected and {r["filename"] for _, targets in work for r in targets.values()}
+                == set(selected), "Unknown or empty frame selection")
     require(not out.exists() and not out.is_symlink(), "Use a new context directory")
     out.parent.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory(dir=out.parent) as temp:
@@ -74,7 +80,9 @@ def context(batch, inventory, videos, out):
         frames.mkdir()
         records = []
         for video, targets in work:
-            records.extend(extract(video, targets, frames))
+            if not targets:
+                continue
+            records.extend(extract(video, targets, frames, offsets=offsets))
             print(video.stem, len(targets), flush=True)
         records.sort(key=lambda r: (r["recording"], r["task_frame"]))
         (staging / "index.json").write_text(json.dumps(records, allow_nan=False))
@@ -91,13 +99,13 @@ def indexed(items, rows):
     return result
 
 
-def verify_strip(record, row, frames):
+def verify_strip(record, row, frames, *, offsets=OFFSETS):
     require(record["recording"] == row["recording"]
             and type(record["task_frame"]) is int
             and record["task_frame"] == int(row["task_frame"]), "Wrong recording or task frame")
     strip = record["strip"]
-    require(tuple(p["offset"] for p in strip) == OFFSETS, "Wrong context order")
-    middle = strip[OFFSETS.index(0)]
+    require(tuple(p["offset"] for p in strip) == offsets, "Wrong context order")
+    middle = strip[offsets.index(0)]
     require(middle["filename"] == row["filename"] and middle["sha256"] == row["sha256"]
             and abs(middle["pts"] - float(row["pts"])) <= 1e-6, "Wrong center image")
     previous = None
@@ -134,11 +142,7 @@ def compare(row, before, after):
                 changed=old != new, priority=bool(hints or before["hold"]))
 
 
-def review(batch, inventory, context_dir, drafts, decisions, jobs, out):
-    _, rows = check_inputs(batch, inventory)
-    records = indexed(json.loads((context_dir / "index.json").read_text()), rows)
-    initial = indexed(json.loads(drafts.read_text()), rows)
-    revised = indexed(json.loads(decisions.read_text()), rows)
+def job_links(jobs, rows):
     links = {}
     for item in read(jobs):
         key = item["recording"]
@@ -147,6 +151,15 @@ def review(batch, inventory, context_dir, drafts, decisions, jobs, out):
                 and all(ids[0] != t and ids[1] != j for t, j in links.values()), "Wrong job mapping")
         links[key] = ids
     require(links.keys() == {row["recording"] for row in rows.values()}, "Missing job mapping")
+    return links
+
+
+def review(batch, inventory, context_dir, drafts, decisions, jobs, out):
+    _, rows = check_inputs(batch, inventory)
+    records = indexed(json.loads((context_dir / "index.json").read_text()), rows)
+    initial = indexed(json.loads(drafts.read_text()), rows)
+    revised = indexed(json.loads(decisions.read_text()), rows)
+    links = job_links(jobs, rows)
     require(not out.exists() and not out.is_symlink(), "Choose a new output directory")
     report, proposals = [], []
     frames = context_dir / "frames"

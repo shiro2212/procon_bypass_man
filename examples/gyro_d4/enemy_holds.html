@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>保留画像の確認 ｜ D4 第28版</title>
+<style>
+:root{--ink:#132f3d;--muted:#516b79;--line:#d1dfe3;--teal:#006b63;--tint:#e1f5ef}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.48 -apple-system,BlinkMacSystemFont,sans-serif;background:#f0f4f5;color:var(--ink)}
+header{background:#102f40;color:white}
+header>div,main{width:min(97%,1600px);margin:auto}
+header>div,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header>div{padding:13px 0}
+h1{font-size:clamp(17px,1.6vw,23px);margin:0 8px 0 0;font-weight:640}
+h1 span{color:#84e3ca;font-size:14px;margin-right:16px}
+.flex{margin-left:auto}
+main{display:grid;grid-template-columns:256px minmax(0,1fr);gap:15px;padding:16px 0}
+aside,article{background:#fff;border-radius:12px;border:1px solid var(--line);min-width:0}
+aside{display:flex;flex-direction:column;height:calc(100vh - 104px);min-height:460px;overflow:hidden}
+article{padding:13px;align-self:start}
+nav{padding:12px;display:grid;gap:8px;border-bottom:1px solid var(--line)}
+button,select,a{min-width:0;cursor:pointer;background:white;border:1px solid #bed1d6;font:inherit;color:var(--ink);border-radius:7px;padding:6px 10px;text-decoration:none}
+button:disabled{opacity:.45;cursor:default}
+button:enabled:hover{background:#eff7f6}
+header button{background:transparent;border-color:#577584;color:white}
+header button:enabled:hover{background:#315266}
+a,#save{color:white;background:var(--teal);border-color:var(--teal);font-weight:600}
+a:hover,#save:enabled:hover{background:#00534f}
+#save{background:#097f73;border-color:#31988e}
+nav select{width:100%}
+small,footer{font-size:12px;color:var(--muted)}
+#list{overflow:auto}
+#list button{display:flex;align-items:center;width:100%;text-align:left;border:0;border-radius:0;border-bottom:1px solid #e6edef;gap:10px;padding:11px}
+#list img{width:75px;height:52px;object-fit:cover;border-radius:5px}
+#list small{display:block;margin-top:2px}
+#list button[aria-current=true]{background:var(--tint);box-shadow:inset 4px 0 var(--teal)}
+#heading{font-size:17px}
+#tag{background:#ecf2f5;padding:4px 9px;border-radius:6px;font-weight:600;font-size:13px}
+#tag[data-type=check]{background:#fff1d7;color:#83450a}
+#tag[data-type=revise],#tag[data-type=keep]{background:var(--tint);color:#065d54}
+#stage{position:relative;aspect-ratio:16/9;max-height:51vh;overflow:hidden;background:#102f40;margin:10px auto;cursor:zoom-in;border-radius:7px}
+#picture,svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+svg{overflow:visible}
+rect{fill:none;stroke:#1ffbe2;stroke-width:2;vector-effect:non-scaling-stroke;filter:drop-shadow(0 1px 1px #112)}
+rect.focus{stroke:#ffb52d;stroke-dasharray:6 4}
+#stamp,#scale{position:absolute;top:10px;background:#0d2332e6;border-radius:5px;padding:4px 9px;color:white;font-variant-numeric:tabular-nums}
+#stamp{left:10px}#scale{right:10px}
+#steps{display:grid;grid-template-columns:repeat(17,1fr);gap:4px;margin:10px 0}
+#steps button{padding:3px;font-size:12px;font-variant-numeric:tabular-nums}
+#steps img{width:100%;display:block;aspect-ratio:16/9;object-fit:cover;border-radius:3px}
+#steps button[aria-pressed=true]{box-shadow:0 0 0 2px var(--teal);color:var(--teal);background:var(--tint);font-weight:700}
+#explanation{background:#f0f6f7;border-radius:7px;padding:9px 12px;margin:11px 0}
+#evidence{margin:0}
+#coords{font-size:13px;color:var(--teal)}
+#answer{border-top:1px solid var(--line);padding:10px 0}
+#answer select{font-weight:600}
+#message{margin:0 auto;background:#fff0ca;padding:8px;color:#663a03;text-align:center}
+@media(max-width:920px){
+ main{display:flex;flex-direction:column}aside{height:auto;min-height:0}nav{grid-template-columns:1fr 1fr;padding:8px}
+ #list{display:flex;max-height:74px;min-height:54px;overflow-x:auto}#list button{flex:0 0 194px;padding:6px}
+ #steps{grid-template-columns:repeat(9,1fr)}#stage{max-height:none}#stamp,#scale{font-size:11px;top:4px}article{padding:9px}
+}
+</style>
+<header><div><h1><span>D4 ／ 第28版</span>保留画像の確認</h1><span id="progress"></span>
+<button id="load" class="flex">記録を開く</button><input type="file" id="import" accept=".json" hidden>
+<button id="save">確認記録を保存 ↓</button></div></header>
+<div id="message" role="status" hidden></div>
+<main>
+<aside><nav>
+<select id="filter" aria-label="確認対象"></select>
+<select id="source" aria-label="録画"><option value="">全録画</option></select>
+<small id="hits"></small></nav><div id="list"></div></aside>
+<article>
+<div class="row"><strong id="heading"></strong><span id="tag"></span>
+<button id="prev" class="flex">← 前</button><button id="next">次 →</button>
+<a id="job" target="_blank" rel="noopener">CVATで対象を開く ↗</a></div>
+<div id="stage" title="クリックした位置を拡大、もう一度クリックして全体に戻る">
+<img id="picture" alt="確認対象の録画"><svg id="overlay" viewBox="0 0 1920 1080"></svg>
+<div id="stamp"></div><div id="scale"></div></div>
+<div id="steps"></div>
+<div class="row">
+<button id="play">前後を順に表示</button>
+<button id="center">対象に戻る</button>
+<button id="focus">確認箇所</button><button id="reset">全体</button>
+<select id="mode" aria-label="枠の表示"><option value="boxes">第28版の提案</option>
+<option value="before">第27版の枠</option><option value="none">枠を隠す</option></select>
+<small id="counts" class="flex"></small></div>
+<div id="explanation"><p id="evidence"></p><div id="coords"></div></div>
+<div class="row" id="answer"><strong>CVAT保存後の記録</strong>
+<select id="result" aria-label="確認結果"><option value="pending">未確認</option><option value="positive">敵あり</option>
+<option value="empty">敵なし</option><option value="exclude">画像を除外</option></select>
+<small>画像全体を確認し、CVATで保存した内容を選びます。</small><button class="flex" id="unseen">次の未確認 →</button></div>
+<footer>橙の破線は確認箇所、水色は敵の枠です。枠は対象画像だけに表示します。左右キーで時刻、上下キーで場面を切り替えます。<br>
+このページからCVATは変更されません。作業を中断するときは確認記録を保存し、再開時に読み込んでください。</footer>
+</article></main>
+<script>
+const data=/*REVIEW_DATA*/;
+const $=id=>document.getElementById(id), items=data.items, mid=items[0].strip.findIndex(p=>p.offset===0);
+const names={revise:"枠の修正案",check:"要判断",keep:"現状維持案",exclude:"除外案"};
+const labels={pending:"未確認",positive:"敵あり",empty:"敵なし",exclude:"除外済み"};
+const recordings=[...new Set(items.map(r=>r.recording))].sort();
+const rec=r=>recordings.indexOf(r.recording)+1;
+const file=p=>data.directory+"/"+p.filename;
+const offset=p=>p.offset===0?"対象":(p.offset>0?"+":"")+p.offset;
+const identity=r=>({filename:r.filename,sha256:r.sha256,task:r.task,job:r.job,task_frame:r.task_frame});
+const results=new Map(items.map(r=>[r.filename,"pending"]));
+const pending=r=>results.get(r.filename)==="pending";
+let rows=[],idx=0,pos=mid,zoom=1,region=0,timer,dirty=false;
+const current=()=>rows[idx];
+const filters={all:()=>true,pending,blank:r=>!r.before.length};
+for(const key of Object.keys(names))filters[key]=r=>r.decision===key;
+const titles={all:"すべて",pending:"未確認",blank:"第27版で枠なし",...names};
+for(const key of Object.keys(titles))$("filter").add(new Option(titles[key],key));
+for(const [i,name] of recordings.entries())$("source").add(new Option("録画 "+(i+1)+"　"+name,name));
+function message(text=""){$("message").textContent=text;$("message").hidden=!text}
+function stop(){clearTimeout(timer);timer=undefined;$("play").textContent="前後を順に表示"}
+function progress(){
+  const left=items.filter(pending).length;
+  $("progress").textContent="記録済み "+(items.length-left)+" / "+items.length+" 枚"+(dirty?"　未保存":"");
+  for(const opt of $("filter").options)opt.textContent=titles[opt.value]+"　"+items.filter(filters[opt.value]).length;
+  $("unseen").disabled=!rows.some(r=>r!==current()&&pending(r));
+}
+function zoomTo(x,y,z){
+  zoom=z;
+  const clamp=t=>Math.max(.5/z,Math.min(1-.5/z,t));
+  const cx=clamp(x),cy=clamp(y);
+  const shift=t=>(.5-t)*z*100;
+  $("picture").style.transform="translate("+shift(cx)+"%,"+shift(cy)+"%) scale("+z+")";
+  // Crop the SVG in image coordinates so zooming never thickens the outlines.
+  $("overlay").setAttribute("viewBox",[1920*(cx-.5/z),1080*(cy-.5/z),1920/z,1080/z].join(" "));
+  $("scale").textContent=z.toFixed(1)+"倍";
+  $("stage").style.cursor=z===1?"zoom-in":"zoom-out";
+  $("reset").disabled=z===1;
+}
+function focusAt(i){
+  const spots=current().focus;
+  region=i%spots.length;
+  const [x,y,u,v]=spots[region];
+  zoomTo((x+u)/3840,(y+v)/2160,Math.max(1,Math.min(8,400/(v-y),730/(u-x))));
+  $("focus").textContent=spots.length===1?"確認箇所を拡大":"次の箇所　"+(region+1)+"/"+spots.length;
+}
+function draw(){
+  const layer=$("overlay"),mode=$("mode").value;
+  layer.replaceChildren();
+  if(pos!==mid||mode==="none")return;
+  function box([x,y,u,v],cls){
+    const el=document.createElementNS("http://www.w3.org/2000/svg","rect");
+    for(const [k,val] of Object.entries({x,y,width:u-x,height:v-y,class:cls}))el.setAttribute(k,val);
+    layer.append(el);
+  }
+  for(const area of current().focus)box(area,"focus");
+  for(const area of current()[mode])box(area,"enemy");
+}
+const buttons=items[0].strip.map((p,i)=>{
+  const el=document.createElement("button");
+  const img=new Image();img.alt="";
+  el.append(img,document.createTextNode(offset(p)));
+  el.onclick=()=>{stop();select(i)};
+  $("steps").append(el);
+  return el;
+});
+function select(i){
+  pos=Math.min(buttons.length-1,Math.max(0,i));
+  const p=current().strip[pos];
+  $("picture").src=file(p);
+  $("stamp").textContent=(pos===mid?"対象":offset(p)+" 枚　"+(p.ms>0?"+":"")+Math.round(p.ms)+" ms")+"　·　"+p.pts.toFixed(3)+" 秒";
+  buttons.forEach((b,j)=>b.setAttribute("aria-pressed",j===pos));
+  draw();
+}
+function openRow(i){
+  stop();
+  idx=Math.max(0,Math.min(i,rows.length-1));
+  const r=current(),selected=$("list").children[idx];
+  $("list").querySelector('[aria-current=true]')?.removeAttribute('aria-current');
+  selected.setAttribute("aria-current","true");
+  selected.scrollIntoView({block:"nearest",inline:"nearest"});
+  $("heading").textContent="録画 "+rec(r)+"　フレーム "+r.task_frame;
+  $("tag").dataset.type=r.decision;
+  $("tag").textContent=names[r.decision];
+  $("job").href="http://localhost:8080/tasks/"+r.task+"/jobs/"+r.job+"?frame="+r.task_frame;
+  $("prev").disabled=idx===0;
+  $("next").disabled=idx===rows.length-1;
+  $("evidence").textContent=r.evidence;
+  $("counts").textContent="第27版 "+r.before.length+"枠 → 提案 "+r.boxes.length+"枠";
+  $("coords").textContent=r.decision==="revise"?"提案した全枠（左・上・右・下）　"+r.boxes.map(b=>b.join(", ")).join(" ／ "):"";
+  $("result").value=results.get(r.filename);
+  buttons.forEach((b,j)=>{b.children[0].src=file(r.strip[j]);b.title=offset(r.strip[j])+"　"+Math.round(r.strip[j].ms)+" ms"});
+  select(mid);focusAt(0);progress();
+}
+function caption(r){return names[r.decision]+" ／ "+labels[results.get(r.filename)]}
+function filter(preferred){
+  stop();
+  rows=items.filter(r=>(!$("source").value||r.recording===$("source").value)&&filters[$("filter").value](r));
+  $("list").replaceChildren();
+  document.querySelector("article").hidden=!rows.length;
+  $("hits").textContent=rows.length?rows.length+"枚":"該当なし。条件を変更してください。";
+  for(const [i,r] of rows.entries()){
+    const b=document.createElement("button"),img=new Image(),span=document.createElement("span");
+    img.src=file(r.strip[mid]);img.alt="";img.loading="lazy";
+    const name=document.createElement("strong"),info=document.createElement("small");
+    name.textContent="録画 "+rec(r)+"　#"+r.task_frame;
+    info.textContent=caption(r);
+    span.append(name,info);b.append(img,span);b.onclick=()=>openRow(i);
+    $("list").append(b);
+  }
+  if(rows.length)openRow(Math.max(0,rows.indexOf(preferred)));
+  else progress();
+}
+$("source").onchange=$("filter").onchange=()=>filter();
+$("prev").onclick=()=>openRow(idx-1);
+$("next").onclick=()=>openRow(idx+1);
+$("unseen").onclick=()=>{
+  for(let d=1;d<rows.length;d++){
+    const j=(idx+d)%rows.length;
+    if(pending(rows[j])){openRow(j);return}
+  }
+};
+$("stage").onclick=e=>{
+  const rect=$("stage").getBoundingClientRect();
+  zoomTo((e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height,zoom===1?4:1);
+};
+$("mode").onchange=draw;
+$("center").onclick=()=>{stop();select(mid)};
+$("focus").onclick=()=>focusAt(region+1);
+$("reset").onclick=()=>zoomTo(.5,.5,1);
+$("play").onclick=()=>{
+  if(timer!==undefined){stop();return}
+  $("play").textContent="停止";
+  let i=0;
+  function next(){
+    if(i===buttons.length){stop();select(mid);return}
+    select(i++);timer=setTimeout(next,235);
+  }
+  next();
+};
+$("result").onchange=()=>{
+  stop();
+  results.set(current().filename,$("result").value);
+  dirty=true;message();
+  if($("filter").value==="pending")filter(rows[idx+1]||rows[0]);
+  else{$("list").children[idx].querySelector("small").textContent=caption(current());progress()}
+};
+function snapshot(){return items.map(r=>({...identity(r),outcome:results.get(r.filename)}))}
+function restore(entries){
+  if(!Array.isArray(entries)||entries.length!==items.length)throw Error();
+  const index=new Map(entries.map(e=>[e.filename,e]));
+  for(const r of items){
+    const entry=index.get(r.filename);
+    if(!entry||!Object.keys(labels).includes(entry.outcome)||
+       !Object.entries(identity(r)).every(([k,v])=>entry[k]===v))throw Error();
+  }
+  if(dirty&&!confirm("未保存の記録を読み込むファイルで置き換えますか？"))return;
+  for(const r of items)results.set(r.filename,index.get(r.filename).outcome);
+  dirty=false;filter(current());message("確認記録を読み込みました。");
+}
+$("save").onclick=()=>{
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(snapshot(),null,2)],{type:"application/json"}));
+  a.download="D4-v28-outcomes.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  dirty=false;progress();message("ダウンロード先に確認記録が保存されたことを確認してください。");
+};
+$("load").onclick=()=>$("import").click();
+$("import").onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{restore(JSON.parse(await f.text()))}
+  catch{message("読み込めません。画像・ジョブ・記録内容を確認してください。")}
+  e.target.value="";
+};
+window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=true}});
+document.addEventListener("keydown",e=>{
+  if(!rows.length||e.target.tagName==="SELECT"||e.altKey||e.ctrlKey||e.metaKey)return;
+  if(!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key))return;
+  e.preventDefault();stop();
+  if(e.key==="ArrowUp"||e.key==="ArrowDown")openRow(idx+(e.key==="ArrowDown"?1:-1));
+  else select(pos+(e.key==="ArrowRight"?1:-1));
+});
+filter();
+</script>
+</html>

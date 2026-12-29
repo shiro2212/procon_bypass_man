@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>前後のフレームで敵を確認 ｜ D4 第27版</title>
+<style>
+:root{color-scheme:light;--navy:#102c3d;--teal:#006c65;--muted:#536e77;--edge:#d3dfe3}
+*{box-sizing:border-box}
+body{margin:0;background:#edf3f4;color:var(--navy);font:14px/1.5 -apple-system,BlinkMacSystemFont,sans-serif}
+header{background:var(--navy);color:white}
+header>div,main{width:min(96%,1590px);margin:auto}
+header>div,.row,.tools,nav{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header>div{min-height:68px;justify-content:space-between;padding:12px 0}
+h1{font-size:clamp(17px,1.6vw,24px);margin:0;font-weight:650}
+h1 span{font-size:14px;color:#84e6d7;margin-right:18px;letter-spacing:1px}
+#stats{font-variant-numeric:tabular-nums;color:#dcf4f5}
+main{display:grid;grid-template-columns:270px minmax(0,1fr);gap:20px;padding:18px 0 26px}
+aside,article{background:#fff;border:1px solid var(--edge);border-radius:13px;min-width:0}
+aside{display:flex;flex-direction:column;align-self:start;overflow:hidden;height:calc(100vh - 110px);min-height:510px}
+article{padding:14px;align-self:start}
+button,select,a{font:inherit;cursor:pointer;color:var(--navy);border-radius:7px;background:white;border:1px solid #c8d6dc;padding:7px 10px;text-decoration:none}
+button:enabled:hover,a:hover{background:#ecf8f6}
+button:disabled{opacity:.4;cursor:auto}
+a{color:white;background:var(--teal);font-weight:650;border-color:var(--teal)}
+a:hover{background:#005952}
+nav{padding:13px;border-bottom:1px solid var(--edge)}
+select{width:100%}
+#list{overflow:auto;scrollbar-width:thin;min-height:0}
+#list button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid #e2eaed;border-radius:0;padding:12px}
+#list button[aria-current=true]{background:#ddf3ef;box-shadow:inset 4px 0 var(--teal)}
+#list img{width:82px;height:48px;object-fit:cover;border-radius:5px}
+#list span{min-width:0}
+small{font-size:12px;color:var(--muted)}
+b,strong{font-weight:650}
+#list small{display:block;margin-top:3px}
+#list b{font-size:13px}
+.row{margin-bottom:12px}
+.spacer{margin-left:auto}
+#heading{font-size:17px}
+.tag{background:#dcf4eb;color:#005a51;font-size:13px;font-weight:650;border-radius:6px;padding:4px 8px}
+.tag[data-type=hold]{color:#844405;background:#fff0d2}
+.tag[data-type=empty]{color:#465766;background:#eaf0f4}
+#stage{position:relative;aspect-ratio:16/9;max-height:55vh;margin:auto;overflow:hidden;background:#0d1d28;border-radius:8px;cursor:zoom-in}
+#picture,#bounds{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#bounds{overflow:visible}
+#stamp{position:absolute;top:9px;left:9px;background:#04121fdb;border-radius:5px;padding:4px 9px;color:white;font-variant-numeric:tabular-nums}
+rect{fill:none;vector-effect:non-scaling-stroke;stroke:#04f5e1;stroke-width:2;filter:drop-shadow(0 1px 1px black)}
+rect.hint{stroke:#ffb549;stroke-dasharray:5 3}
+#strip{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px auto}
+#strip button{min-width:0;overflow:hidden;padding:3px;font-size:13px;font-variant-numeric:tabular-nums}
+#strip img{width:100%;display:block;aspect-ratio:16/9;border-radius:4px;margin-bottom:3px}
+#strip button[aria-pressed=true],.active{border-color:var(--teal);box-shadow:0 0 0 1px var(--teal);color:#00574e;background:#e7f6f2}
+.tools{gap:7px}
+.tools select{width:auto}
+#note{padding:10px 12px;border-radius:7px;margin:10px 0;background:#f0f5f7}
+footer{font-size:12px;color:var(--muted)}
+@media(max-width:910px){
+main{display:flex;flex-direction:column;gap:10px}aside{width:100%;height:auto;min-height:0}nav{gap:4px;padding:7px}
+nav select{width:36%}#list{display:flex;max-height:75px;overflow-x:auto;min-height:66px}#list button{flex:0 0 190px;padding:6px}
+#list img{width:60px;height:39px}article{width:100%}#stage{max-height:none}.row{gap:6px}#strip{gap:3px}#strip button{font-size:11px}
+}
+</style>
+<header><div><h1><span>D4 ／ 第27版</span>前後のフレームで敵を確認</h1><div id="stats"></div></div></header>
+<main>
+<aside><nav>
+<select id="filter" aria-label="確認対象">
+<option value="all">すべて</option><option value="changes">枠の修正案</option><option value="hold">判定保留</option>
+<option value="empty">枠なし案</option><option value="positive">敵あり案</option>
+<option value="small">高さ75px未満を含む</option><option value="priority">第26版の優先確認</option>
+</select>
+<select id="source" aria-label="録画"><option value="">全録画</option></select>
+<small id="hits"></small></nav><div id="list"></div></aside>
+<article>
+<div class="row"><strong id="heading"></strong><span class="tag" id="flag"></span>
+<button id="prev" class="spacer">← 前</button><button id="next">次 →</button>
+<a id="job" target="_blank" rel="noopener">CVATで対象を開く ↗</a></div>
+<div id="stage" title="押した位置を中心に拡大、もう一度押すと全体に戻ります">
+<img id="picture" alt="対戦録画"><svg id="bounds" viewBox="0 0 1920 1080"></svg><div id="stamp"></div></div>
+<div id="strip"></div>
+<div class="tools"><button id="play">5枚を順に表示</button>
+<button id="home">対象へ戻る</button>
+<select id="mode" aria-label="枠の種類"><option value="boxes">第27版の提案</option><option value="before">第26版の下書き</option><option value="none">枠を隠す</option></select>
+<button id="focus">候補を拡大</button><button id="reset">全体</button>
+<small class="spacer" id="coord"></small></div>
+<p id="note"></p>
+<footer>枠は対象画像だけに表示します。水色の実線は選んだ版の枠、橙の破線は第26版の要確認箇所です。画像を押すと同じ位置を拡大して前後を比較できます。<br>
+左右キーで画像を切り替え、上下キーで前後の場面に移動できます。下書きの修正・保存はCVATで行います。このページとCVATの編集内容は同期しません。</footer>
+</article></main>
+<script>
+const data=/*REVIEW_DATA*/;
+const $=id=>document.getElementById(id);
+const items=data.items;
+const labels={hold:"判定保留",empty:"枠なし案",positive:"敵あり案"};
+const recordings=[...new Set(items.map(r=>r.recording))];
+const rec=r=>recordings.indexOf(r.recording)+1;
+const file=p=>data.directory+"/"+p.filename;
+const middle=r=>r.strip.find(p=>p.offset===0);
+const buttons=Array.from({length:5},(_,i)=>{
+  const button=document.createElement("button");
+  button.append(new Image(),document.createElement("span"));
+  button.onclick=()=>{stop();select(i)};
+  $("strip").append(button);
+  return button;
+});
+const filters={
+  all:()=>true,changes:r=>r.changed,hold:r=>r.status==="hold",
+  empty:r=>r.status==="empty",positive:r=>r.status==="positive",
+  small:r=>r.boxes.some(b=>b[3]-b[1]<75),priority:r=>r.priority
+};
+const count=key=>items.filter(filters[key]).length;
+$("stats").textContent=items.length+"枚　 ／ 　枠の修正案 "+count("changes")+"枚　 ／ 　判定保留 "+count("hold")+"枚";
+for(const option of $("filter").options)option.textContent+="　"+count(option.value);
+for(const [i,name] of recordings.entries())$("source").add(new Option("録画 "+(i+1)+"　"+name,name));
+let rows=[],idx=0,pos=2,zoom=1,cx=.5,cy=.5,focusIndex=0,timer;
+const current=()=>rows[idx];
+const region=()=> $("mode").value==="none"?[]:current()[$("mode").value];
+const targets=()=>[...region(),...current().hints,...current().before].filter((b,i,all)=>all.findIndex(x=>x.join()===b.join())===i);
+const delta=p=>p.offset===0?"対象":(p.ms>0?"+":"")+Math.round(p.ms)+" ms";
+function stop(){
+  clearTimeout(timer);
+  timer=undefined;
+  $("play").textContent="5枚を順に表示";
+}
+function zoomTo(x,y,factor){
+  zoom=factor;
+  const edge=.5/factor;
+  cx=Math.min(1-edge,Math.max(edge,x));
+  cy=Math.min(1-edge,Math.max(edge,y));
+  for(const el of [$("picture"),$("bounds")]){
+    el.style.transform="translate("+(50-100*cx*zoom+50*(zoom-1))+"%,"+(50-100*cy*zoom+50*(zoom-1))+"%) scale("+zoom+")";
+  }
+  $("stage").style.cursor=zoom===1?"zoom-in":"zoom-out";
+  $("reset").disabled=zoom===1;
+}
+function bounds(){
+  const r=current(), layer=$("bounds");
+  layer.replaceChildren();
+  if(pos!==2||$("mode").value==="none")return;
+  function box([x,y,u,v],cls){
+    const el=document.createElementNS("http://www.w3.org/2000/svg","rect");
+    for(const [k,val] of Object.entries({x,y,width:u-x,height:v-y,class:cls}))el.setAttribute(k,val);
+    layer.append(el);
+  }
+  if($("mode").value==="before" || r.status==="hold")r.hints.forEach(b=>box(b,"hint"));
+  region().forEach(b=>box(b,"proposal"));
+}
+function select(i){
+  pos=Math.max(0,Math.min(4,i));
+  const p=current().strip[pos];
+  $("picture").src=file(p);
+  $("stamp").textContent=delta(p)+"　·　元フレーム "+p.frame+"　·　"+p.pts.toFixed(3)+" 秒";
+  buttons.forEach((b,j)=>b.setAttribute("aria-pressed",j===pos));
+  bounds();
+}
+function openRow(i){
+  stop();
+  idx=Math.max(0,Math.min(i,rows.length-1));
+  const r=current();
+  const list=$("list");
+  const selected=list.children[idx];
+  list.querySelector('[aria-current=true]')?.removeAttribute('aria-current');
+  selected.setAttribute("aria-current","true");
+  selected.scrollIntoView({block:"nearest",inline:"nearest"});
+  $("flag").dataset.type=r.status;
+  $("flag").textContent=labels[r.status]+(r.changed?" ／ 修正案":"");
+  $("heading").textContent="録画 "+rec(r)+"　フレーム "+r.task_frame;
+  $("job").href="http://localhost:8080/tasks/"+r.task+"/jobs/"+r.job+"?frame="+r.task_frame;
+  $("note").textContent=r.note;
+  $("coord").textContent="第26版 "+r.before.length+"枠 → 提案 "+r.boxes.length+"枠";
+  $("prev").disabled=idx===0;
+  $("next").disabled=idx===rows.length-1;
+  for(const [j,p] of r.strip.entries()){
+    const b=buttons[j];
+    b.children[0].src=file(p);
+    b.children[0].alt="";
+    b.children[1].textContent=delta(p);
+  }
+  $("focus").disabled=!targets().length;
+  focusIndex=0;
+  zoomTo(.5,.5,1);
+  select(2);
+}
+function filter(){
+  stop();
+  const source=$("source").value;
+  rows=items.filter(r=>(!source||source===r.recording)&&filters[$("filter").value](r));
+  $("list").replaceChildren();
+  $("hits").textContent=rows.length+"枚";
+  document.querySelector("article").hidden=!rows.length;
+  if(!rows.length){$("hits").textContent="該当なし。条件を変更してください。";return}
+  for(const [i,r] of rows.entries()){
+    const el=document.createElement("button"), pic=new Image(), text=document.createElement("span");
+    pic.loading="lazy";
+    pic.alt="";
+    pic.src=file(middle(r));
+    const heading=document.createElement("b"), desc=document.createElement("small");
+    heading.textContent="録画 "+rec(r)+"　#"+r.task_frame;
+    desc.textContent=labels[r.status]+"　"+(r.changed?r.before.length+"→":"")+r.boxes.length+"枠";
+    text.append(heading,desc);
+    el.append(pic,text);
+    el.onclick=()=>openRow(i);
+    $("list").append(el);
+  }
+  openRow(0);
+}
+$("source").onchange=$("filter").onchange=filter;
+$("mode").onchange=()=>{focusIndex=0;$("focus").disabled=!targets().length;bounds()};
+$("prev").onclick=()=>openRow(idx-1);
+$("next").onclick=()=>openRow(idx+1);
+$("home").onclick=()=>{stop();select(2)};
+$("reset").onclick=()=>zoomTo(.5,.5,1);
+$("stage").onclick=e=>{
+  const rect=$("stage").getBoundingClientRect();
+  zoomTo((e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height,zoom===1?3:1);
+};
+$("focus").onclick=()=>{
+  const boxes=targets();
+  if(!boxes.length)return;
+  const [x,y,u,v]=boxes[focusIndex++%boxes.length];
+  zoomTo((x+u)/3840,(y+v)/2160,Math.min(5,Math.max(1.5,540/(v-y))));
+};
+$("play").onclick=()=>{
+  if(timer!==undefined){stop();return}
+  $("play").textContent="停止";
+  const sequence=[0,1,2,3,4,0,1,2,3,4,2];
+  function step(){
+    select(sequence.shift());
+    if(!sequence.length){stop();return}
+    timer=setTimeout(step,440);
+  }
+  step();
+};
+document.addEventListener("keydown",e=>{
+  if(!rows.length||e.target.tagName==="SELECT"||e.metaKey||e.ctrlKey||e.altKey)return;
+  if(!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key))return;
+  stop();e.preventDefault();
+  if(e.key==="ArrowUp"||e.key==="ArrowDown")openRow(idx+(e.key==="ArrowDown"?1:-1));
+  else select(pos+(e.key==="ArrowRight"?1:-1));
+});
+if(count("changes"))$("filter").value="changes";
+filter();
+</script></html>

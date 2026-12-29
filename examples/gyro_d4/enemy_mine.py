@@ -66,10 +66,17 @@ def validate_sources(manifest, plan, videos):
     return files
 
 
-def sample(video, step):
+def sample(video, step, *, indices=None):
     """Select by presentation index, without converting variable-rate footage to CFR."""
     require(step>=1,"Invalid stride")
-    vf = f"select='not(mod(n,{step}))',showinfo"
+    if indices is None:
+        selection = f"not(mod(n,{step}))"
+    else:
+        indices = list(indices)
+        require(indices and all(type(i) is int and i>=0 for i in indices)
+                and indices==sorted(set(indices)), "Expected increasing frame indices")
+        selection = "+".join(f"eq(n,{i})" for i in indices)
+    vf = f"select='{selection}',showinfo"
     cmd = ["ffmpeg","-nostdin","-v","info","-nostats","-xerror","-noautorotate",*source(video),
            "-map","0:v:0","-an","-sn","-vf",vf,"-fps_mode","passthrough",
            "-pix_fmt","bgr24","-enc_time_base","1:1000000","-threads","2","-f","rawvideo","pipe:1"]
@@ -85,9 +92,11 @@ def sample(video, step):
                 if not buf:
                     break
                 require(len(buf)==1920*1080*3,"Short decoded frame")
-                yield count*step,np.frombuffer(buf,np.uint8).reshape(1080,1920,3)
+                frame = count*step if indices is None else indices[count]
+                yield frame,np.frombuffer(buf,np.uint8).reshape(1080,1920,3)
                 count += 1
             require(proc.wait()==0,"Failed to decode")
+            require(indices is None or count==len(indices), "Requested frames outside recording")
         finally:
             if proc.poll() is None:
                 proc.terminate()

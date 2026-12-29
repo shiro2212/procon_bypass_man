@@ -3,17 +3,26 @@ from collections import deque
 from dataclasses import dataclass
 from math import isfinite
 from time import monotonic, perf_counter
+from typing import NamedTuple
 
 import numpy as np
 
 from follow import Seed, observe
 from forecast import WINDOW, turning
+from forecast_check import ForecastCheck
+from outline import snap_center
 
 
 # Live preview budgets, in seconds. Never compare a file PTS to the host clock.
 MAX_AGE = .100
 MAX_CLICK = .065
 PICKABLE = ("READY", "LOST", "REJECTED")
+
+
+class Click(NamedTuple):
+    index: int
+    point: tuple
+    snap: bool = False
 
 
 @dataclass(frozen=True)
@@ -35,6 +44,8 @@ class View:
     prediction: tuple | None = None
     cost_ms: float | None = None
     reason: str = ""
+    snapped: bool = False
+    caution: bool = False
 
 
 def stale(frame,now):
@@ -55,6 +66,8 @@ class Preview:
         self.history = deque(maxlen=5)
         self.inbox = deque()
         self.path = deque(maxlen=WINDOW)
+        self.forecast_check = ForecastCheck()
+        self.snapped = False
         self.status = "READY"
 
     @property
@@ -68,6 +81,8 @@ class Preview:
         self.history.clear()
         self.inbox.clear()
         self.path.clear()
+        self.forecast_check.clear()
+        self.snapped = False
         self.status = status
 
     def _stop(self,frame,status,reason=""):
@@ -98,9 +113,10 @@ class Preview:
                     and np.array_equal(prev.image,frame.image)):
                 return "FROZEN"
 
-    def _advance(self,sample):
+    def _advance(self,sample,start=None):
         self.inbox.append((sample.pts,sample.image))
-        start = perf_counter()
+        if start is None:
+            start = perf_counter()
         row = next(self.rows)
         cost = (perf_counter()-start)*1000
         if row.stop or row.center is None:
@@ -113,10 +129,12 @@ class Preview:
             velocity = ((row.center[0]-x)/(row.pts-t),(row.center[1]-y)/(row.pts-t))
         # Both overlays use screen coordinates, including camera movement.
         prediction = turning(self.path,.100,paired_x=True)
-        return View(sample,"TRACKING",row.center,row.height,velocity,prediction,cost)
+        caution = self.forecast_check.update(row.pts,row.center,prediction)
+        return View(sample,"TRACKING",row.center,row.height,velocity,prediction,cost,
+                    snapped=self.snapped,caution=caution)
 
     def feed(self,frame,click=None):
-        """Click = (displayed frame index, (x,y)) in source pixels, or None."""
+        """Click(index, (x,y), snap) in source pixels. A pair means exact."""
         failure = self._check(frame,self.previous)
         self.previous = frame
         if failure:
@@ -129,7 +147,7 @@ class Preview:
             self.history.append(frame)
             if click is None:
                 return View(frame,self.status)
-            index,point = click
+            index,point,snap = Click(*click)
             while self.history and self.history[0].index<index:
                 self.history.popleft()
             if not self.history or self.history[0].index!=index:
@@ -137,10 +155,14 @@ class Preview:
             first = self.history[0]
             if first.received is not None and not 0<=self.clock()-first.received<=MAX_CLICK:
                 return self._stop(frame,"STALE")
-            self.rows = observe(iter(self.inbox.popleft,None),first.index,Seed(*point),
-                                match_pool=self.match_pool)
+            start = perf_counter()
             try:
-                view = self._advance(self.history.popleft())
+                if snap:
+                    point = snap_center(first.image,point)
+                    self.snapped = True
+                self.rows = observe(iter(self.inbox.popleft,None),first.index,Seed(*point),
+                                    match_pool=self.match_pool)
+                view = self._advance(self.history.popleft(),start)
             except ValueError as exc:
                 return self._stop(frame,"REJECTED",str(exc))
             while self.tracking and self.history:

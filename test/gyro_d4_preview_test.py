@@ -24,6 +24,7 @@ class EntryTest(unittest.TestCase):
     def test_live_only_by_explicit_opt_in(self):
         with patch.object(p,"live") as live, redirect_stderr(StringIO()):
             for argv in ([],["--liv"],["--live","--headless"],["--live","--ssh","host"],
+                         ["--live","--snap"],["--replay","x.mp4","--window","0","0","12","0","200","--snap"],
                          ["--live","--click","1","2"],["--live","--replay","file.mp4"],
                          ["--live","--window","0","0","1","0","17"],["--replay","0"]):
                 with self.subTest(argv=argv),self.assertRaises(SystemExit):
@@ -70,6 +71,18 @@ class EntryTest(unittest.TestCase):
             capture.LiveCapture.return_value.__exit__.assert_called_once()
             window.return_value.__exit__.assert_called_once()
 
+    def test_snap_replay_uses_only_the_initial_image(self):
+        stream = ((f.pts,f.image) for f in map(sample,range(3)))
+        with (patch.object(p,"recording",return_value=stream),patch.object(p,"live") as live,
+              patch.object(p,"window") as window,patch.object(p,"draw",wraps=p.draw) as draw,
+              redirect_stdout(StringIO())):
+            self.assertEqual(p.main(["--replay","example.mp4","--window","0","0","2","10000","10033",
+                                     "--click","972","540","--snap","--headless"]),0)
+            live.assert_not_called()
+            window.assert_not_called()
+            self.assertEqual(draw.call_args_list[0].args[0].center,(960,540))
+            self.assertTrue(all(call.args[0].snapped for call in draw.call_args_list))
+
 
 class EventTest(unittest.TestCase):
     def setUp(self):
@@ -96,7 +109,7 @@ class EventTest(unittest.TestCase):
         self.assertIsNone(self.ui.click)
         self.press()
         self.press(x=123)
-        self.assertEqual(self.ui.click,(1,(960,540)))
+        self.assertEqual(self.ui.click,p.Click(1,(960,540),False))
         self.press(cv.EVENT_RBUTTONDOWN)
         self.assertIsNone(self.ui.click)
         self.assertTrue(self.ui.reset)
@@ -108,6 +121,25 @@ class EventTest(unittest.TestCase):
         cv.imshow.assert_called_once()
         np.testing.assert_array_equal(cv.imshow.call_args.args[1],p.render(None,live=True,status="STALE"))
         self.assertTrue(self.ui.reset)
+
+    def test_shift_click_and_cursor_shortcut_require_a_selectable_frame(self):
+        for use_key in (False,True):
+            ui = p.Window()
+            cv.waitKey.return_value = ord("s") if use_key else -1
+            ui.show(View(sample(0),"READY"))
+            ui.mouse(cv.EVENT_MOUSEMOVE,648,424,0,None)
+            ui.poll()
+            self.assertIsNone(ui.click)
+            if use_key:
+                ui.poll()
+            else:
+                ui.mouse(cv.EVENT_LBUTTONDOWN,648,424,cv.EVENT_FLAG_SHIFTKEY,None)
+            self.assertEqual(ui.click,p.Click(0,(972,540),True))
+            ui.click = None
+            ui.show(View(sample(1),"TRACKING",(960,540)))
+            ui.mouse(cv.EVENT_LBUTTONDOWN,640,424,cv.EVENT_FLAG_SHIFTKEY,None)
+            ui.poll()
+            self.assertIsNone(ui.click)
 
     def test_reset_drops_pending_click_and_previous_result(self):
         live = p.Live()

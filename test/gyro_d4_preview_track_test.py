@@ -4,14 +4,15 @@ from math import dist
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import cv2 as cv
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d4"))
 from gyro_d4_scale_test import scene
-from preview_track import Frame, Preview
+import outline
+from preview_track import Click, Frame, Preview
 
 
 def click(i):
@@ -40,6 +41,71 @@ class PreviewTrackTest(unittest.TestCase):
         self.assertIsNone(view.height)
         self.assertIsNone(view.velocity)
         self.assertIsNone(view.prediction)
+        self.assertFalse(view.snapped)
+        self.assertFalse(view.caution)
+
+    def test_optional_centering_preserves_exact_click_and_measures_detached_feet(self):
+        off = (972,540)
+        frame = sample(0)
+        self.assertEqual(Preview().feed(frame,(41,off)).center,off)
+        for mode in ("front","side","split"):
+            with self.subTest(mode=mode):
+                image = scene(mode,160,960,540)
+                view = Preview().feed(replace(frame,image=image),Click(41,off,True))
+                self.assertEqual(view.center,(960,540))
+                self.assertTrue(view.snapped)
+                self.assertAlmostEqual(view.height,160,delta=2)
+
+    def test_snap_never_picks_again_on_a_later_frame(self):
+        first = sample(0)
+        self.preview.feed(first)
+        with patch("preview_track.snap_center",wraps=outline.snap_center) as snap:
+            for i in range(1,6):
+                view = self.preview.feed(sample(i),Click(41,(972,540),True))
+                self.assertTrue(view.snapped)
+                self.assertLess(dist(view.center,click(i)[1]),1)
+            snap.assert_called_once()
+            self.assertIs(snap.call_args.args[0],first.image)
+        self.preview.clear()
+        self.assertFalse(self.preview.feed(sample(6),click(6)).snapped)
+
+    def test_unverified_snap_stops_without_direct_click_fallback(self):
+        for point in ((940,540),(100,500)):
+            self.assert_stopped(Preview().feed(sample(0),Click(41,point,True)),"REJECTED")
+        with patch("preview_track.snap_center",side_effect=ValueError("ambiguous")):
+            self.assert_stopped(self.preview.feed(sample(0),Click(41,(960,540),True)),"REJECTED")
+
+    def test_snap_requires_the_same_unique_component_before_and_after(self):
+        frame = sample(0)
+        body = next(outline._components(frame.image,(960,540),None))
+        other = ((964.,540.),*body[1:])
+        for before,after in (([body,other],[body]),([body],[body,other]),([body],[other])):
+            with patch("outline._components",side_effect=[before,after]):
+                with self.assertRaises(ValueError):
+                    outline.snap_center(frame.image,(968,540))
+
+    def test_stripes_may_refine_only_a_frontal_and_consistent_body(self):
+        def axis(offsets,head=958,body=954):
+            image = np.full((1080,1920,3),(22,186,202),np.uint8)
+            for i,dx in enumerate(offsets):
+                cv.ellipse(image,(960+dx,500+i*22),(26,6),0,0,360,(26,22,30),-1)
+            return outline._frontal_axis(image,head,body,540,200)
+        self.assertEqual(axis([0,0,0,0]),960)
+        self.assertEqual(axis([0,0,0]),956)
+        self.assertEqual(axis([-6,-2,2,6]),956)
+        self.assertEqual(axis([10,10,10,10]),956)
+        self.assertEqual(axis([0,0,0,0],body=944),951)
+
+    def test_warning_never_replaces_a_forecast_or_crosses_a_reset(self):
+        self.preview.feed(sample(0),click(0))
+        for i in range(1,4):
+            self.preview.feed(sample(i))
+        with patch.object(self.preview.forecast_check,"update",return_value=True):
+            view = self.preview.feed(sample(4))
+        self.assertTrue(view.caution)
+        self.assertIsNotNone(view.prediction)
+        self.assert_stopped(self.preview.feed(sample(6)),"GAP")
+        self.assertFalse(self.preview.feed(sample(7),click(7)).caution)
 
     def test_click_starts_on_displayed_id_and_catches_up_to_latest_pixels(self):
         for i in range(6):

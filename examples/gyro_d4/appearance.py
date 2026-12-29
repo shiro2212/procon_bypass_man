@@ -14,7 +14,7 @@ import near_pose
 from scale_track import ScaleTrack
 
 
-def _components(image, anchor, height):
+def _components(image, anchor, height, *, coarse=False):
     """Propose a scale from a connected outline. Don't choose the nearest of two."""
     x,y = map(round,anchor)
     r = 210 if height is None else round(height*.8)+32
@@ -34,8 +34,11 @@ def _components(image, anchor, height):
             continue
         center = (float(left+i+w/2),float(top+j+h/2))
         if height is None:
-            if (not 60<=h<=330 or abs(center[0]-anchor[0])>.12*h
-                    or abs(center[1]-anchor[1])>.15*h):
+            # Only a user-requested outline search can widen the initial
+            # window. The chosen center still has to pass the ordinary gate.
+            dx,dy = (.20,.25) if coarse else (.12,.15)
+            if (not 60<=h<=330 or abs(center[0]-anchor[0])>dx*h
+                    or abs(center[1]-anchor[1])>dy*h):
                 continue
         elif not .82*height<=h<=1.18*height or dist(center,anchor)>32:
             continue

@@ -11,9 +11,9 @@ _CENTER, _MOTION, _FUTURE = (255, 225, 66), (138, 250, 101), (60, 186, 255)
 _WARNING = (128, 128, 255)
 _PICK = ("READY", "LOST", "REJECTED")
 _HINTS = {
-    "READY": "Click the center of one balloon.",
-    "LOST": "Tracking stopped. Click a balloon center to select again.",
-    "REJECTED": "No clear target. Click closer to the balloon center.",
+    "READY": "Click center",
+    "LOST": "Click to reselect",
+    "REJECTED": "Click closer to center",
     "STALE": "Delayed video. Waiting for fresh frames.",
     "GAP": "Frame gap. Waiting for stable video.",
     "FROZEN": "Repeated frame. Waiting for fresh video.",
@@ -44,7 +44,7 @@ def _symbol(canvas,point,kind,size,color):
             cv.circle(canvas,point,size,shade,width,cv.LINE_AA)
 
 
-def _track(canvas,center,height,velocity,prediction):
+def _track(canvas,center,height,velocity,prediction,caution):
     x,y = _point(center)
     if height is not None:
         h = round(height*HEIGHT/1080/2)
@@ -65,7 +65,12 @@ def _track(canvas,center,height,velocity,prediction):
             for color,width in ((_INK,5),(_MOTION,2)):
                 cv.arrowedLine(canvas,(x,y),end,color,width,cv.LINE_AA,tipLength=.32)
     if prediction is not None:
-        _symbol(canvas,_point(prediction),cv.MARKER_DIAMOND,30,_FUTURE)
+        point = _point(prediction)
+        _symbol(canvas,point,cv.MARKER_DIAMOND,30,_WARNING if caution else _FUTURE)
+        if caution:
+            for color,width in ((_INK,4),(_WARNING,2)):
+                cv.putText(canvas,"!",(point[0]-4,point[1]+6),cv.FONT_HERSHEY_DUPLEX,
+                           .50,color,width,cv.LINE_AA)
     _symbol(canvas,(x,y),None,6,_CENTER)
 
 
@@ -74,7 +79,8 @@ def _xy(point):
 
 
 def render(image, *, live, status, center=None, height=None, velocity=None,
-           prediction=None, fps=None, cost_ms=None, age_ms=None, drops=0, hover=None):
+           prediction=None, fps=None, cost_ms=None, age_ms=None, drops=0, hover=None,
+           snapped=False, caution=False):
     """Draw on a resized copy. Never carry a target into an inactive state."""
     output = np.empty((TOP+HEIGHT+64,WIDTH,3),np.uint8)
     bottom = TOP+HEIGHT
@@ -118,17 +124,23 @@ def render(image, *, live, status, center=None, height=None, velocity=None,
     metric("DROPS",str(drops),1143)
 
     if status=="TRACKING" and center is not None:
-        _track(canvas,center,height,velocity,prediction)
+        caution = caution and prediction is not None
+        _track(canvas,center,height,velocity,prediction,caution)
         _symbol(output,(30,bottom+33),None,6,_CENTER)
-        metric("CENTER  X, Y",_xy(center),50,bottom,_CENTER)
+        metric("CENTER  /  SNAP" if snapped else "CENTER  X, Y",_xy(center),50,bottom,_CENTER)
         metric("HEIGHT","--" if height is None else f"{height:.0f} px",224,bottom,_CENTER)
         cv.arrowedLine(output,(359,bottom+40),(378,bottom+23),_MOTION,2,cv.LINE_AA,tipLength=.4)
         motion = "--" if velocity is None else f"{velocity[0]:+.0f}, {velocity[1]:+.0f} px/s"
         metric("MOTION  X, Y",motion,393,bottom,_MOTION)
-        _symbol(output,(660,bottom+33),cv.MARKER_DIAMOND,20,_FUTURE)
-        metric("+100 ms  X, Y",_xy(prediction),684,bottom,_FUTURE)
+        color = _WARNING if caution else _FUTURE
+        _symbol(output,(660,bottom+33),cv.MARKER_DIAMOND,20,color)
+        metric("+100 ms  CAUTION" if caution else "+100 ms  X, Y",_xy(prediction),684,bottom,color)
     else:
-        text(_HINTS.get(status,"Waiting for a target."),20,bottom+39)
+        if status in _PICK:
+            text(_HINTS[status],20,bottom+39,_TEXT,.54)
+            text("Shift + click  /  S    Snap to center",254,bottom+39,_CENTER,.53)
+        else:
+            text(_HINTS.get(status,"Waiting for a target."),20,bottom+39)
         if status in _PICK and hover is not None:
             _symbol(canvas,_point(hover),None,9,_CENTER)
             metric("CURSOR  X, Y",_xy(hover),684,bottom,_CENTER)

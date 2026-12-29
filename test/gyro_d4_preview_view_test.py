@@ -54,6 +54,19 @@ class PreviewViewTest(unittest.TestCase):
                 changed = not np.array_equal(live[TOP:],replay[TOP:])
                 self.assertEqual(changed,state in ("READY","LOST","REJECTED"))
 
+    def test_snap_and_warning_affect_only_active_indicators(self):
+        def display(status="TRACKING",**flags):
+            return render(self.image,live=True,status=status,**self.details,**flags)
+        plain = display()
+        snap = display(snapped=True)
+        np.testing.assert_array_equal(plain[:TOP+HEIGHT],snap[:TOP+HEIGHT])
+        self.assertFalse(np.array_equal(plain,snap))
+        warn = display(caution=True)
+        np.testing.assert_array_equal(plain[:TOP],warn[:TOP])
+        future = np.s_[TOP+285:TOP+315,265:295]
+        self.assertFalse(np.array_equal(plain[future],warn[future]))
+        np.testing.assert_array_equal(display("LOST"),display("LOST",snapped=True,caution=True))
+
     def test_markers_at_border_are_clipped_to_video(self):
         basic = render(self.image,live=True,status="TRACKING",**self.details)
         for x,y in ((0,0),(1919,1079)):

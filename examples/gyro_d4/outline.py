@@ -54,6 +54,84 @@ def small_axis(image,center,height):
     return _center(bodies[0])
 
 
+def _frontal_axis(image,axis,torso,y,h):
+    """Use the stripe midline only for a frontal view with two agreeing axes."""
+    x = (axis+torso)/2
+    left,right = round(x-.23*h),round(x+.23*h)
+    top,bottom = round(y-.31*h),round(y+.22*h)
+    if left<0 or top<0 or right>image.shape[1] or bottom>image.shape[0]:
+        return x
+    area = image[top:bottom,left:right]
+    b,g,r = cv.split(area)
+    dark = (g<65)&(r<90)&(b<165)
+    _,_,boxes,_ = cv.connectedComponentsWithStats(dark.astype(np.uint8))
+    bars = sorted((j+(v-1)/2,left+i+(u-1)/2) for i,j,u,v,size in boxes[1:]
+                  if i>0 and j>0 and i+u<area.shape[1] and j+v<area.shape[0]
+                  and .18*h<=u<=.35*h and .025*h<=v<=.10*h and size>=.003*h*h)
+    if len(bars)!=4:
+        return x
+    ys,xs = np.array(bars).T
+    mid = float(xs.mean())
+    if (np.ptp(xs)<.03*h and np.all(np.abs(np.diff(ys)/h-.11)<.025)
+            and max(abs(mid-axis),abs(mid-torso))<.04*h):
+        return mid
+    return x
+
+
+def snap_center(image,click):
+    """Refine one explicit approximate click, before normal D4 validation."""
+    bodies = list(_components(image,click,None,coarse=True))
+    if len(bodies)!=1:
+        raise ValueError("補正できる輪郭を一つに絞れません。")
+    body = bodies[0]
+    axis = _center(body)
+    if axis is None:
+        raise ValueError("頭頂の位置を確認できません。")
+    x,y = axis
+    (_,cy),h,labels,k,left = body
+    mask = labels==k
+    row = round(click[1]-(cy-h/2))
+    col = round(click[0]-left)
+    # At a dark stripe one flank can disappear for a few rows. Require
+    # support on both sides together, within a narrow band of the click.
+    radius = round(.05*h)
+    band = mask[max(0,row-radius):row+radius+1]
+    if (not 0<=row<h or not 0<=col<mask.shape[1] or
+            (band[:,:col+1].any(axis=1)&band[:,col:].any(axis=1)).sum()<radius):
+        raise ValueError("バルーンの内側を選択してください。")
+    ends = extent(image,axis,h)
+    if ends is None or abs(ends[1]-h)>.05*h:
+        # A detached foot can make the outline end at the lower torso.
+        # Expand the search, then require measured ends and four stripes.
+        ends = extent(image,(x,y+.09*h),round(1.18*h))
+        if not ends or not (120<=ends[1]<=330 and .78*ends[1]<=h<=.92*ends[1]):
+            raise ValueError("上下端を確認できません。")
+        (_,y),full = ends
+        # With a tilted body, balance the apex against the torso. Ignore
+        # broad fins, narrow gaps and rows with no usable pair of flanks.
+        mid = mask[round(.30*h):round(.66*h)]
+        a = mid.argmax(axis=1)
+        b = mid.shape[1]-1-mid[:,::-1].argmax(axis=1)
+        valid = (b-a+1>.37*h)&(b-a+1<.72*h)
+        if valid.sum()<.10*h:
+            raise ValueError("胴体の左右を確認できません。")
+        torso = left+float(np.median((a+b)[valid]))/2
+        if abs(torso-x)>.12*h:
+            raise ValueError("頭頂と胴体の位置が一致しません。")
+        x = _frontal_axis(image,x,torso,y,full)
+        span = band_span(image,(x,y),full,core=True)
+        if not span or not .30*full<=span<=.36*full:
+            raise ValueError("全高と縞の間隔が一致しません。")
+        h = full
+    center = round(x),round(y)
+    if dist(click,center)>min(18,.18*h):
+        raise ValueError("バルーンの中央に近い位置を選択してください。")
+    check = list(_components(image,center,None))
+    if len(check)!=1 or check[0][:2]!=body[:2] or check[0][4]!=left:
+        raise ValueError("補正の前後で同じ輪郭を確認できません。")
+    return center
+
+
 def initial_height(image,click):
     """Estimate height from the clicked frame alone. Never move the click."""
     if (image.shape!=(1080,1920,3) or image.dtype!=np.uint8

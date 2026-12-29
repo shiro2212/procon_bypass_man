@@ -12,7 +12,7 @@ import cv2 as cv
 import numpy as np
 
 from follow import recording
-from preview_track import Frame, PICKABLE, Preview, View, stale
+from preview_track import Click, Frame, PICKABLE, Preview, View, stale
 from preview_view import mouse_to_frame, render
 
 TITLE = "D4  |  Balloon preview  |  NO OUTPUT"
@@ -25,14 +25,17 @@ def options(argv):
     source.add_argument("--replay",type=Path,help="ローカル録画ファイル")
     parser.add_argument("--window",type=int,nargs=5,metavar=("SEEK","FIRST","LAST","T0_MS","T1_MS"))
     parser.add_argument("--click",type=int,nargs=2,metavar=("X","Y"),help="録画の開始画像上の中心座標")
+    parser.add_argument("--snap",action="store_true",help="録画の --click を輪郭から補正")
     parser.add_argument("--headless",action="store_true",help="録画の画面描画だけをメモリ内で確認")
     args = parser.parse_args(argv)
-    if args.live and (args.window or args.click or args.headless):
+    if args.live and (args.window or args.click or args.headless or args.snap):
         parser.error("--live は単独で指定してください。")
     if not args.live and not args.window:
         parser.error("録画には --window が必要です。")
     if args.headless and not args.click:
         parser.error("--headless には --click が必要です。")
+    if args.snap and not args.click:
+        parser.error("--snap には --click が必要です。")
     if args.click and not (0<=args.click[0]<1920 and 0<=args.click[1]<1080):
         parser.error("録画の1920×1080の範囲を指定してください。")
     return args
@@ -55,7 +58,8 @@ def draw(view,fps,hover):
     return render(frame.image,live=age is not None,status=view.status,
                   center=view.center,height=view.height,velocity=view.velocity,
                   prediction=view.prediction,fps=fps,cost_ms=view.cost_ms,
-                  age_ms=age,drops=frame.drops,hover=hover)
+                  age_ms=age,drops=frame.drops,hover=hover,snapped=view.snapped,
+                  caution=view.caution)
 
 
 def visible():
@@ -80,9 +84,13 @@ class Window:
         self.hover = mouse_to_frame(x,y)
         if event==cv.EVENT_RBUTTONDOWN:
             self.clear()
-        if (event==cv.EVENT_LBUTTONDOWN and self.selectable is not None
-                and self.hover is not None and not self.reset and self.click is None):
-            self.click = (self.selectable,self.hover)
+        elif event==cv.EVENT_LBUTTONDOWN:
+            self.select(bool(flags & cv.EVENT_FLAG_SHIFTKEY))
+
+    def select(self,snap):
+        if (self.selectable is not None and self.hover is not None
+                and not self.reset and self.click is None):
+            self.click = Click(self.selectable,self.hover,snap)
             self.selectable = None
 
     def clear(self):
@@ -114,6 +122,8 @@ class Window:
             raise Quit
         if key in (ord("r"),ord("R")):
             self.clear()
+        elif key in (ord("s"),ord("S")):
+            self.select(True)
         if self.arm is not None and not self.reset:
             self.selectable,self.arm = self.arm,None
 
@@ -214,7 +224,7 @@ def live():
     # The device module is never imported on the replay or help paths.
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"gyro_d1"))
     from capture import LiveCapture
-    print("[D4] BU113映像のみ。左クリックで選択、右クリックかRで解除、Escで終了。")
+    print("[D4] 映像のみ。左クリックで選択、Shift＋左クリックかSで中心補正、右クリックかRで解除、Escで終了。")
     with LiveCapture(color=True) as source, window() as ui:
         Live().run(source,ui)
 
@@ -223,7 +233,7 @@ def replay(args,ui=None):
     first = args.window[1]
     rate = Rate()
     costs = []
-    tracked = predictions = total = 0
+    tracked = predictions = cautions = total = 0
     with closing(recording(args.replay,*args.window)) as images, ThreadPoolExecutor(max_workers=3) as matches:
         tracker = Preview(match_pool=matches)
         for index,(pts,image) in enumerate(images,first):
@@ -231,7 +241,7 @@ def replay(args,ui=None):
             click = None
             if index==first:
                 if args.click:
-                    click = (index,tuple(args.click))
+                    click = Click(index,tuple(args.click),args.snap)
                 else:
                     while not ui.click:
                         ui.show(View(frame,"READY"))
@@ -253,6 +263,7 @@ def replay(args,ui=None):
             total += 1
             tracked += int(view.center is not None)
             predictions += int(view.prediction is not None)
+            cautions += int(view.caution)
             if view.cost_ms is not None:
                 costs.append(view.cost_ms)
             if ui is None:
@@ -260,7 +271,7 @@ def replay(args,ui=None):
             else:
                 ui.show(view,fps)
                 ui.poll(max(1,min(26,round((next_time-monotonic())*1000))))
-    print(f"[D4] 追跡 {tracked}/{total}枚　100ms先の予測 {predictions}枚")
+    print(f"[D4] 追跡 {tracked}/{total}枚　100ms先の予測 {predictions}枚（うち注意 {cautions}枚）")
     if costs:
         median,p95 = np.percentile(costs,[50,95])
         print(f"[D4] 追跡時間　中央値 {median:.2f}ms　95%点 {p95:.2f}ms")

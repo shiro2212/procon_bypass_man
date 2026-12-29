@@ -24,6 +24,7 @@ from enemy_grid import GridSearch
 from enemy_focus import FocusSearch
 from enemy_follow import FOLLOW_COLUMNS, GridFollow
 from enemy_motion import MOTION_COLUMNS, GridMotion
+from enemy_pan import PAN_COLUMNS, PanForecast
 
 
 COLUMNS = ("frame","pts","id","score","x1","y1","x2","y2","x","y","confirmed",
@@ -120,20 +121,13 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
             weak=False,compare_weak=False,secondary=None,compare_scale=False,
             cropper=None,compare_crop=False,grid=False,compare_grid=False,
             focus=False,compare_focus=False,follow=False,compare_follow=False,
-            motion=False,compare_motion=False):
+            motion=False,compare_motion=False,pan=False,compare_pan=False):
     """Keep the original primary results separate from optional cross-checks."""
-    if (motion or compare_motion) and (cropper is None or compare_crop or grid or compare_grid
-                                       or focus or compare_focus or follow or compare_follow
-                                       or (motion and compare_motion)):
-        raise ValueError("第22版には部分拡大モデルと単一のモード指定が必要です。")
-    if (follow or compare_follow) and (cropper is None or compare_crop or grid or compare_grid
-                                       or focus or compare_focus or (follow and compare_follow)):
-        raise ValueError("第21版には部分拡大モデルと単一のモード指定が必要です。")
-    if (focus or compare_focus) and (cropper is None or compare_crop or grid or compare_grid
-                                     or (focus and compare_focus)):
-        raise ValueError("第20版には部分拡大モデルと単一のモード指定が必要です。")
-    if (grid or compare_grid) and (cropper is None or compare_crop or (grid and compare_grid)):
-        raise ValueError("第19版には部分拡大モデルと単一のモード指定が必要です。")
+    tile_modes = ((19,grid,compare_grid),(20,focus,compare_focus),(21,follow,compare_follow),
+                  (22,motion,compare_motion),(23,pan,compare_pan))
+    requested = [version for version,single,pair in tile_modes for flag in (single,pair) if flag]
+    if requested and (cropper is None or compare_crop or len(requested)>1):
+        raise ValueError(f"第{max(requested)}版には部分拡大モデルと単一のモード指定が必要です。")
     if compare_crop and cropper is None:
         raise ValueError("第18版の比較には部分拡大用モデルが必要です。")
     if cropper is not None and (secondary is None or compare_scale
@@ -167,7 +161,8 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
         searches["v19"] = GridSearch()
         selected = "v19"
         versions = ("v18","v19") if compare_grid else ("v19",)
-    predictor = GridMotion() if motion or compare_motion else None
+    normal = PanForecast() if pan or compare_pan else None
+    predictor = GridMotion() if motion or compare_motion or normal is not None else None
     follower = GridFollow() if follow or compare_follow or predictor is not None else None
     if focus or compare_focus or follower is not None:
         searches["v20"] = FocusSearch()
@@ -179,6 +174,9 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
     if predictor is not None:
         selected = "v22"
         versions = ("v21","v22") if compare_motion else ("v22",)
+    if normal is not None:
+        selected = "v23"
+        versions = ("v22","v23") if compare_pan else ("v23",)
     multiple = len(versions)>1
     reports = {key:Report() for key in versions}
     extra = WeakStarts() if weak or compare_weak or scale else None
@@ -221,6 +219,8 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
             links = _writer(stack,out/"follow-checks.csv",("frame","pts",*FOLLOW_COLUMNS))
         if predictor is not None:
             motions = _writer(stack,out/"motion-checks.csv",("frame","pts",*MOTION_COLUMNS))
+        if normal is not None:
+            pans = _writer(stack,out/"pan-checks.csv",("frame","pts",*PAN_COLUMNS))
         video = stack.enter_context(movie(out/"replay.mp4")) if visual else None
         for i,t,image in frames:
             duplicate = (previous is not None
@@ -280,6 +280,11 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
                                                         follower,duplicate=duplicate)
                 for entry in added:
                     motions.writerow((i,t,*entry))
+            if normal is not None:
+                current["v23"],added = normal.update(i,t,previous,image,current["v22"],
+                                                     duplicate=duplicate)
+                for entry in added:
+                    pans.writerow((i,t,*entry))
             for key,report in reports.items():
                 report.observe(t,duplicate,current[key])
                 writers[key].writerows(record(i,t,r) for r in current[key])
@@ -307,12 +312,17 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
             results[key][name] = summary
         if key=="v20" and follower is not None:
             follow_stats = follower.summary()
-            for version in ("v21","v22"):
+            for version in ("v21","v22","v23"):
                 if version in results:
                     results[version][name] = summary.copy()
                     results[version]["follow_checks"] = follow_stats.copy()
     if predictor is not None:
-        results["v22"]["motion_checks"] = predictor.summary()
+        motion_stats = predictor.summary()
+        for version in ("v22","v23"):
+            if version in results:
+                results[version]["motion_checks"] = motion_stats.copy()
+    if normal is not None:
+        results["v23"]["pan_checks"] = normal.summary()
     return results if multiple else results[selected]
 
 
@@ -352,13 +362,17 @@ def main():
                       help="v22 only, refining 100 ms forecasts on adaptive tile tracks")
     mode.add_argument("--compare-motion",type=Path,nargs=2,metavar=("SECOND_ONNX","CROP_ONNX"),
                       help="compare v21 and v22 forecasts on the same adaptive tile tracks")
+    mode.add_argument("--pan-weights",type=Path,nargs=2,metavar=("SECOND_ONNX","CROP_ONNX"),
+                      help="v23 only, refining ordinary 100 ms forecasts using camera motion")
+    mode.add_argument("--compare-pan",type=Path,nargs=2,metavar=("SECOND_ONNX","CROP_ONNX"),
+                      help="compare v22 and v23 forecasts on the same tracks")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("出力先には新しいディレクトリ名を指定してください。")
     cv.setNumThreads(2)
     pair = (args.crop_weights or args.compare_crop or args.grid_weights or args.compare_grid
             or args.focus_weights or args.compare_focus or args.follow_weights or args.compare_follow
-            or args.motion_weights or args.compare_motion)
+            or args.motion_weights or args.compare_motion or args.pan_weights or args.compare_pan)
     second = pair[0] if pair else args.second_weights or args.compare_scale
     if second and filecmp.cmp(local_file(args.weights,{".onnx"}),
                                local_file(second,{".onnx"}),shallow=False):
@@ -380,7 +394,8 @@ def main():
                          grid=args.grid_weights is not None,compare_grid=args.compare_grid is not None,
                          focus=args.focus_weights is not None,compare_focus=args.compare_focus is not None,
                          follow=args.follow_weights is not None,compare_follow=args.compare_follow is not None,
-                         motion=args.motion_weights is not None,compare_motion=args.compare_motion is not None)
+                         motion=args.motion_weights is not None,compare_motion=args.compare_motion is not None,
+                         pan=args.pan_weights is not None,compare_pan=args.compare_pan is not None)
     summary = json.dumps(result,indent=2,allow_nan=False)+"\n"
     (args.out/"summary.json").write_text(summary,encoding="utf-8")
     print(summary,end="")

@@ -108,3 +108,96 @@ def estimate(samples, horizon):
     if speed*(-first[0]) <= 2*median(residuals):
         return _inside(median(r[1] for r in rows),median(r[2] for r in rows))
     return _inside(x+vx*float(horizon),y+vy*float(horizon))
+
+
+def damped(samples,horizon):
+    """Blend the last two intervals with a five-frame fit. Screen pixels."""
+    from math import exp
+    rows = _window(samples,horizon)
+    if not rows:
+        return None
+    rows = rows[-5:]
+    t = sum(r[0] for r in rows)/len(rows)
+    energy = sum((r[0]-t)**2 for r in rows)
+    # Integrate a decaying velocity. Do not assume that a fast pan will
+    # continue at its current speed for the whole prediction horizon.
+    lead = .16*(1-exp(-horizon/.16))
+
+    def axis(k):
+        slope = sum((r[0]-t)*(r[k]-rows[-1][k]) for r in rows)/energy
+        quick = (rows[-1][k]-rows[-3][k])/(-rows[-3][0])
+        return rows[-1][k]+.5*(slope+quick)*lead
+    return _inside(axis(1),axis(2))
+
+
+def _adaptive(steps,robust):
+    """Measured steps in px/s. Require sustained evidence for a new direction."""
+    if len(steps)<5 or any(s is None for s in steps[-5:]):
+        return None
+    latest = steps[-3:]
+    x,y = (sum(axis)/3 for axis in zip(*latest))
+    if max(hypot(a-x,b-y) for a,b in latest)>120:
+        return robust
+    earlier = median(s[0] for s in steps[-8:-3] if s is not None)
+    if abs(x)<30 and max(abs(s[0]) for s in latest)<78:
+        return (0.,0.)
+    if abs(x)>60 and all(a*x>30*abs(x) for a,_ in latest):
+        if abs(earlier)<45 or earlier*x<0:
+            return x,y
+        if robust is not None and abs(earlier)>abs(x)+60:
+            return x,y
+    if robust is None:
+        return None
+    return .65*robust[0]+.35*x,.65*robust[1]+.35*y
+
+
+def shelf_forecasts(rows,horizon):
+    """Causal relative forecasts. Do not bridge gaps or mix reference frames."""
+    if not _valid(horizon,.2):
+        return
+    recent = []
+    last = None
+    for row in rows:
+        if row.stop or row.center is None:
+            return
+        if not isfinite(row.pts) or row.pts<0:
+            return
+        if last is not None and (row.frame!=last.frame+1 or not .009<=row.pts-last.pts<=.026):
+            return
+        if last is None or not row.shelf or not last.shelf:
+            recent.clear()
+        last = row
+        if (not row.shelf or row.relative is None or
+                not all(isfinite(a) for a in row.relative)):
+            recent.clear()
+            continue
+        recent = (recent+[row.relative])[-15:]
+        # Derive the robust component solely from the current reference.
+        # Its history is valid once every one of its last eight pairs is
+        # on the shelf, or from the original seed if there was no gap.
+        if len(recent)<8 and row.frame-rows[0].frame!=len(recent):
+            continue
+        speed = _adaptive(recent,row.velocity)
+        # Short and long windows disagree as the target leaves a stop.
+        # Distinguish a gradual start from an abrupt burst.
+        if len(recent)<6:
+            continue
+        quick = sum(s[0] for s in recent[-3:])/3
+        prior = sum(s[0] for s in recent[-6:-3])/3
+        pause = any(abs(sum(v[0] for v in recent[j-3:j]))<108
+                    for j in range(3,len(recent)-2))
+        sign = 1 if quick>0 else -1
+        if pause and 30<=abs(quick)<165 and 12<=sign*prior<100 and abs(quick)+prior*sign>=85:
+            steps = [v[0]*sign for v in recent[-3:]]
+            if min(steps)>-60 and sum(v>12 for v in steps)>=2 and max(steps)<255:
+                ramp = min(45.,max(0.,abs(quick)-sign*prior))
+                vx = min(140.,abs(quick)+ramp)
+                speed = (sign*vx,sum(s[1] for s in recent[-3:])/3)
+        if speed is None:
+            continue
+        x,y = row.center
+        vx,vy = speed
+        if abs(vx)>=50:
+            x += vx*horizon*(.75 if pause and abs(vx)>165 else 1.)
+            y += vy*horizon*.75
+        yield row.frame,_inside(x,y)

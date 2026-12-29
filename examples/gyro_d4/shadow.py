@@ -10,7 +10,7 @@ from math import isfinite
 
 import numpy as np
 
-from forecast import WINDOW, estimate, linear
+from forecast import WINDOW, estimate, linear, damped
 
 
 STEP, DELAY = 3, 6
@@ -31,7 +31,13 @@ class State:
 
 def trace(rows, method):
     """No truth argument. Record virtual state after each current observation."""
-    predict = METHODS[method]
+    if method=="短期減衰":
+        predict = damped
+    elif method=="直近5枚":
+        def predict(past,dt):
+            return linear(list(past)[-5:],dt)
+    else:
+        predict = METHODS[method]
     if not rows:
         return {}
     first = rows[0].frame
@@ -92,7 +98,7 @@ def summary(rows,truth):
              "時刻不良は分母に残し誤差集計から除外。"]
     if not known:
         return lines
-    for name in METHODS:
+    for name in ("短期減衰",*METHODS):
         states = trace(rows,name)
         errors = []
         skips = stops = 0
@@ -150,13 +156,13 @@ def local_segments(rows):
 
 def local_errors(rows,truth):
     """Score only uninterrupted intervals. Label data cannot affect trace()."""
-    errors = {name:[] for name in METHODS}
+    errors = {name:[] for name in (*METHODS,"直近5枚")}
     lengths = []
     for chunk,offsets in local_segments(rows):
         if len(chunk)<=FIRST+DELAY:
             continue
         lengths.append(len(chunk))
-        for name in METHODS:
+        for name in errors:
             states = trace(chunk,name)
             for r in chunk[FIRST+DELAY::STEP]:
                 k = r.frame

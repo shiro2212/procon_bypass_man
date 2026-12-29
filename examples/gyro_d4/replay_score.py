@@ -1,5 +1,7 @@
 """Score a single offline track against sparse manual labels. No frame output."""
 import argparse
+from contextlib import closing
+from dataclasses import dataclass
 import json
 from math import dist
 from pathlib import Path
@@ -8,8 +10,9 @@ from statistics import median
 import cv2 as cv
 import numpy as np
 
-from follow import Seed, forecasts, replay
+from follow import Seed, forecasts, observe, recording, replay
 import shadow
+from forecast import shelf_forecasts
 
 
 def _unique(pairs):
@@ -54,6 +57,7 @@ def cases(rows, truth, steps, landmark=None):
     dt = steps/60
     by_id = {r.frame:r for r in rows}
     predictions = dict(forecasts(rows,dt))
+    support = dict(shelf_forecasts(rows,dt)) if landmark is not None else {}
     results = []
     for k,now in truth.items():
         target = truth.get(k+steps)
@@ -78,9 +82,9 @@ def cases(rows, truth, steps, landmark=None):
                 # small apparent velocities into motion while stopped.
                 x,y = current.center
                 rail = x+(vel[0]*dt if abs(vel[0])>=50 else 0.),y
-            choices = (current.center,pred,rail)
+            choices = (current.center,pred,rail,support.get(k))
         else:
-            choices = predictions.get(k,(None,)*3)
+            choices = predictions.get(k,(None,)*4)
         scores = tuple(_score(p,target,now,delta) if p is not None and valid else None
                        for p in choices)
         results.append((k,delta if valid else None,scores))
@@ -101,7 +105,7 @@ def stats(errors):
 def comparison(scores, names):
     if not scores:
         return ["目視で比較できる区間なし"]
-    common = [row for _,_,row in scores if all(row)]
+    common = [row for _,_,row in scores if all(row[:len(names)])]
     times = [1000*t for _,t,_ in scores if t is not None]
     timing = f" PTS差{min(times):.1f}〜{max(times):.1f}ms" if times else ""
     lines = [f"目視{len(scores)}窓 時刻除外{len(scores)-len(times)} 共通{len(common)}{timing}"]
@@ -128,15 +132,83 @@ def summary(rows,truth,landmark=None):
     if work:
         m,p = np.percentile(work,[50,95])
         lines.append(f"追跡処理のみ 中央値{m:.2f}ms p95 {p:.2f}ms")
+    lines.append(f"棚脚で背景を推定 {sum(r.shelf for r in rows)}組")
+    supported = any(r.shelf for r in rows)
+    methods = ("予測なし","背景差引","水平レール")
+    if supported:
+        methods += ("棚脚と再加速",)
     for steps in (3,6,9):
         lines.append(f"画面上 {steps}F先")
-        lines += comparison(cases(rows,truth,steps),("予測なし","等速","フィルタ"))
+        raw = cases(rows,truth,steps)
+        lines += comparison(raw,("予測なし","等速","フィルタ","短期減衰"))
         if landmark is not None:
             lines.append(f"固定点基準 {steps}F先")
-            lines += comparison(cases(rows,truth,steps,landmark),("予測なし","背景差引","水平レール"))
+            fixed = cases(rows,truth,steps,landmark)
+            lines += comparison(fixed,methods)
+            if steps==6:
+                # Use the manual landmark only for stratification AFTER scoring.
+                pan = {k for k,_,_ in fixed if abs(landmark[k+steps][0]-landmark[k][0])>=30}
+                lines.append("6Fで目印が横30px以上移動した区間のみ　画面上")
+                lines += comparison([s for s in raw if s[0] in pan],
+                                    ("予測なし","等速","フィルタ","短期減衰"))
+                lines.append("同じ区間　固定点基準")
+                lines += comparison([s for s in fixed if s[0] in pan],methods)
     lines.extend(shadow.summary(rows,truth))
     lines.extend(shadow.local_summary(rows,truth))
     return lines
+
+
+@dataclass
+class Starts:
+    trials: int = 0
+    accepted: int = 0
+    finished: int = 0
+    known: int = 0
+    tracked: int = 0
+    close: int = 0
+    hidden_starts: int = 0
+
+    def __str__(self):
+        return (f"開始位置を12Fごとに変更　初期点不明で除外 {self.hidden_starts}回\n"
+                f"開始 {self.accepted}/{self.trials}回　12F継続 {self.finished}/{self.trials}回\n"
+                f"目視 {self.known}点　追跡 {self.tracked}点　5px以内 {self.close}点"
+                "（開始不可・途中停止を分母に含む）")
+
+
+def start_sweep(images,first,height,truth):
+    """Independent 12-step runs. Only each run's first label seeds its track."""
+    if not 60<=height<=330:
+        raise ValueError("対象の初期全高は60〜330pxです。")
+    result = Starts()
+    window = []
+    for end,sample in enumerate(images,first):
+        window.append(sample)
+        if len(window)<13:
+            continue
+        k = end-12
+        start = truth[k]
+        if start is None:
+            result.hidden_starts += 1
+        else:
+            result.trials += 1
+            track = observe(iter(window),k,Seed(*start,height))
+            try:
+                next(track)  # Only a rejected initial selection counts here.
+            except ValueError:
+                rows = {}
+            else:
+                result.accepted += 1
+                rows = {row.frame:row.center for row in track}
+                result.finished += int(rows[end] is not None)
+            for frame in range(k+3,end+1,3):
+                if truth[frame] is None:
+                    continue
+                result.known += 1
+                if rows.get(frame) is not None:
+                    result.tracked += 1
+                    result.close += int(dist(rows[frame],truth[frame])<=5)
+        window = [sample]
+    return result
 
 
 def main(argv=None):
@@ -144,15 +216,25 @@ def main(argv=None):
     p.add_argument("video",type=Path)
     p.add_argument("--window",type=int,nargs=5,required=True,
                    metavar=("シーク","開始","終了","開始ms","終了ms"))
-    p.add_argument("--seed",type=float,nargs=3,required=True,metavar=("X","Y","全高"))
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--start-sweep",type=float,metavar="全高",
+                      help="12Fごとに目視中心から新しく開始して採点")
+    mode.add_argument("--seed",type=float,nargs=3,metavar=("X","Y","全高"))
     p.add_argument("--truth",type=Path,required=True)
     p.add_argument("--landmark",type=Path,help="同じ場面の静止物の目視位置")
     args = p.parse_args(argv)
     cv.setNumThreads(2)
     try:
         seek,first,last,t0,t1 = args.window
-        rows = replay(args.video,seek,first,last,Seed(*args.seed),t0,t1)
         truth = labels(args.truth,first,last)
+        if args.start_sweep is not None:
+            if args.landmark:
+                p.error("開始位置の比較には目印を使いません。")
+            with closing(recording(args.video,seek,first,last,t0,t1)) as images:
+                result = start_sweep(images,first,args.start_sweep,truth)
+            print(result)
+            return
+        rows = replay(args.video,seek,first,last,Seed(*args.seed),t0,t1)
         landmark = labels(args.landmark,first,last) if args.landmark else None
         if landmark is not None and landmark==truth:
             raise ValueError("静止物には追跡対象とは別の位置を指定してください。")

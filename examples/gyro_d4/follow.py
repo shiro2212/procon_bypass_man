@@ -1,5 +1,6 @@
 """Replay one manually selected balloon. No capture device or control interface."""
 from collections import deque
+from contextlib import closing
 from dataclasses import dataclass
 from math import dist, hypot, isfinite
 from time import perf_counter
@@ -8,9 +9,11 @@ import cv2 as cv
 import numpy as np
 
 from camera import displacement
-from forecast import estimate, linear, WINDOW
+from forecast import estimate, linear, WINDOW, damped
 
 from appearance import Target
+from shelf import Shelf
+from outline import confirm
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,7 @@ class Row:
     velocity: tuple | None = None  # Robust recent relative velocity
     stop: str = ""
     cost_ms: float | None = None
+    shelf: bool = False
 
 
 def relative_speed(recent):
@@ -64,6 +68,7 @@ def observe(images, first, seed):
             not all(isfinite(z) for z in (seed.x,seed.y,seed.h))):
         raise ValueError("開始時刻または初期位置を確認してください。")
     ref = Target(prev,seed)
+    wall = Shelf(prev,seed)
     pos = seed.x,seed.y
     yield Row(first,pts,pos)
     stop = ""
@@ -75,7 +80,7 @@ def observe(images, first, seed):
             continue
         start = perf_counter()
         dt = stamp-pts
-        flow = speed = velocity = hit = None
+        flow = speed = velocity = hit = support = None
         if not .009<=dt<=.026:
             stop = "PTS間隔"
         elif image.shape!=(1080,1920,3) or image.dtype!=np.uint8:
@@ -84,17 +89,27 @@ def observe(images, first, seed):
             stop = "同一画像"
         else:
             flow = displacement(prev,image,*pos,ref.height)
-            # A failed flow estimate is NOT a stationary background. Search
-            # around the previous screen position, without reporting speed.
+            # With no general background estimate, search around the
+            # previous center. Relative speed still needs a valid reference.
             anchor = pos if flow is None else (pos[0]+flow[0],pos[1]+flow[1])
+            support = wall.step(image,pos)
+            if wall.disagreement or (
+                    support is not None and flow is not None and dist(support,flow)>6):
+                support = None
             hit = ref.locate(image,anchor)
+            if hit is None and support is not None and len(steps)>=3:
+                expected = (pos[0]+support[0],pos[1]+support[1])
+                hit = confirm(image,expected,ref,anchor)
             if hit is None:
                 stop = "外観または候補不明"
             elif dist(pos,hit)>32 or (flow is not None and not
                     consistent_step(pos,hit,anchor,ref.height,steps)):
                 stop = "位置の飛び"
-            elif flow is not None:
-                speed = ((hit[0]-anchor[0])/dt,(hit[1]-anchor[1])/dt)
+            else:
+                if support is not None:
+                    flow = support
+                if flow is not None:
+                    speed = ((hit[0]-pos[0]-flow[0])/dt,(hit[1]-pos[1]-flow[1])/dt)
         if stop:
             hit = None
             recent.clear()
@@ -102,7 +117,7 @@ def observe(images, first, seed):
             steps.append((hit[0]-pos[0],hit[1]-pos[1]))
             recent.append(speed)
             velocity = relative_speed(recent)
-        yield Row(i,stamp,hit,flow,speed,velocity,stop,(perf_counter()-start)*1000)
+        yield Row(i,stamp,hit,flow,speed,velocity,stop,(perf_counter()-start)*1000,support is not None)
         prev,pos,pts = image,hit,stamp
 
 
@@ -115,10 +130,12 @@ def forecasts(rows, horizon):
             return
         past.append((r.pts,*r.center))
         if len(past)>=5:
-            yield r.frame, (r.center,linear(past,horizon),estimate(past,horizon))
+            yield r.frame, (r.center,linear(past,horizon),estimate(past,horizon),
+                            damped(past,horizon))
 
 
-def replay(video, seek, first, last, seed, t0, t1):
+def recording(video, seek, first, last, t0, t1):
+    """Read a bounded local recording. Both endpoints must match the manifest."""
     if (not video.is_file() or video.suffix.lower() not in (".mp4",".mov",".mkv",".m4v",".avi")
             or not 0<=seek<=first<last<=seek+900 or not 0<=t0<t1):
         raise ValueError("ローカル録画と短い区間を指定してください。")
@@ -131,19 +148,20 @@ def replay(video, seek, first, last, seed, t0, t1):
             if not cap.grab():
                 raise ValueError("開始前に録画が途切れました。")
 
-        def images():
-            for _ in range(first,last+1):
-                ok,image = cap.read()
-                if not ok or image.shape!=(1080,1920,3):
-                    raise ValueError("録画末尾または解像度変更です。")
-                pts = cap.get(cv.CAP_PROP_POS_MSEC)
-                if not isfinite(pts) or pts<0:
-                    raise ValueError("映像の時刻を読み取れません。")
-                yield pts/1000,image
-
-        rows = list(observe(images(),first,seed))
-        if not (abs(rows[0].pts*1000-t0)<=1 and abs(rows[-1].pts*1000-t1)<=1):
-            raise ValueError("参照時刻が一致しません。採点を中止します。")
-        return rows
+        for k in range(first,last+1):
+            ok,image = cap.read()
+            if not ok or image.shape!=(1080,1920,3):
+                raise ValueError("録画末尾または解像度変更です。")
+            pts = cap.get(cv.CAP_PROP_POS_MSEC)
+            if not isfinite(pts) or pts<0:
+                raise ValueError("映像の時刻を読み取れません。")
+            if (k==first and abs(pts-t0)>1) or (k==last and abs(pts-t1)>1):
+                raise ValueError("参照時刻が一致しません。採点を中止します。")
+            yield pts/1000,image
     finally:
         cap.release()
+
+
+def replay(video, seek, first, last, seed, t0, t1):
+    with closing(recording(video,seek,first,last,t0,t1)) as images:
+        return list(observe(images,first,seed))

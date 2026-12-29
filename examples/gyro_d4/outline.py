@@ -1,0 +1,84 @@
+"""Additional evidence for a small, turning balloon over a verified shelf."""
+from math import dist
+
+import cv2 as cv
+import numpy as np
+
+from appearance import _components
+from cover import features
+
+
+def _striped(image,component):
+    (x,y),h,labels,k,left = component
+    # Count enclosed dark runs on the interior, not stripes on a wall.
+    top = round(y-h/2)
+    w = labels.shape[1]
+    b,g,r = image[top:top+h,int(left):int(left+w)].astype(np.int16).transpose(2,0,1)
+    yellow = np.minimum(g,r)-b>25
+    bounded = (np.maximum.accumulate(yellow,axis=1)
+               & np.maximum.accumulate(yellow[:,::-1],axis=1)[:,::-1])
+    interior = (~yellow)&bounded
+    strip = interior[round(.14*h):round(.75*h)]
+    vote = cv.boxFilter(strip.astype(np.uint8),-1,(5,1),normalize=False)>=3
+    ends = np.diff(np.pad(vote,((1,1),(0,0))).astype(np.int8),axis=0)
+    columns = np.flatnonzero(np.count_nonzero(ends,axis=0)==8)
+    columns = columns[(columns>=3)&(columns<w-3)]
+    if len(columns)<4:
+        return False
+    runs = np.nonzero(ends[:,columns].T)[1].reshape(-1,4,2)
+    period = np.diff(runs.mean(axis=2),axis=1)/h
+    good = np.all(abs(period-.117)<.055,axis=1)
+    good &= (np.abs(runs.mean(axis=(1,2))/h-.31)<.07)
+    return good.sum()>=4
+
+
+def _center(component):
+    (x,y),h,labels,k,left = component
+    cols = np.nonzero(labels[:round(.06*h)]==k)[1]
+    if not len(cols) or np.ptp(cols)>.48*h:
+        return None
+    apex = left+float(cols.mean())
+    if abs(apex-x)>.18*h:
+        return None
+    return (x+apex)*.5,y
+
+
+def confirm(image,anchor,target,search=None):
+    """Keep the original appearance constraint even when the fins rotate.
+
+    Only for a previously tracked shelf target. Reject partial outlines,
+    multiple candidates and shapes that no longer match the original body.
+    """
+    if target.initial>=120:
+        return None
+    candidates = list(_components(image,anchor,target.height))
+    if len(candidates)!=1:
+        return None
+    box = candidates[0]
+    if search is not None:
+        # A second reference must never resolve a two-balloon ambiguity
+        # just by moving the search window past the other candidate.
+        first = list(_components(image,search,target.height))
+        if len(first)!=1 or first[0][:2]!=box[:2]:
+            return None
+    h = box[1]
+    if not .9<=h/target.height<=1.1 or not .70<=h/target.initial<=1.45:
+        return None
+    center = _center(box)
+    if center is None or dist(center,anchor)>12 or not _striped(image,box):
+        return None
+    ref = target.ref
+    scale = h/target.unit
+    u,v = ref.u+9,ref.v+9
+    m = np.array([[scale,0,center[0]-u*scale],[0,scale,center[1]-v*scale]])
+    tile = cv.warpAffine(image,m,(2*u+1,2*v+1),flags=cv.INTER_LINEAR|cv.WARP_INVERSE_MAP)
+    area = features(tile)
+    scores = cv.matchTemplate(area,ref.target,cv.TM_CCOEFF_NORMED)
+    _,peak,_,(i,j) = cv.minMaxLoc(scores)
+    if not peak>=.42 or abs(i-9)>8 or abs(j-9)>4:
+        return None
+    body = area[j:j+2*ref.v+1,i:i+2*ref.u+1,0]
+    if (body[ref.target[:,:,0]>.25]>.15).mean()<.65:
+        return None
+    target.height = h
+    return center

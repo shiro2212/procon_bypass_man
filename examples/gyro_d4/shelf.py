@@ -1,0 +1,107 @@
+"""Optional motion reference on the underside of the selected shelf.
+
+Find dark vertical support ends below the initial balloon. No position
+labels are supplied. A rejected support cannot be reacquired mid-track.
+"""
+from math import dist
+
+import cv2 as cv
+import numpy as np
+
+
+def _candidates(image,x,y,h):
+    if not 60<=h<=130 or y+1.72*h>=1080:
+        return
+    radius = min(4.5*h,395)
+    left,top = max(0,round(x-radius)),round(y+.5*h)
+    crop = image[top:round(y+1.72*h),left:round(x+radius)]
+    scale = 100/h
+    gray = cv.cvtColor(cv.resize(crop,None,fx=scale,fy=scale),cv.COLOR_BGR2GRAY)
+    g = gray.astype(np.float32)
+    # On both sides of the post, and immediately below its foot, expect
+    # a lighter wall. A broad dark shelf edge must also be visible above.
+    for w in (4,7):
+        col = cv.blur(g,(2*w+1,28))
+        base = cv.blur(g,(2*w+1,10))
+        flank = np.minimum(np.roll(col,2*w+5,1),np.roll(col,-2*w-5,1))
+        below = np.roll(base,-22,0)
+        foot = np.roll(base,-9,0)
+        score = flank-col+np.minimum(below-col,below-foot)
+        score[(col>=37)|(below<31)|(below-foot<10)|(flank-col<6)] = 0
+        score[:25] = score[82:] = 0
+        score[:,:32] = score[:,-32:] = 0
+        for _ in range(5):
+            _,peak,_,(i,j) = cv.minMaxLoc(score)
+            if peak<26:
+                break
+            score[:,i-32:i+33] = 0
+            line = gray[:j-5,max(0,i-80):i+81]
+            if line.shape[1]<95 or (line<36).mean(axis=1).max()<.8:
+                continue
+            yield peak,round(left+i/scale),round(top+(j+14)/scale)
+
+
+def _tile(image,pos,k):
+    x,y = map(round,pos)
+    if min(x,y,1919-x,1079-y)<k:
+        return None
+    return cv.cvtColor(image[y-k:y+k+1,x-k:x+k+1],cv.COLOR_BGR2GRAY)
+
+
+def _offset(values):
+    a,b,c = map(float,values)
+    den = a-2*b+c
+    return max(-.5,min(.5,(a-c)*.5/den)) if den<-.00001 else 0.
+
+
+class _Post:
+    def __init__(self,pos,patch,radius):
+        self.pos,self.patch,self.radius = pos,patch,radius
+
+    def advance(self,image):
+        k = 35
+        tile = _tile(image,self.pos,k+self.radius)
+        if tile is None:
+            return None
+        scores = cv.matchTemplate(tile,self.patch,cv.TM_CCOEFF_NORMED)
+        _,peak,_,(i,j) = cv.minMaxLoc(scores)
+        if not peak>=.77 or min(i,j,2*k-i,2*k-j)==0:
+            return None
+        x = round(self.pos[0])+i-k+_offset(scores[j,i-1:i+2])
+        y = round(self.pos[1])+j-k+_offset(scores[j-1:j+2,i])
+        scores[max(0,j-7):j+8,max(0,i-7):i+8] = -1
+        if not peak-scores.max()>=.07 or dist((x,y),self.pos)>32:
+            return None
+        delta = x-self.pos[0],y-self.pos[1]
+        self.pos = x,y
+        return delta
+
+
+class Shelf:
+    def __init__(self,image,seed):
+        self.posts = []
+        self.disagreement = False
+        radius = round(seed.h*.27)
+        for _,u,v in sorted(_candidates(image,seed.x,seed.y,seed.h),reverse=True):
+            if any(abs(u-p.pos[0])<seed.h for p in self.posts):
+                continue
+            patch = _tile(image,(u,v),radius)
+            if patch is None or patch.std()<7:
+                continue
+            self.posts.append(_Post((u,v),patch,radius))
+            if len(self.posts)>=3:
+                break
+
+    def step(self,image,pos):
+        # Compare increments within one post, never positions from two
+        # different posts. Prefer proximity to limit perspective errors.
+        good = []
+        for p in self.posts:
+            distance = dist(pos,p.pos)
+            delta = p.advance(image)
+            if delta is not None:
+                good.append((distance,delta,p))
+        self.posts = [p for _,_,p in good]
+        best = min(good,key=lambda a:a[0])[1] if good else None
+        self.disagreement = any(dist(best,delta)>6 for _,delta,_ in good)
+        return best

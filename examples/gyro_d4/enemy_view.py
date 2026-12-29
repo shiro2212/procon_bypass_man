@@ -69,10 +69,13 @@ def _motion(image,row,color,occupied):
 
 def _label(image,row,box,color,occupied):
     x,y,u,v = box
-    name = "NEW" if row.id<0 and getattr(row,"scale_checked",False) else f"#{row.id}"
+    crop = getattr(row,"crop_checked",False)
+    name = "NEW" if row.id<0 and (crop or getattr(row,"scale_checked",False)) else f"#{row.id}"
     gap = getattr(row,"gap",0)
     score = f"D4 +{gap}" if gap else f"{row.score:.0%}"
-    if getattr(row,"scale_checked",False):
+    if crop:
+        score = "ZOOM "+score
+    elif getattr(row,"scale_checked",False):
         score = "PAIR "+score
     elif getattr(row,"weak",False):
         score = "D4 OK "+score

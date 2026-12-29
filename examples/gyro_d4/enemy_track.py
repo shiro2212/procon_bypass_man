@@ -37,6 +37,7 @@ class Observation:
     gap: int = 0
     weak: bool = False
     scale_checked: bool = False
+    crop_checked: bool = False
 
 
 def iou(a,b):

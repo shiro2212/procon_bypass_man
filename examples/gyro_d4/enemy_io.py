@@ -66,6 +66,23 @@ class OnnxEnemy:
         rows[:,:4] *= 1920/self.side
         return screen_boxes(rows[:,:5].tolist())
 
+    def crop(self,image,region):
+        """Map one square crop to screen coordinates, rejecting clipped proposals."""
+        x,y,w,h = region
+        if (image.shape!=(1080,1920,3) or image.dtype!=np.uint8 or self.side!=320
+                or not all(isinstance(v,int) for v in region)
+                or w!=h or w not in (640,768) or not (0<=x<=1920-w and 0<=y<=1080-h)):
+            raise ValueError("320入力の補助モデルと画面内の正方形領域が必要です。")
+        patch = cv.resize(image[y:y+h,x:x+w],(320,320),interpolation=cv.INTER_LINEAR)
+        blob = cv.dnn.blobFromImage(patch,1./255,swapRB=True)
+        out = self.session.run(None,{self.name:blob})[0][0]
+        rows = out[(out[:,4]>=.025)&(out[:,5]==0)&(out[:,0]>0)&(out[:,1]>0)
+                   &(out[:,2]<320)&(out[:,3]<320)].copy()
+        rows[:,:4] *= w/320
+        rows[:,[0,2]] += x
+        rows[:,[1,3]] += y
+        return screen_boxes(rows[:,:5].tolist())
+
 
 def source(path):
     path = local_file(path,{".mp4",".mov",".m4v"})

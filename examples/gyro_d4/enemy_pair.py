@@ -102,21 +102,60 @@ def summarize(rows, model, threshold, alias):
                 fp_per_frame=n["unmatched"]/len(subset))
 
 
-def evaluate(inventory, images, baseline, candidate, out):
+def verify_previous(previous, weights, inputs, images, frames):
+    """Verify the exact v29 pair and all fixed validation inputs before inference."""
+    folder = previous / "evaluation"
+    old = json.loads((folder / "provenance.json").read_text())
+    require(old["models"] == dict(baseline=weights["baseline"], candidate=weights["v29"]),
+            "Previous model mismatch")
+    require(old["inputs"] == inputs and old["thresholds"] == list(THRESHOLDS)
+            and old["iou"] == .5, "Previous validation protocol mismatch")
+    expected = {path.relative_to(images).as_posix(): digest(path) for _, _, path, _, _ in frames}
+    require(expected == old["images"], "Previous validation images mismatch")
+    return expected
+
+
+def verify_scores(previous, scores):
+    """Replay both existing detectors and check every frame at every cutoff."""
+    def key(row):
+        return row["model"], row["window"], row["frame"], row["threshold"]
+
+    expected = unique(read(previous / "evaluation" / "frames.csv"), key)
+    for row in scores:
+        if row["model"] == "candidate":
+            continue
+        actual = {field: str(value) for field, value in row.items()}
+        if row["model"] == "v29":
+            actual["model"] = "candidate"
+        require(expected.pop(key(actual), None) == actual,
+                f"Previous frame results not reproduced: {key(actual)}")
+    require(not expected, "Unexpected previous frame results")
+
+
+def evaluate(inventory, images, baseline, candidate, out, previous=None):
     require(not out.exists() and not out.is_symlink(), "Use a new output directory")
     plan = json.loads((inventory / "plan.json").read_text())
     frames = schedule(inventory, images, plan)
-    weights = dict(baseline=digest(baseline), candidate=digest(candidate))
+    paths = {"baseline": baseline}
+    if previous is not None:
+        paths["v29"] = previous / "training" / "candidate.onnx"
+    paths["candidate"] = candidate
+    weights = {name: digest(path) for name, path in paths.items()}
     require(weights["baseline"] == plan["weights"]["640"], "Unexpected v24 baseline")
-    require(weights["candidate"] != weights["baseline"], "Identical model files")
-    detectors = {name: OnnxEnemy.load(path, proposals=True)
-                 for name, path in (("baseline", baseline), ("candidate", candidate))}
+    require(len(set(weights.values())) == len(weights), "Identical model files")
+    inputs = {f: digest(inventory / f) for f in ("plan.json", "windows.csv", "manifest.csv", "truth.csv")}
+    if previous is not None:
+        expected = verify_previous(previous, weights, inputs, images, frames)
+    detectors = {name: OnnxEnemy.load(path, proposals=True) for name, path in paths.items()}
     raw, scores, unmatched = [], [], []
     hashes = {}
     for w, i, path, truth, unclear in frames:
         payload = path.read_bytes()
         require(payload.startswith(b"\x89PNG\r\n\x1a\n"), "Expected a PNG")
-        hashes[path.relative_to(images).as_posix()] = sha256(payload).hexdigest()
+        filename = path.relative_to(images).as_posix()
+        hashes[filename] = sha256(payload).hexdigest()
+        if previous is not None:
+            require(hashes[filename] == expected[filename], "Validation frame changed")
         image = cv.imdecode(np.frombuffer(payload, np.uint8), cv.IMREAD_COLOR)
         require(image is not None and image.shape == (1080, 1920, 3), "Expected a 1080p frame")
         for name, detector in detectors.items():
@@ -127,9 +166,10 @@ def evaluate(inventory, images, baseline, candidate, out):
                 counts, misses = score(truth, unclear, rows, threshold)
                 scores.append(dict(identity, threshold=threshold, **counts))
                 unmatched.extend(misses)
+    if previous is not None:
+        verify_scores(previous, scores)
     totals = [summarize(scores, m, t, a) for t in THRESHOLDS
               for a in (*ALIASES, "all") for m in detectors]
-    inputs = {f: digest(inventory / f) for f in ("plan.json", "windows.csv", "manifest.csv", "truth.csv")}
     provenance = dict(models=weights, inputs=inputs, images=hashes, thresholds=THRESHOLDS, iou=.5)
     out.mkdir(parents=True, exist_ok=False)
     for name, rows in (("raw", raw), ("unmatched", unmatched), ("frames", scores), ("totals", totals)):
@@ -142,6 +182,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     for field in ("inventory", "images", "baseline", "candidate", "out"):
         cli.add_argument("--" + field, type=Path, required=True)
+    cli.add_argument("--previous", type=Path, help="v29 experiment directory for a three-model replay")
     reports = evaluate(**vars(cli.parse_args()))
     for row in reports:
         if row["alias"] == "all":

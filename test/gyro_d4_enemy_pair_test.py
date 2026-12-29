@@ -77,6 +77,70 @@ class PairTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "new output"):
             self.evaluate()
 
+    def prepare_previous(self):
+        self.previous = self.root / "v29"
+        self.old = self.previous / "training" / "candidate.onnx"
+        self.old.parent.mkdir(parents=True)
+        self.old.write_bytes(b"v29")
+        self.detectors = [lambda _: [Detection(SMALL, .15)],
+                          lambda _: [Detection(LARGE, .05)], lambda _: []]
+        self.image = np.zeros((1080, 1920, 3), np.uint8)
+        with patch.object(pair.OnnxEnemy, "load", side_effect=self.detectors[:2]), \
+                patch.object(pair.cv, "imdecode", return_value=self.image):
+            pair.evaluate(self.root, self.images, self.baseline, self.old, self.previous / "evaluation")
+
+    def three_models(self):
+        return pair.evaluate(self.root, self.images, self.baseline, self.candidate, self.out,
+                             previous=self.previous)
+
+    def test_three_models_replay_both_previous_detectors_on_the_same_images(self):
+        self.prepare_previous()
+        with patch.object(pair.OnnxEnemy, "load", side_effect=self.detectors) as load, \
+                patch.object(pair.cv, "imdecode", return_value=self.image) as decode:
+            totals = self.three_models()
+        self.assertEqual([c.args[0] for c in load.call_args_list], [self.baseline, self.old, self.candidate])
+        self.assertEqual(decode.call_count, 96)
+        self.assertEqual(len(totals), 36)
+        self.assertEqual(len(pair.read(self.out / "frames.csv")), 864)
+        all05 = {r["model"]: r["boxes"] for r in totals if r["threshold"] == .05 and r["alias"] == "all"}
+        self.assertEqual(all05, {"baseline": 96, "v29": 96, "candidate": 0})
+        provenance = json.loads((self.out / "provenance.json").read_text())
+        self.assertEqual(provenance["models"]["v29"], pair.digest(self.old))
+
+    def test_previous_hashes_and_protocol_checked_before_inference(self):
+        self.prepare_previous()
+        info = self.previous / "evaluation" / "provenance.json"
+        original = json.loads(info.read_text())
+        with patch.object(pair.OnnxEnemy, "load") as load:
+            for key, value in [("models", {}), ("inputs", {}), ("images", {}), ("iou", .4),
+                               ("thresholds", [.15, .05])]:
+                info.write_text(json.dumps({**original, key: value}))
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Previous"):
+                    self.three_models()
+            info.write_text(json.dumps(original))
+            self.candidate.write_bytes(self.old.read_bytes())
+            with self.assertRaisesRegex(ValueError, "Identical model"):
+                self.three_models()
+            load.assert_not_called()
+        self.assertFalse(self.out.exists())
+
+    def test_reject_per_frame_drift_even_with_unchanged_totals(self):
+        self.prepare_previous()
+        path = self.previous / "evaluation" / "frames.csv"
+        original = pair.read(path)
+        for model, cutoff in [("baseline", "0.15"), ("candidate", "0.025")]:
+            rows = [dict(r) for r in original]
+            subset = [r for r in rows if r["model"] == model and r["threshold"] == cutoff]
+            for key in pair.COUNTS:
+                subset[0][key], subset[1][key] = subset[1][key], subset[0][key]
+            path.unlink()
+            pair.write(path, rows)
+            with patch.object(pair.OnnxEnemy, "load", side_effect=self.detectors), \
+                    patch.object(pair.cv, "imdecode", return_value=self.image), \
+                    self.assertRaisesRegex(ValueError, "not reproduced"):
+                self.three_models()
+            self.assertFalse(self.out.exists())
+
     def test_reject_incorrect_validation_alias_or_reserved_source(self):
         for edit in (dict(validation=dict(C="C.mp4", D="D.mp4", E="X.mp4")),
                      dict(reserved=["C.mp4", "X.mp4", "Y.mp4"])):

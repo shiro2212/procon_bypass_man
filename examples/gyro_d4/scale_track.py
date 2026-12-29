@@ -6,7 +6,10 @@ import cv2 as cv
 import numpy as np
 
 
-def _band_edges(image, center, height):
+SCALE_STEP = .045
+
+
+def _band_edges(image, center, height, core=False):
     """Vertical edges of dark marks enclosed by yellow.
 
     Sample several columns because the dark bars can be offset from the
@@ -22,6 +25,9 @@ def _band_edges(image, center, height):
     yellow = (np.minimum(r,g)-b>20)&(g>60)
     inner = np.maximum.accumulate(yellow,axis=0) & np.maximum.accumulate(yellow[::-1],axis=0)[::-1]
     dark = inner & ~yellow & (g<90) & (r<110) & (b<155)
+    if core:
+        # Reflections on the rim of a stripe can form extra thin runs.
+        dark &= (g<58)&(r<75)
     return np.diff(np.pad(dark,((1,1),(0,0))).astype(np.int8),axis=0)
 
 
@@ -40,9 +46,9 @@ def _missing_middle(edge, expected):
     return bool(np.any(np.diff(ids[agree],n=1)==1) and agree.sum()>=4)
 
 
-def band_span(image, center, height):
+def band_span(image, center, height, core=False):
     """Median first-to-last stripe spacing in native pixels."""
-    edge = _band_edges(image,center,height)
+    edge = _band_edges(image,center,height,core)
     if edge is None:
         return None
     dy = round(.36*height)
@@ -67,7 +73,7 @@ def band_span(image, center, height):
     return float(np.median(spans[good]))
 
 
-def supported(image, center, height, ref, unit):
+def supported(image, center, height, ref, unit, split=False):
     """Check both ends and flanks against the immutable yellow silhouette."""
     x,y = center
     s = height/unit
@@ -80,17 +86,27 @@ def supported(image, center, height, ref, unit):
     b,g,r = tile.astype(np.int16).transpose(2,0,1)
     yellow = (np.minimum(r,g)-b>20)&(g>60)
     old = ref.target[:,:,0]>.25
+    a,flank = round(.34*v),round(.6*u)
+    if split:
+        # Check the silhouette independently of the measured stripe offsets.
+        # The unfilled masks have already been compared at the template peak.
+        kernel = np.ones((9,1),np.uint8)
+        yellow[-a:] |= ((r>85)&(g>52)&(r>b+8))[-a:]
+        old = cv.morphologyEx(old.astype(np.uint8),cv.MORPH_CLOSE,kernel).astype(bool)
+        yellow = cv.morphologyEx(yellow.astype(np.uint8),cv.MORPH_CLOSE,kernel).astype(bool)
     if np.sum(old&yellow)<.60*np.sum(old|yellow):
         return False
     # Require support near the original ends even if a truncated outline
     # alone looks like a smaller copy. A missing side must not change scale.
-    a,flank = round(.34*v),round(.6*u)
     for part in (np.s_[:a,:],np.s_[-a:,:],np.s_[a:-a,:flank],np.s_[a:-a,-flank:]):
         mask = old[part]
         if mask.sum()<6 or yellow[part][mask].mean()<.58:
             return False
     # A straight cut on one side can move a bounding-box center even
     # when most of the flank remains. Check the outer columns as well.
+    if split:
+        # Allow one normalized column of lateral motion at the tips of the fins.
+        yellow = cv.dilate(yellow.astype(np.uint8),np.ones((1,3),np.uint8)).astype(bool)
     columns = np.flatnonzero(old.sum(axis=0)>=.12*unit)
     if len(columns)<8:
         return False
@@ -106,35 +122,64 @@ class ScaleTrack:
         self.span = band_span(image,(seed.x,seed.y),seed.h)
         self.recent = deque(maxlen=4)
         self.last_span = None
+        self.split = False
+        self.core_span = None
+        self.core_history = deque(maxlen=2)
 
-    def proposal(self,image,anchor,previous):
+    def calibrate_split(self,image,center):
+        self.core_span = band_span(image,center,self.initial,core=True)
+
+    def fast_split(self,image,anchor):
+        """Require two steps in one direction spanning a full template scale step."""
+        if self.split:
+            return True
+        if self.core_span is None or len(self.core_history)<2:
+            return False
+        a,b = self.core_history
+        if a is None or b is None:
+            return False
+        c = band_span(image,anchor,self.recent[-1],core=True)
+        return (c is not None and (a<b<c or a>b>c)
+                and abs(c/a-1)>=SCALE_STEP)
+
+    def proposal(self,image,anchor,previous,split=False):
         """Additional template scale, never a substitute for a match."""
-        if self.span is None or not self.recent:
+        base = self.core_span if split else self.span
+        if base is None or not self.recent:
             return None
-        span = band_span(image,anchor,previous)
+        span = band_span(image,anchor,previous,split)
         if span is None:
             return None
-        height = round(self.initial*span/self.span)
+        height = round(self.initial*span/base)
         if .90<=height/previous<=1.11:
             return height
         return None
 
-    def accept(self,image,center,height,ref,unit):
+    def _record(self,image,center,height,span=None,split=False):
+        # Keep adjacent observations even during a slow excursion beyond
+        # the ordinary scale range. An unreadable profile breaks the run.
+        if self.core_span is not None and not split:
+            self.core_history.append(band_span(image,center,height,core=True))
+        self.split = split
+        self.last_span = span
+        self.recent.append(height)
+
+    def accept(self,image,center,height,ref,unit,split=False):
         """Commit only validated sizes. Return the first reason for rejection."""
         ratio = height/self.initial
         prev = self.recent[-1] if self.recent else None
         if prev is not None and not .90<=height/prev<=1.11:
             return "全高の急変"
-        if .70<=ratio<=1.45 and (prev is None or .70<=prev/self.initial<=1.45):
+        if not split and .70<=ratio<=1.45 and (prev is None or .70<=prev/self.initial<=1.45):
             if prev is not None and self.span is not None and _missing_middle(
                     _band_edges(image,center,height),ratio*self.span):
                 return "縞の間隔が不一致"
-            self.recent.append(height)
-            self.last_span = None
+            self._record(image,center,height)
             return ""
         if not (.49<=ratio<=2.05 and 60<=height<=460):
             return "全高の範囲外"
-        if len(self.recent)<3 or self.span is None:
+        base = self.core_span if split else self.span
+        if len(self.recent)<3 or base is None:
             return "全高の履歴または初期の縞が不足"
         # A reversal can change sign in one frame. Limit the size of that
         # change, while allowing smooth growth to continue at speed.
@@ -144,15 +189,15 @@ class ScaleTrack:
         step = height/prev-1
         if abs(step)>abs(recent)+.075 or (step*recent<0 and abs(step)>.085):
             return "全高の変化が不連続"
-        span = band_span(image,center,height)
-        if span is None or abs(span-ratio*self.span)>max(2.5,.055*ratio*self.span):
+        span = band_span(image,center,height,split)
+        if span is None or abs(span-ratio*base)>max(2.5,.055*ratio*base):
             return "全高と縞の間隔が不一致"
         # A best-fit template can lag a sudden jump by a whole scale bin.
         # Compare native stripe measurements too, allowing one pixel of noise.
-        if self.last_span is not None and not .90*self.last_span-1<=span<=1.11*self.last_span+1:
+        prior = self.core_history[-1] if split and not self.split else self.last_span
+        if prior is not None and not .90*prior-1<=span<=1.11*prior+1:
             return "縞の間隔の急変"
-        if not supported(image,center,height,ref,unit):
+        if not supported(image,center,height,ref,unit,split):
             return "拡縮時の外形不一致"
-        self.last_span = span
-        self.recent.append(height)
+        self._record(image,center,height,span,split)
         return ""

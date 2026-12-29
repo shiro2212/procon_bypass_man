@@ -10,7 +10,9 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d4"))
 from appearance import Target
 from follow import Seed, observe
+from near_pose import extent
 from replay_score import summary
+from scale_track import band_span
 
 
 def scene(mode, height, x, y, count=4):
@@ -61,6 +63,80 @@ class ScaleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cv.setNumThreads(2)
+
+    def test_split_registration_requires_sustained_motion(self):
+        pos = (960,540)
+        for sizes,active in [([160,166,172,178],True),([200,194,188,182],True),
+                             ([160,166,162,170],False),([160,161,162,163],False)]:
+            with self.subTest(sizes=sizes):
+                ref = Target(scene("split",sizes[0],*pos),Seed(*pos,sizes[0]))
+                original = ref.ref.target.copy()
+                for h in sizes[1:]:
+                    self.assertFalse(ref.scale.split)
+                    self.assertIsNotNone(ref.locate(scene("split",h,*pos),pos))
+                self.assertEqual(ref.scale.split,active)
+                np.testing.assert_array_equal(original,ref.ref.target)
+
+    def test_reflected_rims_do_not_count_as_extra_bands(self):
+        pos = (960,540)
+        image = scene("split",160,*pos)
+        for offset in (-38,-20,-2,16):
+            y = 540+offset
+            image[y-8:y-7,943:978] = (98,73,95)
+        self.assertIsNone(band_span(image,pos,160))
+        self.assertAlmostEqual(band_span(image,pos,160,core=True),54,delta=1)
+        image[531:545,935:987] = (22,186,202)
+        self.assertIsNone(band_span(image,pos,160,core=True))
+
+    def test_slow_growth_keeps_adjacent_profiles_across_old_limit(self):
+        pos = (960,540)
+        ref = Target(scene("split",160,*pos),Seed(*pos,160))
+        measured = []
+        for h in range(162,249,2):
+            image = scene("split",h,*pos)
+            hit = ref.locate(image,pos)
+            self.assertIsNotNone(hit)
+            measured.append(band_span(image,hit,ref.height,core=True))
+        self.assertGreater(ref.height,1.45*ref.initial)
+        self.assertFalse(ref.scale.split)
+        self.assertEqual(list(ref.scale.core_history),measured[-2:])
+
+    def test_vertical_center_uses_visible_ends_and_rejects_cuts(self):
+        image = scene("split",200,960,540)
+        image[426,934:986] = (22,186,202)  # Isolated background row
+        center,h = extent(image,(960,533),200)
+        self.assertLessEqual(abs(center[1]-540),1)
+        self.assertLessEqual(abs(h-200),2)
+        image[609:] = 42
+        self.assertIsNone(extent(image,(960,533),200))
+        for y in (111,968):
+            image = scene("split",200,960,y)
+            self.assertIsNotNone(extent(image,(960,y),200))
+        self.assertIsNone(extent(scene("split",200,960,94),(960,94),200))
+
+    def test_split_refusal_does_not_commit_new_scale(self):
+        pos = (960,540)
+        ref = Target(scene("split",160,*pos),Seed(*pos,160))
+        for h in (166,172):
+            self.assertIsNotNone(ref.locate(scene("split",h,*pos),pos))
+        before = tuple(ref.scale.recent),tuple(ref.scale.core_history),ref.height
+        for cut in (np.s_[:480],np.s_[601:],np.s_[:,986:]):
+            image = scene("split",178,*pos)
+            image[cut] = 42
+            self.assertIsNone(ref.locate(image,pos))
+            self.assertFalse(ref.scale.split)
+            self.assertEqual(before,(tuple(ref.scale.recent),tuple(ref.scale.core_history),ref.height))
+
+    def test_losing_stripes_after_scale_change_still_ends_track(self):
+        sizes = (160,166,172,178,184,190,196)
+        frames = ((i/60,scene("split",h,960,540,count=3 if i==4 else 4))
+                  for i,h in enumerate(sizes))
+        rows = list(observe(frames,0,Seed(960,540,160)))
+        self.assertIsNotNone(rows[3].center)
+        for row in rows[4:]:
+            self.assertTrue(row.stop)
+            self.assertIsNone(row.center)
+            self.assertIsNone(row.height)
 
     def test_grow_shrink_and_turn_back(self):
         for kind in ("front","tilt","split","side"):

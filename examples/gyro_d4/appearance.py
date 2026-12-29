@@ -221,6 +221,8 @@ class Target:
             hit = self.locate(image,anchor)
         if hit is None or dist(hit,anchor)>6:
             raise ValueError("選択対象の位置、大きさ、外観を確認してください。")
+        if short and self.check_pose and near_pose.extent(image,anchor,seed.h):
+            self.scale.calibrate_split(image,anchor)
 
     def _same_side(self,image,center,h):
         # Keep the original D3 template. A plausible barcode or a surviving
@@ -240,19 +242,20 @@ class Target:
     def locate(self,image,anchor):
         self.scale_stop = ""
         previous = self.height,self.side,self.previous_shift
-        center = self._match(image,anchor)
+        split = self.scale.fast_split(image,anchor)
+        center = self._match(image,anchor,split)
         if center is None:
             return None
-        self.scale_stop = self.scale.accept(image,center,self.height,self.ref,self.unit)
+        self.scale_stop = self.scale.accept(image,center,self.height,self.ref,self.unit,split)
         if self.scale_stop:
             self.height,self.side,self.previous_shift = previous
             return None
         return center
 
-    def _match(self,image,anchor):
+    def _match(self,image,anchor,split):
         if self.check_pose:
-            proposal = self.scale.proposal(image,anchor,self.height)
-            result = near_pose.locate(image,anchor,self.ref.target,self.height,proposal)
+            proposal = self.scale.proposal(image,anchor,self.height,split)
+            result = near_pose.locate(image,anchor,self.ref.target,self.height,proposal,split)
             if not result or not _bands(result[2]):
                 return None
             self.height = result[1]

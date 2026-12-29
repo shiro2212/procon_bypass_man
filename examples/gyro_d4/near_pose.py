@@ -8,6 +8,7 @@ import numpy as np
 
 sys.path.insert(1,str(Path(__file__).resolve().parents[1]/"gyro_d3"))
 from cover import features
+from scale_track import SCALE_STEP
 
 
 def tilted(original):
@@ -24,7 +25,7 @@ def _vertex(a,b,c):
     return float(np.clip(.5*(c-a)/bend,-.5,.5)) if bend>.001 else 0.
 
 
-def _search(image,anchor,original,height):
+def _search(image,anchor,original,height,split=False):
     s = height/80
     x,y = anchor
     # A 61 x 87 reference plus a 22px search margin on each edge. The
@@ -32,9 +33,10 @@ def _search(image,anchor,original,height):
     m = np.array([[s,0,x-52*s],[0,s,y-65*s]])
     tile = cv.warpAffine(image,m,(105,131),flags=cv.INTER_LINEAR|cv.WARP_INVERSE_MAP)
     area = features(tile)
-    # A changing backdrop dominates the narrow apex and feet during pans.
-    # Use the middle for localization and verify both ends separately.
-    scores = cv.matchTemplate(area[8:-8],original[8:-8],cv.TM_CCOEFF_NORMED)
+    # Exclude more of the changing backdrop when the feet separate.
+    # Match the torso, then verify both ends and flanks on the full patch.
+    region = np.s_[12:-12,4:-4] if split else np.s_[8:-8]
+    scores = cv.matchTemplate(area[region],original[region],cv.TM_CCOEFF_NORMED)
     _,peak,_,(i,j) = cv.minMaxLoc(scores)
     if min(i,j,44-i,44-j)<=0:
         return
@@ -45,13 +47,39 @@ def _search(image,anchor,original,height):
     return peak,center,height,float(scores.max()),area[j:j+87,i:i+61],tile[j:j+87,i:i+61]
 
 
-def locate(image,anchor,original,height,proposal=None):
+def extent(image,center,height):
+    """Measure both ends independently of the template's stripe position."""
+    x,y = map(round,center)
+    w,v = round(.22*height),round(.61*height)
+    if min(x,1919-x)<w or min(y,1079-y)<.54*height:
+        return
+    start = max(0,y-v)
+    b,g,r = image[start:y+v+1,x-w:x+w+1].astype(np.int16).transpose(2,0,1)
+    crown = (np.minimum(g,r)-b>24)&(g>60)
+    # The feet under the body can be tinted by reflections from the floor.
+    feet = (r>85)&(g>52)&(r>b+8)
+    # Reject isolated rows of floor or background color.
+    upper = crown.sum(axis=1)>.04*height
+    lower = feet.sum(axis=1)>.04*height
+    tops = np.flatnonzero(upper[:-1]&upper[1:])
+    bottoms = np.flatnonzero(lower[:-1]&lower[1:])+1
+    if not len(tops) or not len(bottoms):
+        return
+    top,bottom = start+int(tops[0]),start+int(bottoms[-1])
+    h = bottom-top+1
+    cy = (top+bottom)/2
+    if (0<top<bottom<1079 and .90*height<=h<=1.10*height
+            and abs(cy-center[1])<=.055*height):
+        return (center[0],cy),h
+
+
+def locate(image,anchor,original,height,proposal=None,split=False):
     """Compare the same identity at neighboring scales without adapting the template."""
-    sizes = [round(height*f) for f in (1.,.955,1.045)]
+    sizes = [round(height*f) for f in (1.,1-SCALE_STEP,1+SCALE_STEP)]
     if proposal is not None and min(abs(proposal-h) for h in sizes)>.01*height:
         sizes.append(proposal)
     choices = [hit for h in sizes
-               if (hit:=_search(image,anchor,original,h)) is not None]
+               if (hit:=_search(image,anchor,original,h,split)) is not None]
     if not choices:
         return
     peak,center,h,second,patch,bgr = max(choices,key=lambda hit:hit[0])
@@ -66,8 +94,15 @@ def locate(image,anchor,original,height,proposal=None):
         return
     old = original[:,:,0]>.25
     current = patch[:,:,0]>.25
-    if (np.sum(old&current)<.60*np.sum(old|current)
-            or current[:18,19:42].mean()<.45 or current[70:81,19:42].mean()<.25):
+    foot = np.s_[70:81,19:42]
+    overlap = np.sum(old&current)/max(1,np.sum(old|current))
+    if overlap<.60 or current[:18,19:42].mean()<.45:
+        return
+    # A thin foot must still cover half its original area. Require
+    # stronger torso and full-mask agreement before measuring both ends.
+    if current[foot].mean()<.25 and (
+            not split or peak<.70 or overlap<.70
+            or current[foot].mean()<.5*max(.25,old[foot].mean())):
         return
     # The edge of a pale crate can cover the flank while leaving all
     # four bands visible. Reject such views before scoring the center.
@@ -77,4 +112,9 @@ def locate(image,anchor,original,height,proposal=None):
     for part in (np.s_[6:76,:27],np.s_[6:76,-27:]):
         if cv.matchTemplate(patch[part],original[part],cv.TM_CCOEFF_NORMED)[0,0]<.35:
             return
+    if split:
+        ends = extent(image,center,h)
+        if ends is None or dist(ends[0],anchor)>32:
+            return
+        center,h = ends
     return center,h,patch[17:59,16:44]

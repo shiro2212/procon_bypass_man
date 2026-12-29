@@ -3,7 +3,7 @@
 Find dark vertical support ends below the initial balloon. No position
 labels are supplied. A rejected support cannot be reacquired mid-track.
 """
-from math import dist
+from math import dist, hypot
 
 import cv2 as cv
 import numpy as np
@@ -57,10 +57,17 @@ def _offset(values):
 class _Post:
     def __init__(self,pos,patch,radius):
         self.pos,self.patch,self.radius = pos,patch,radius
+        self.last = None
 
     def advance(self,image):
-        k = 35
+        # Large searches require a measured, already moving
+        # support. Retain the old margin at screen borders.
+        wide = self.last is not None and hypot(*self.last)>=16
+        k = 59 if wide else 35
         tile = _tile(image,self.pos,k+self.radius)
+        if tile is None and wide:
+            k = 35
+            tile = _tile(image,self.pos,k+self.radius)
         if tile is None:
             return None
         scores = cv.matchTemplate(tile,self.patch,cv.TM_CCOEFF_NORMED)
@@ -70,9 +77,16 @@ class _Post:
         x = round(self.pos[0])+i-k+_offset(scores[j,i-1:i+2])
         y = round(self.pos[1])+j-k+_offset(scores[j-1:j+2,i])
         scores[max(0,j-7):j+8,max(0,i-7):i+8] = -1
-        if not peak-scores.max()>=.07 or dist((x,y),self.pos)>32:
+        margin = peak-scores.max()
+        if not margin>=.07:
             return None
         delta = x-self.pos[0],y-self.pos[1]
+        if dist((x,y),self.pos)>32:
+            if (k==35 or not peak>=.84 or not margin>=.12
+                    or hypot(*delta)>56
+                    or dist(delta,self.last)>16):
+                return None
+        self.last = delta
         self.pos = x,y
         return delta
 

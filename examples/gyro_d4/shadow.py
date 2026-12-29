@@ -10,7 +10,7 @@ from math import isfinite
 
 import numpy as np
 
-from forecast import WINDOW, estimate, linear, damped
+from forecast import WINDOW, estimate, linear, damped, turning
 
 
 STEP, DELAY = 3, 6
@@ -29,9 +29,26 @@ class State:
     valid: bool              # Is the fixed-frame-delay clock still credible?
 
 
-def trace(rows, method):
+def _first_motion(past):
+    """Optional single decision at 3F. Four observations must agree."""
+    if len(past)!=4 or abs(past[-1][0]-past[0][0]-STEP/60)>.003:
+        return None
+    steps = [(b[1]-a[1])/(60*(b[0]-a[0])) for a,b in zip(past,list(past)[1:])]
+    speed = sum(steps)/3
+    if (abs(speed)<.75 or any(s*speed<=0 for s in steps)
+            or max(abs(s-speed) for s in steps)>max(1.5,abs(speed)*.6)):
+        return None
+    x = past[-1][1]+speed*DELAY
+    return (x,past[-1][2]) if 0<=x<1920 else None
+
+
+def trace(rows, method, *, early=False, limit=LIMIT):
     """No truth argument. Record virtual state after each current observation."""
-    if method=="短期減衰":
+    if limit not in (LIMIT,18.):
+        raise ValueError("仮想移動上限を確認してください。")
+    if method=="加速考慮":
+        predict = turning
+    elif method=="短期減衰":
         predict = damped
     elif method=="直近5枚":
         def predict(past,dt):
@@ -67,12 +84,15 @@ def trace(rows, method):
             if index==0:
                 origin = r.center[0]
             past.append((r.pts,*r.center))
-            if index>=FIRST and (index-FIRST)%STEP==0:
-                point = r.center if predict is None else predict(past,DELAY/60)
+            if (index>=FIRST or (early and index==STEP)) and index%STEP==0:
+                if index<FIRST:
+                    point = _first_motion(past)
+                else:
+                    point = r.center if predict is None else predict(past,DELAY/60)
                 if point is not None:
                     # Entries already scheduled will arrive before this one.
                     error = point[0]-origin-x-sum(pending.values())
-                    change = 0. if abs(error)<=DEAD else max(-LIMIT,min(LIMIT,error))
+                    change = 0. if abs(error)<=DEAD else max(-limit,min(limit,error))
                     pending[r.frame+DELAY] = change
         states[r.frame] = State(x,sum(pending.values()),change,stopped,valid)
     return states
@@ -98,7 +118,7 @@ def summary(rows,truth):
              "時刻不良は分母に残し誤差集計から除外。"]
     if not known:
         return lines
-    for name in ("短期減衰",*METHODS):
+    for name in ("加速考慮","短期減衰",*METHODS):
         states = trace(rows,name)
         errors = []
         skips = stops = 0
@@ -154,16 +174,25 @@ def local_segments(rows):
         yield chunk,offsets
 
 
+# Keep all methods on the same score grid, including those which can
+# act earlier. The larger budget is a separate sensitivity check.
+LOCAL = {"初動3F・上限12":(True,LIMIT), "初動3F・上限18":(True,18.)}
+
+
 def local_errors(rows,truth):
     """Score only uninterrupted intervals. Label data cannot affect trace()."""
-    errors = {name:[] for name in (*METHODS,"直近5枚")}
+    errors = {name:[] for name in (*METHODS,"直近5枚",*LOCAL)}
     lengths = []
     for chunk,offsets in local_segments(rows):
         if len(chunk)<=FIRST+DELAY:
             continue
         lengths.append(len(chunk))
         for name in errors:
-            states = trace(chunk,name)
+            if name in LOCAL:
+                early,limit = LOCAL[name]
+                states = trace(chunk,"直近5枚",early=early,limit=limit)
+            else:
+                states = trace(chunk,name)
             for r in chunk[FIRST+DELAY::STEP]:
                 k = r.frame
                 if states[k].valid and truth.get(k) is not None:

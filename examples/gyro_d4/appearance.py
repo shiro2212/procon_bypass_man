@@ -10,6 +10,7 @@ import numpy as np
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]/"gyro_d3"))
 from cover import Reference, features
+import near_pose
 
 
 def _components(image, anchor, height):
@@ -185,9 +186,27 @@ class Target:
             found = _stripe_stack(image,(seed.x,seed.y),seed.h)
             if found and dist(found[0],(seed.x,seed.y))<=6:
                 self.side = found[2]
-        if (not self.ref.valid or self.ref.locate(normalized,base.x,base.y) is None
-                or (hit:=self.locate(image,(seed.x,seed.y))) is None
-                or dist(hit,(seed.x,seed.y))>6):
+        if not self.ref.valid or self.ref.locate(normalized,base.x,base.y) is None:
+            raise ValueError("選択対象の位置、大きさ、外観を確認してください。")
+        self.check_pose = False
+        short = False
+        if self.side is None and self.body is not None:
+            # The underside and feet may be separated by a strip of ink.
+            # Do not rescale the entire identity from a truncated torso.
+            proposals = list(outlines(image,(seed.x,seed.y),seed.h))
+            short = (len(proposals)==1 and proposals[0][1]<.92*seed.h
+                     and abs(proposals[0][0][1]-proposals[0][1]/2
+                             -(seed.y-seed.h/2))<=.05*seed.h)
+            self.check_pose = near_pose.tilted(self.ref.target)
+        anchor = seed.x,seed.y
+        hit = self.locate(image,anchor)
+        if short and not self.check_pose and (hit is None or dist(hit,anchor)>6):
+            # Prefer the established match for a frontal view when it
+            # already agrees with the click. Choose once, never after loss.
+            self.height,self.previous_shift = self.initial,None
+            self.check_pose = True
+            hit = self.locate(image,anchor)
+        if hit is None or dist(hit,anchor)>6:
             raise ValueError("選択対象の位置、大きさ、外観を確認してください。")
 
     def _same_side(self,image,center,h):
@@ -206,6 +225,13 @@ class Target:
                 and cv.matchTemplate(current,original,cv.TM_CCOEFF_NORMED)[0,0]>=.32)
 
     def locate(self,image,anchor):
+        if self.check_pose:
+            result = near_pose.locate(image,anchor,self.ref.target,self.height)
+            if (not result or not .70<=result[1]/self.initial<=1.45
+                    or not _bands(result[2])):
+                return None
+            self.height = result[1]
+            return result[0]
         if self.side is not None:
             measured = _stripe_stack(image,anchor,self.height,self.side)
             if measured is None or not .70<=measured[1]/self.initial<=1.45:

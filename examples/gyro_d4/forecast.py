@@ -4,7 +4,7 @@ Call on consecutive observations of one identity, including the current frame.
 Reinitialize the caller's history on a miss or identity change. Motion here
 includes camera motion. These provisional gates target 1080p at about 60 Hz.
 """
-from math import hypot, isfinite
+from math import exp, hypot, isfinite
 from numbers import Real
 from statistics import median
 
@@ -112,7 +112,6 @@ def estimate(samples, horizon):
 
 def damped(samples,horizon):
     """Blend the last two intervals with a five-frame fit. Screen pixels."""
-    from math import exp
     rows = _window(samples,horizon)
     if not rows:
         return None
@@ -127,6 +126,34 @@ def damped(samples,horizon):
         slope = sum((r[0]-t)*(r[k]-rows[-1][k]) for r in rows)/energy
         quick = (rows[-1][k]-rows[-3][k])/(-rows[-3][0])
         return rows[-1][k]+.5*(slope+quick)*lead
+    return _inside(axis(1),axis(2))
+
+
+def turning(samples,horizon):
+    """Screen model for a rapid pan. Slow axes retain the damped forecast.
+
+    Work in pixels per nominal frame, compensating for actual PTS intervals.
+    Blend in the last velocity and a bounded fraction of the acceleration.
+    """
+    rows = _window(samples,horizon)
+    if not rows:
+        return None
+    rows = rows[-5:]
+    base = damped(samples,horizon)
+    if base is None:
+        return None
+    frames = 60*float(horizon)
+    lead = 9.6*(1-exp(-frames/9.6))
+
+    def axis(k):
+        v = [(b[k]-a[k])/((b[0]-a[0])*60) for a,b in zip(rows,rows[1:])]
+        new = .75*v[3]+.25*v[2]
+        old = .5*(v[0]+v[1])
+        # The weighted interval midpoints are nominally 2.25 frames apart.
+        accel = max(-8.,min(8.,(new-old)/2.25))
+        amount = max(0.,min(1.,(max(abs(old),abs(new))-2)/5))
+        fast = rows[-1][k]+lead*(new+accel*min(2.5,.25*frames))
+        return (1-amount)*base[k-1]+amount*fast
     return _inside(axis(1),axis(2))
 
 

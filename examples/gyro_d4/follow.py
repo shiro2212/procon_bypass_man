@@ -9,11 +9,12 @@ import cv2 as cv
 import numpy as np
 
 from camera import displacement
-from forecast import estimate, linear, WINDOW, damped
+from forecast import estimate, linear, WINDOW, damped, turning
 
-from appearance import Target
+from appearance import Target, outlines
 from shelf import Shelf
 from outline import confirm
+from pan import near_step, pan_step
 
 
 @dataclass(frozen=True)
@@ -96,14 +97,33 @@ def observe(images, first, seed):
             if wall.disagreement or (
                     support is not None and flow is not None and dist(support,flow)>6):
                 support = None
-            hit = ref.locate(image,anchor)
+            # When ordinary flow is missing, a large, independently
+            # measured pan may move the target beyond the old search box.
+            # Never select a new object by shifting a search away from a rival.
+            pan = None
+            if ref.initial<120 and support is not None and len(steps)>=3:
+                if hypot(*support)>=18:
+                    pan = support
+            elif ref.initial>=120 and flow is None and support is None:
+                pan = near_step(prev,image,pos,ref.height,steps)
+            search = anchor
+            if pan is not None and flow is None:
+                search = pos[0]+pan[0],pos[1]+pan[1]
+            before = ref.height
+            hit = ref.locate(image,search)
             if hit is None and support is not None and len(steps)>=3:
                 expected = (pos[0]+support[0],pos[1]+support[1])
-                hit = confirm(image,expected,ref,anchor)
+                hit = confirm(image,expected,ref,search)
+            if hit is not None and search!=anchor:
+                prior = list(outlines(image,anchor,before))
+                if (dist(hit,search)>(11 if support is not None else 5) or len(prior)>1 or
+                        any(dist(c,hit)>10 for c,_ in prior)):
+                    hit = None
             if hit is None:
                 stop = "外観または候補不明"
-            elif dist(pos,hit)>32 or (flow is not None and not
-                    consistent_step(pos,hit,anchor,ref.height,steps)):
+            elif ((dist(pos,hit)>32 and not pan_step(pos,hit,pan,steps))
+                    or (flow is not None and not
+                        consistent_step(pos,hit,anchor,ref.height,steps))):
                 stop = "位置の飛び"
             else:
                 if support is not None:
@@ -131,7 +151,7 @@ def forecasts(rows, horizon):
         past.append((r.pts,*r.center))
         if len(past)>=5:
             yield r.frame, (r.center,linear(past,horizon),estimate(past,horizon),
-                            damped(past,horizon))
+                            damped(past,horizon),turning(past,horizon))
 
 
 def recording(video, seek, first, last, t0, t1):

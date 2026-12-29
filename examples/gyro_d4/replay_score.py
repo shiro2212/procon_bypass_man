@@ -84,7 +84,7 @@ def cases(rows, truth, steps, landmark=None):
                 rail = x+(vel[0]*dt if abs(vel[0])>=50 else 0.),y
             choices = (current.center,pred,rail,support.get(k))
         else:
-            choices = predictions.get(k,(None,)*4)
+            choices = predictions.get(k,(None,)*5)
         scores = tuple(_score(p,target,now,delta) if p is not None and valid else None
                        for p in choices)
         results.append((k,delta if valid else None,scores))
@@ -117,6 +117,30 @@ def comparison(scores, names):
     return lines
 
 
+def identity_check(rows,truth,other):
+    """Diagnostic only. A distance alarm is not proof of an identity switch."""
+    if other==truth:
+        raise ValueError("比較する別個体の目視座標を確認してください。")
+    visible = tracked = closer = overlap = unknown = hidden_hits = 0
+    for r in rows[1:]:
+        if r.frame not in truth:
+            continue
+        a,b = truth.get(r.frame),other.get(r.frame)
+        if a is None:
+            unknown += 1
+            hidden_hits += int(r.center is not None)
+        elif b is not None:
+            if dist(a,b)<=10:
+                overlap += 1
+                continue
+            visible += 1
+            if r.center is not None:
+                tracked += 1
+                closer += int(dist(r.center,b)<dist(r.center,a))
+    return (f"別個体との比較　追跡{tracked}/{visible}点　別個体に近い{closer}点　"
+            f"中心間10px以下で比較外{overlap}点　対象中心不明時の出力{hidden_hits}/{unknown}点")
+
+
 def summary(rows,truth,landmark=None):
     lost = next((r for r in rows if r.stop),None)
     known = [r for r in rows[1:] if truth.get(r.frame) is not None]
@@ -140,7 +164,7 @@ def summary(rows,truth,landmark=None):
     for steps in (3,6,9):
         lines.append(f"画面上 {steps}F先")
         raw = cases(rows,truth,steps)
-        lines += comparison(raw,("予測なし","等速","フィルタ","短期減衰"))
+        lines += comparison(raw,("予測なし","等速","フィルタ","短期減衰","加速考慮"))
         if landmark is not None:
             lines.append(f"固定点基準 {steps}F先")
             fixed = cases(rows,truth,steps,landmark)
@@ -150,7 +174,7 @@ def summary(rows,truth,landmark=None):
                 pan = {k for k,_,_ in fixed if abs(landmark[k+steps][0]-landmark[k][0])>=30}
                 lines.append("6Fで目印が横30px以上移動した区間のみ　画面上")
                 lines += comparison([s for s in raw if s[0] in pan],
-                                    ("予測なし","等速","フィルタ","短期減衰"))
+                                    ("予測なし","等速","フィルタ","短期減衰","加速考慮"))
                 lines.append("同じ区間　固定点基準")
                 lines += comparison([s for s in fixed if s[0] in pan],methods)
     lines.extend(shadow.summary(rows,truth))
@@ -221,6 +245,7 @@ def main(argv=None):
                       help="12Fごとに目視中心から新しく開始して採点")
     mode.add_argument("--seed",type=float,nargs=3,metavar=("X","Y","全高"))
     p.add_argument("--truth",type=Path,required=True)
+    p.add_argument("--other",type=Path,help="近くの別個体の目視位置。採点にのみ使用")
     p.add_argument("--landmark",type=Path,help="同じ場面の静止物の目視位置")
     args = p.parse_args(argv)
     cv.setNumThreads(2)
@@ -228,8 +253,8 @@ def main(argv=None):
         seek,first,last,t0,t1 = args.window
         truth = labels(args.truth,first,last)
         if args.start_sweep is not None:
-            if args.landmark:
-                p.error("開始位置の比較には目印を使いません。")
+            if args.landmark or args.other:
+                p.error("開始位置の比較には目印・別個体を使いません。")
             with closing(recording(args.video,seek,first,last,t0,t1)) as images:
                 result = start_sweep(images,first,args.start_sweep,truth)
             print(result)
@@ -238,7 +263,10 @@ def main(argv=None):
         landmark = labels(args.landmark,first,last) if args.landmark else None
         if landmark is not None and landmark==truth:
             raise ValueError("静止物には追跡対象とは別の位置を指定してください。")
-        print("\n".join(summary(rows,truth,landmark)))
+        lines = summary(rows,truth,landmark)
+        if args.other:
+            lines.append(identity_check(rows,truth,labels(args.other,first,last)))
+        print("\n".join(lines))
     except (OSError,ValueError,cv.error) as e:
         p.error(str(e))
 

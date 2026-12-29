@@ -23,6 +23,7 @@ from enemy_crop import CropCheck
 from enemy_grid import GridSearch
 from enemy_focus import FocusSearch
 from enemy_follow import FOLLOW_COLUMNS, GridFollow
+from enemy_motion import MOTION_COLUMNS, GridMotion
 
 
 COLUMNS = ("frame","pts","id","score","x1","y1","x2","y2","x","y","confirmed",
@@ -118,8 +119,13 @@ def _writer(stack,path,columns):
 def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=False,
             weak=False,compare_weak=False,secondary=None,compare_scale=False,
             cropper=None,compare_crop=False,grid=False,compare_grid=False,
-            focus=False,compare_focus=False,follow=False,compare_follow=False):
+            focus=False,compare_focus=False,follow=False,compare_follow=False,
+            motion=False,compare_motion=False):
     """Keep the original primary results separate from optional cross-checks."""
+    if (motion or compare_motion) and (cropper is None or compare_crop or grid or compare_grid
+                                       or focus or compare_focus or follow or compare_follow
+                                       or (motion and compare_motion)):
+        raise ValueError("第22版には部分拡大モデルと単一のモード指定が必要です。")
     if (follow or compare_follow) and (cropper is None or compare_crop or grid or compare_grid
                                        or focus or compare_focus or (follow and compare_follow)):
         raise ValueError("第21版には部分拡大モデルと単一のモード指定が必要です。")
@@ -161,7 +167,8 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
         searches["v19"] = GridSearch()
         selected = "v19"
         versions = ("v18","v19") if compare_grid else ("v19",)
-    follower = GridFollow() if follow or compare_follow else None
+    predictor = GridMotion() if motion or compare_motion else None
+    follower = GridFollow() if follow or compare_follow or predictor is not None else None
     if focus or compare_focus or follower is not None:
         searches["v20"] = FocusSearch()
         selected = "v20"
@@ -169,6 +176,9 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
     if follower is not None:
         selected = "v21"
         versions = ("v20","v21") if compare_follow else ("v21",)
+    if predictor is not None:
+        selected = "v22"
+        versions = ("v21","v22") if compare_motion else ("v22",)
     multiple = len(versions)>1
     reports = {key:Report() for key in versions}
     extra = WeakStarts() if weak or compare_weak or scale else None
@@ -209,6 +219,8 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
                  "motion_px"))
         if follower is not None:
             links = _writer(stack,out/"follow-checks.csv",("frame","pts",*FOLLOW_COLUMNS))
+        if predictor is not None:
+            motions = _writer(stack,out/"motion-checks.csv",("frame","pts",*MOTION_COLUMNS))
         video = stack.enter_context(movie(out/"replay.mp4")) if visual else None
         for i,t,image in frames:
             duplicate = (previous is not None
@@ -262,6 +274,12 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
                                                        rejected,duplicate=duplicate)
                 for entry in added:
                     links.writerow((i,t,*entry))
+            if predictor is not None:
+                # Run both forecasts on the exact same tracks and optical history.
+                current["v22"],added = predictor.update(i,t,previous,image,current["v21"],
+                                                        follower,duplicate=duplicate)
+                for entry in added:
+                    motions.writerow((i,t,*entry))
             for key,report in reports.items():
                 report.observe(t,duplicate,current[key])
                 writers[key].writerows(record(i,t,r) for r in current[key])
@@ -288,9 +306,13 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
         if key in results:
             results[key][name] = summary
         if key=="v20" and follower is not None:
-            results["v21"][name] = summary.copy()
-    if follower is not None:
-        results["v21"]["follow_checks"] = follower.summary()
+            follow_stats = follower.summary()
+            for version in ("v21","v22"):
+                if version in results:
+                    results[version][name] = summary.copy()
+                    results[version]["follow_checks"] = follow_stats.copy()
+    if predictor is not None:
+        results["v22"]["motion_checks"] = predictor.summary()
     return results if multiple else results[selected]
 
 
@@ -326,12 +348,17 @@ def main():
                       help="v21 only, tracking adaptive tile detections across frames")
     mode.add_argument("--compare-follow",type=Path,nargs=2,metavar=("SECOND_ONNX","CROP_ONNX"),
                       help="compare v20 and v21 with the same adaptive tile measurements")
+    mode.add_argument("--motion-weights",type=Path,nargs=2,metavar=("SECOND_ONNX","CROP_ONNX"),
+                      help="v22 only, refining 100 ms forecasts on adaptive tile tracks")
+    mode.add_argument("--compare-motion",type=Path,nargs=2,metavar=("SECOND_ONNX","CROP_ONNX"),
+                      help="compare v21 and v22 forecasts on the same adaptive tile tracks")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("出力先には新しいディレクトリ名を指定してください。")
     cv.setNumThreads(2)
     pair = (args.crop_weights or args.compare_crop or args.grid_weights or args.compare_grid
-            or args.focus_weights or args.compare_focus or args.follow_weights or args.compare_follow)
+            or args.focus_weights or args.compare_focus or args.follow_weights or args.compare_follow
+            or args.motion_weights or args.compare_motion)
     second = pair[0] if pair else args.second_weights or args.compare_scale
     if second and filecmp.cmp(local_file(args.weights,{".onnx"}),
                                local_file(second,{".onnx"}),shallow=False):
@@ -352,7 +379,8 @@ def main():
                          cropper=cropper,compare_crop=args.compare_crop is not None,
                          grid=args.grid_weights is not None,compare_grid=args.compare_grid is not None,
                          focus=args.focus_weights is not None,compare_focus=args.compare_focus is not None,
-                         follow=args.follow_weights is not None,compare_follow=args.compare_follow is not None)
+                         follow=args.follow_weights is not None,compare_follow=args.compare_follow is not None,
+                         motion=args.motion_weights is not None,compare_motion=args.compare_motion is not None)
     summary = json.dumps(result,indent=2,allow_nan=False)+"\n"
     (args.out/"summary.json").write_text(summary,encoding="utf-8")
     print(summary,end="")

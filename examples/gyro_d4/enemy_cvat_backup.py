@@ -78,7 +78,7 @@ def check_selection(recordings, manifest):
         raise ValueError("Review manifest does not match the image folders")
 
 
-def pack(project, source, destination, *, manifest=None):
+def pack(project, source, destination, *, manifest=None, drafts=None):
     source, destination = Path(source), Path(destination)
     if not project.strip() or len(project) > 256:
         raise ValueError("Expected a project name of 1–256 characters")
@@ -89,12 +89,21 @@ def pack(project, source, destination, *, manifest=None):
     recordings = inventory(source)
     if manifest is not None:
         check_selection(recordings, manifest)
+    if drafts is not None:
+        if manifest is None or set(drafts) != set(recordings):
+            raise ValueError("Draft recording list mismatch")
+    annotation_count = 0
     manifests = {"project.json": metadata(project)}
     files = {}
     for index, (recording, images) in enumerate(recordings.items()):
         prefix = f"task_{index}"
         manifests[f"{prefix}/task.json"] = task_metadata(recording, images)
-        manifests[f"{prefix}/annotations.json"] = BLANK
+        job = dict(BLANK[0])
+        if drafts is not None:
+            manifests[f"{prefix}/task.json"]["subset"] = "review"
+            job["shapes"] = drafts[recording]
+            annotation_count += len(job["shapes"])
+        manifests[f"{prefix}/annotations.json"] = [job]
         for image in images:
             files[f"{prefix}/data/{image.name}"] = image
 
@@ -123,7 +132,7 @@ def pack(project, source, destination, *, manifest=None):
         # Publish only a complete archive and never replace a previous one.
         os.link(tmp.name, destination)
     return {"project": project, "tasks": len(recordings), "jobs": len(recordings),
-            "images": len(files), "annotations": 0}
+            "images": len(files), "annotations": annotation_count}
 
 
 if __name__ == "__main__":

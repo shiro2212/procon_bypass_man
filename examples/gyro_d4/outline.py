@@ -4,13 +4,13 @@ from math import dist
 import cv2 as cv
 import numpy as np
 
-from appearance import _components, _stripe_stack
+from appearance import _components, _small_feet, _stripe_stack
 from cover import features
 from near_pose import extent
 from scale_track import band_span
 
 
-def proposal_center(image,raw,aligned):
+def proposal_center(image,raw,aligned,*,neighbor=False):
     """Refine one D3 proposal once, before automatic height measurement."""
     x,y = raw.x,raw.y
     ordinary = aligned.x,aligned.y
@@ -22,6 +22,10 @@ def proposal_center(image,raw,aligned):
     # three pixels, and the fins can bias both flanks in the same direction.
     close = abs(aligned.x-x)<=.04*h
     if close and abs(aligned.y-cy)<=3:
+        # A nearby body can bias the flank fit. Where the stripe correction
+        # saturates, measure Y and average the two agreeing X estimates.
+        if neighbor and cy-y>3:
+            return (x+aligned.x)/2,cy
         return ordinary
     bodies = list(_components(image,(x,cy),None))
     if not bodies:
@@ -37,6 +41,17 @@ def proposal_center(image,raw,aligned):
         if axis is not None and abs(axis[0]-x)<=.10*h:
             x = (axis[0]+x)/2
     return x,cy
+
+
+def small_axis(image,center,height):
+    """Independently verify a small stripe detection against a single outline."""
+    bodies = list(_components(image,center,None))
+    if len(bodies)!=1 or abs(bodies[0][1]-height)>.10*height:
+        return None
+    span = band_span(image,center,height,core=True)
+    if span is None or not .30*height<=span<=.36*height:
+        return None
+    return _center(bodies[0])
 
 
 def initial_height(image,click):
@@ -79,9 +94,11 @@ def initial_height(image,click):
         if ends is not None:
             center,full = ends
             span = band_span(image,click,full,core=True)
-            if (120<=full<=330 and .78*full<=h<=.92*full
+            if (90<=full<=330 and .78*full<=h<=.92*full
                     and dist(click,center)<=6 and span is not None
-                    and .30*full<=span<=.36*full):
+                    and .30*full<=span<=.36*full
+                    and (full>=120 or (dist(click,center)<=.03*full
+                         and _small_feet(image,center,full,round(cy+h/2))))):
                 # A thin tip can disappear in the row-width measurement.
                 # Include it only if both size measurements agree.
                 inclusive = 2*half+1
@@ -132,7 +149,7 @@ def confirm(image,anchor,target,search=None):
     Only for a previously tracked shelf target. Reject partial outlines,
     multiple candidates and shapes that no longer match the original body.
     """
-    if target.initial>=120:
+    if target.initial>=120 or target.measured_split:
         return None
     candidates = list(_components(image,anchor,target.height))
     if len(candidates)!=1:

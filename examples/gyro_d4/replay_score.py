@@ -261,7 +261,11 @@ def main(argv=None):
     p.add_argument("--truth",type=Path,required=True)
     p.add_argument("--other",type=Path,help="近くの別個体の目視位置。採点にのみ使用")
     p.add_argument("--landmark",type=Path,help="同じ場面の静止物の目視位置")
+    p.add_argument("--post-check",action="store_true",
+                   help="単一追跡後に同じ録画を再読し、隣接する棚脚の変位差を採点。--landmark が必要")
     args = p.parse_args(argv)
+    if args.post_check and not args.landmark:
+        p.error("棚脚の比較には --landmark が必要です。")
     cv.setNumThreads(2)
     try:
         seek,first,last,t0,t1 = args.window
@@ -287,6 +291,11 @@ def main(argv=None):
         lines = summary(rows,truth,landmark,auto_height=seed.h is None)
         if args.other:
             lines.append(identity_check(rows,truth,labels(args.other,first,last)))
+        if args.post_check:
+            import post_check
+            with closing(recording(args.video,seek,first,last,t0,t1)) as images:
+                pair = post_check.measure(images,rows)
+            lines.extend(post_check.summary(rows,pair,landmark))
         print("\n".join(lines))
     except (OSError,ValueError,cv.error) as e:
         p.error(str(e))

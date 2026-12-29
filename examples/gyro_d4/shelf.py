@@ -9,12 +9,14 @@ import cv2 as cv
 import numpy as np
 
 
-def _candidates(image,x,y,h):
-    if not 60<=h<=130 or y+1.72*h>=1080:
+def _candidates(image,x,y,h,*,wide=False):
+    # Only the independent parallax check uses a wider initial search.
+    bottom = 2.05 if wide else 1.72
+    if not 60<=h<=130 or y+bottom*h>=1080:
         return
-    radius = min(4.5*h,395)
+    radius = min(8*h,700) if wide else min(4.5*h,395)
     left,top = max(0,round(x-radius)),round(y+.5*h)
-    crop = image[top:round(y+1.72*h),left:round(x+radius)]
+    crop = image[top:round(y+bottom*h),left:round(x+radius)]
     scale = 100/h
     gray = cv.cvtColor(cv.resize(crop,None,fx=scale,fy=scale),cv.COLOR_BGR2GRAY)
     g = gray.astype(np.float32)
@@ -28,7 +30,7 @@ def _candidates(image,x,y,h):
         foot = np.roll(base,-9,0)
         score = flank-col+np.minimum(below-col,below-foot)
         score[(col>=37)|(below<31)|(below-foot<10)|(flank-col<6)] = 0
-        score[:25] = score[82:] = 0
+        score[:25] = score[112 if wide else 82:] = 0
         score[:,:32] = score[:,-32:] = 0
         for _ in range(5):
             _,peak,_,(i,j) = cv.minMaxLoc(score)

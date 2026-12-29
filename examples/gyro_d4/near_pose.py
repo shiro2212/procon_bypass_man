@@ -8,7 +8,7 @@ import numpy as np
 
 sys.path.insert(1,str(Path(__file__).resolve().parents[1]/"gyro_d3"))
 from cover import features
-from scale_track import SCALE_STEP
+from scale_track import SCALE_STEP, band_span
 
 
 def tilted(original):
@@ -155,8 +155,47 @@ def _one_sided_overlap(original,patch,bgr,old,clean,halo):
     return np.sum(old&visible)>=.60*np.sum(old|visible)
 
 
+def _outer_rim(bgr,patch,original,peak,margin):
+    """Permit an upright pale edge only beyond the visible stripe core."""
+    if peak<.65 or margin<.16:
+        return False
+    pale = (bgr[:,:,1]>146)&(bgr[:,:,0]>120)
+    # One bright column extends vertically over most of the torso. Reject
+    # opposing edges and any such column entering the central quarter-height.
+    counts = pale[12:71].mean(axis=0)
+    if np.max(counts[20:41])>.40:
+        return False
+    left,right = counts[:20].max(),counts[-20:].max()
+    if min(left,right)>.5 or max(left,right)<.65:
+        return False
+    old = original[:,:,0]>.25
+    current = patch[:,:,0]>.25
+    # The pale border can also pass the permissive yellow feature test.
+    # Cap its coverage and require independent evidence on both sides.
+    visible = current & ~pale
+    if (np.sum(old&pale)>.25*old.sum() or np.sum(old&visible)<.85*np.sum(old&~pale)
+            or visible[70:81,19:42].mean()<.5):
+        return False
+    for side in (np.s_[:,:30],np.s_[:,31:]):
+        mask = old[side]
+        if mask.sum()<6 or visible[side][mask].mean()<.5:
+            return False
+    if np.sum(old&current)<.85*old.sum():
+        return False
+    torso = np.s_[17:59,16:44]
+    return (four_bands(patch[torso]) and
+            cv.matchTemplate(patch[torso],original[torso],cv.TM_CCOEFF_NORMED)[0,0]>=.65)
+
+
 def locate(image,anchor,original,height,proposal=None,split=False,*,measured=False):
-    """Compare the same identity at neighboring scales without adapting the template."""
+    """Single-frame callers have no history authorizing a partial rim."""
+    hit = profile(image,anchor,original,height,proposal,split,measured=measured)
+    return None if hit is None else hit[:3]
+
+
+def profile(image,anchor,original,height,proposal=None,split=False,*,measured=False,
+            check_rim=False,require_rim=False):
+    """Return center, height, torso and whether a pale rim needed verification."""
     sizes = [round(height*f) for f in (1.,1-SCALE_STEP,1+SCALE_STEP)]
     if proposal is not None and min(abs(proposal-h) for h in sizes)>.01*height:
         sizes.append(proposal)
@@ -200,15 +239,22 @@ def locate(image,anchor,original,height,proposal=None,split=False,*,measured=Fal
             not split or peak<.70 or overlap<.70
             or current[foot].mean()<.5*max(.25,old[foot].mean())):
         return
-    # The edge of a pale crate can cover the flank while leaving all
-    # four bands visible. Reject such views before scoring the center.
+    # A pale edge crossing a flank is never safe on the bands alone.
     pale = (bgr[12:71,:,1]>146)&(bgr[12:71,:,0]>96)
-    if max(pale[:,:10].mean(),pale[:,-10:].mean())>.25:
+    rim = max(pale[:,:10].mean(),pale[:,-10:].mean())>.25
+    if require_rim and not rim:
         return
-    # Reduce background at the sides of a measured split profile. Use
-    # the same lateral limits as the search, retaining full cut checks.
-    inset = 4 if split and measured else 0
-    for part in (np.s_[6:76,inset:27],np.s_[6:76,-27:patch.shape[1]-inset]):
+    if rim and not (check_rim and split and _outer_rim(bgr,patch,original,peak,peak-second)):
+        return
+    # On a merged outline, verify the torso inside the bright outer
+    # strip. The opposite flank must still match at the full width.
+    left = right = 4 if split and measured else 0
+    if require_rim:
+        if pale[:,:10].mean()>pale[:,-10:].mean():
+            left = 10
+        else:
+            right = 10
+    for part in (np.s_[6:76,left:27],np.s_[6:76,-27:patch.shape[1]-right]):
         if cv.matchTemplate(patch[part],original[part],cv.TM_CCOEFF_NORMED)[0,0]<.35:
             return
     if split:
@@ -216,4 +262,9 @@ def locate(image,anchor,original,height,proposal=None,split=False,*,measured=Fal
         if ends is None or dist(ends[0],anchor)>32:
             return
         center,h = ends
-    return center,h,patch[17:59,16:44]
+        if rim:
+            span = band_span(image,center,h,core=True)
+            if (span is None or not .30*h<=span<=.36*h or abs(h-height)>.05*height
+                    or dist(center,anchor)>min(16.,.1*height)):
+                return
+    return center,h,patch[17:59,16:44],rim

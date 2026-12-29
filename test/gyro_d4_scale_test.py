@@ -12,7 +12,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d4"))
 from appearance import Target
 from follow import Seed, observe
 from near_pose import extent, refine_axis, _search
-from outline import initial_height
+from outline import confirm, initial_height
 from replay_score import start_sweep, summary
 from scale_track import band_span
 
@@ -68,6 +68,56 @@ class AutoHeightTest(unittest.TestCase):
     def setUpClass(cls):
         cv.setNumThreads(2)
 
+    def test_pale_rim_keeps_visible_core_for_at_most_three_merged_frames(self):
+        def frames():
+            for i in range(10):
+                x = 960+i
+                image = scene("front",160,x,540)
+                if 4<=i<8:
+                    image[:,:x-36] = (155,194,200)
+                yield i/60,image
+        rows = list(observe(frames(),0,Seed(*self.pos,160)))
+        for i,row in enumerate(rows[:7]):
+            self.assertLess(dist(row.center,(960+i,540)),1)
+        self.assertTrue(all(row.stop and row.center is None for row in rows[7:]))
+
+    def test_split_pose_obeys_the_same_three_frame_limit(self):
+        image = scene("split",160,*self.pos)
+        ref = Target(image,Seed(*self.pos,160),measured_split=True)
+        for _ in range(3):
+            self.assertIsNotNone(ref.locate(image,self.pos))
+        covered = image.copy()
+        covered[:,:922] = (155,194,200)
+        for _ in range(3):
+            self.assertIsNotNone(ref.locate(covered,self.pos))
+        self.assertIsNone(ref.locate(covered,self.pos))
+
+    def test_pale_rim_needs_history_both_ends_four_bars_and_one_clear_side(self):
+        for issue in ("history","core","two","bands","feet","pale_feet","head","rival"):
+            with self.subTest(issue=issue):
+                image = scene("front",160,*self.pos)
+                ref = Target(image,Seed(*self.pos,160))
+                if issue!="history":
+                    for _ in range(3):
+                        self.assertIsNotNone(ref.locate(image,self.pos))
+                test = scene("front",160,*self.pos,count=3 if issue=="bands" else 4)
+                test[:,:940 if issue=="core" else 924] = (155,194,200)
+                if issue=="two":
+                    test[:,996:] = (155,194,200)
+                if issue=="feet":
+                    test[595:] = 42
+                if issue=="pale_feet":
+                    # Warm pale panels can pass the yellow color test and
+                    # even supply a bottom edge at the expected height.
+                    test[595:621,900:1020] = (155,194,200)
+                if issue=="head":
+                    test[:485] = 42
+                if issue=="rival":
+                    with patch("appearance._components",return_value=[None,None]):
+                        self.assertIsNone(ref.locate(test,self.pos))
+                else:
+                    self.assertIsNone(ref.locate(test,self.pos))
+
     def test_click_only_measures_the_first_image_and_preserves_center(self):
         for mode,h in (("front",72),("side",160),("tilt",200),("split",142),("split",298)):
             with self.subTest(mode=mode,h=h):
@@ -77,6 +127,45 @@ class AutoHeightTest(unittest.TestCase):
                 row = next(observe(samples(),0,Seed(*self.pos)))
                 self.assertEqual(row.center,self.pos)
                 self.assertLessEqual(abs(row.height-h),3)
+
+    def test_small_split_measures_native_feet_before_normalizing(self):
+        for h in (90,100,118):
+            with self.subTest(h=h):
+                samples = ((i/60,scene("split",h,960+2*i,540)) for i in range(5))
+                rows = list(observe(samples,0,Seed(*self.pos)))
+                self.assertEqual(rows[0].center,self.pos)
+                self.assertEqual(rows[0].height,h+1)
+                self.assertLess(dist(rows[-1].center,(968,540)),1)
+
+    def test_small_split_rejects_impostor_feet(self):
+        missing = scene("split",100,*self.pos)
+        missing[575:] = 42
+        warm = missing.copy()
+        warm[578:591,940:980] = (65,74,160)
+        slab = missing.copy()
+        slab[578:591,940:980] = (22,186,202)
+        cut = scene("split",100,*self.pos)
+        cut[575:,960:] = 42
+        for image in (missing,warm,slab,cut,scene("split",100,*self.pos,3),
+                      scene("split",80,*self.pos)):
+            with self.assertRaises(ValueError):
+                initial_height(image,self.pos)
+
+    def test_small_split_loss_is_terminal_with_a_flat_replacement(self):
+        sample = scene("split",100,*self.pos)
+        fake = scene("split",100,962,540)
+        fake[579:591,942:982] = (22,186,202)
+        frames = iter([(0.,sample),(1/60,fake),(2/60,sample)])
+        rows = list(observe(frames,0,Seed(*self.pos)))
+        self.assertTrue(all(r.center is None and r.stop for r in rows[1:]))
+
+    def test_small_split_does_not_switch_to_shelf_outline_matching(self):
+        image = scene("split",100,*self.pos)
+        ref = Target(image,Seed(*self.pos,101),measured_split=True)
+        self.assertEqual(ref.unit,80)
+        self.assertTrue(ref.measured_split)
+        with patch("outline._components",side_effect=AssertionError):
+            self.assertIsNone(confirm(image,self.pos,ref))
 
     def test_fixed_height_never_uses_click_estimation(self):
         image = scene("front",160,*self.pos)

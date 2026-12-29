@@ -48,6 +48,28 @@ def outlines(image,anchor,height):
         yield center,h
 
 
+def _small_feet(image,center,full,start=None):
+    """Require real yellow support on both sides below the detached torso."""
+    x = round(center[0])
+    stop = round(center[1]+(full-1)/2)+1
+    w = round(.22*full)
+    first = stop-3 if start is None else start
+    if min(x,1919-x)<w or not 0<first<stop<1080:
+        return False
+    b,g,r = image[first:stop,x-w:x+w].astype(np.int16).transpose(2,0,1)
+    yellow = (np.minimum(g,r)-b>24)&(g>60)
+    # A broad yellow strip replacing the feet can preserve most of the
+    # template. Check the taper at the measured lower edge on every frame.
+    if not yellow[-3:].any() or yellow[-2:].sum(axis=1).max()>=.16*full:
+        return False
+    if start is None:
+        return True
+    support = np.minimum(yellow[:,:w].sum(axis=1),yellow[:,w:].sum(axis=1))
+    rows = np.flatnonzero(support>=.05*full)
+    return (len(rows)>=.045*full and rows[0]<=.08*full
+            and np.all(np.diff(rows)==1))
+
+
 def _body(component,previous,image,template):
     # Derive the axis from the apex. The stripes can slide sideways as
     # the balloon rotates. Never use the stripe center as the aim point.
@@ -190,7 +212,10 @@ class Target:
         # Normalize large initial templates, preserving the ambiguity test.
         if not 60<=seed.h<=330:
             raise ValueError("対象の初期全高は60〜330pxです。")
-        self.unit = 80. if seed.h>=120 else seed.h
+        # A measured split requires the same 80px four-bar template at
+        # smaller sizes too. Never treat the detached torso as full height.
+        normalized_body = seed.h>=120 or (measured_split and seed.h>=90)
+        self.unit = 80. if normalized_body else seed.h
         base = seed
         if seed.h>self.unit:
             scale = self.unit/seed.h
@@ -205,8 +230,9 @@ class Target:
         # In the 80px-high coordinate system, the four bands span
         # x=[-14,14), y=[-26,16). Keep the original patch for all frames.
         patch = self.ref.target[17:59,16:44]
-        self.body = patch if seed.h>=120 and near_pose.four_bands(patch) else None
+        self.body = patch if normalized_body and near_pose.four_bands(patch) else None
         self.previous_shift = None
+        self.rim_steps = 0
         self.side = None
         if seed.h>=120:
             # A gap below a frontal torso can displace its stripe axis.
@@ -265,29 +291,35 @@ class Target:
 
     def locate(self,image,anchor):
         self.scale_stop = ""
-        previous = self.height,self.side,self.previous_shift
+        previous = self.height,self.side,self.previous_shift,self.rim_steps
         split = self.scale.fast_split(image,anchor)
         center = self._match(image,anchor,split)
         if center is None:
             return None
         self.scale_stop = self.scale.accept(image,center,self.height,self.ref,self.unit,split)
         if self.scale_stop:
-            self.height,self.side,self.previous_shift = previous
+            self.height,self.side,self.previous_shift,self.rim_steps = previous
             return None
         return center
 
     def _match(self,image,anchor,split):
+        rim_allowed = (self.initial>=120 and self.height>=120 and self.rim_steps<3
+                       and len(self.scale.recent)>=3
+                       and max(self.scale.recent)<=1.06*min(self.scale.recent))
         if self.check_pose:
             proposal = self.scale.proposal(image,anchor,self.height,split)
-            result = near_pose.locate(image,anchor,self.ref.target,self.height,proposal,split,
-                                      measured=self.measured_split)
+            result = near_pose.profile(image,anchor,self.ref.target,self.height,proposal,split,
+                                       measured=self.measured_split,check_rim=rim_allowed)
             if not result or not near_pose.four_bands(result[2]):
                 return None
-            center,h,_ = result
+            center,h,_,rim = result
             if self.measured_split and self.scale.recent:
+                if self.initial<120 and not _small_feet(image,center,h):
+                    return None
                 center = near_pose.refine_axis(image,center,h)
                 if dist(center,anchor)>32:
                     return None
+            self.rim_steps = self.rim_steps+1 if rim else 0
             self.height = h
             return center
         if self.side is not None:
@@ -301,8 +333,19 @@ class Target:
             return center
         previous_shift,self.previous_shift = self.previous_shift,None
         candidates = list(_components(image,anchor,self.height))
+        if (not candidates and rim_allowed and self.body is not None
+                and (previous_shift is not None or self.rim_steps)):
+            # The outer rim may join the fin to a large wall component.
+            # Never resolve a second outline by switching to the torso.
+            result = near_pose.profile(image,anchor,self.ref.target,self.height,split=True,
+                                       check_rim=True,require_rim=True)
+            if result is not None:
+                center,self.height,_,_ = result
+                self.rim_steps += 1
+                return center
         if len(candidates)!=1:
             return None
+        self.rim_steps = 0
         (x,y),h = candidates[0][:2]
         body = _body(candidates[0],self.height,image,self.body) if self.body is not None else None
         scale = h/self.unit

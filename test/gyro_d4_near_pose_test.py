@@ -34,7 +34,7 @@ class NearPoseTest(unittest.TestCase):
         with patch("appearance.outlines",return_value=[((960.,530.),140)]):
             ref = Target(balloon(angle=0),Seed(960,540,160))
         self.assertFalse(ref.check_pose)
-        with patch("near_pose.locate") as alternate:
+        with patch("near_pose.profile") as alternate:
             self.assertIsNone(ref.locate(np.zeros((1080,1920,3),np.uint8),(960,540)))
             alternate.assert_not_called()
 
@@ -56,6 +56,8 @@ class NearPoseTest(unittest.TestCase):
             with patch.object(near_pose,"_search",side_effect=[best,proposal,None]):
                 result = near_pose.locate(image,(960,540),original,240)
             self.assertEqual(result is not None,accept)
+            if accept:
+                self.assertEqual(len(result),3)
 
     def test_changes_in_scale_and_position_keep_initial_identity(self):
         initial = self.target.ref.target.copy()

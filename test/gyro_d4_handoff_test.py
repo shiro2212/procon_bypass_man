@@ -10,6 +10,7 @@ import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d4"))
 import handoff
+from follow import Row
 from selection import Detection
 from gyro_d4_scale_test import scene
 
@@ -55,6 +56,13 @@ class HandoffTest(unittest.TestCase):
                 self.assertEqual(handoff.proposal_center(image,detection(h=h),
                                                          detection(950,h)),(950,540))
             ends.assert_called_once()
+
+    def test_only_adjust_a_consistent_fit_when_a_neighbor_can_bias_the_flank(self):
+        image = scene("front",160,960,540)
+        raw = replace(detection(),y=536)
+        aligned = replace(raw,x=962,y=539)
+        self.assertEqual(handoff.proposal_center(image,raw,aligned),(962,539))
+        self.assertEqual(handoff.proposal_center(image,raw,aligned,neighbor=True),(961,540))
 
     def test_ambiguous_outline_or_large_correction_never_starts_a_track(self):
         samples = window()
@@ -107,6 +115,64 @@ class HandoffTest(unittest.TestCase):
         scores = handoff.Scores()
         scores.record(result,0,{i:[960,540] for i in range(0,13,3)})
         self.assertEqual((scores.chosen,scores.known,scores.close),(1,3,0))
+
+    @staticmethod
+    def _overlap():
+        rows = [Row(i,i/60,(960,540),height=160) for i in range(5)]
+        frames,boxes = [],[]
+        large = scene("front",160,960,540)
+        for i,x in enumerate((858,875,892,909,926)):
+            image = scene("front",100,x,540)
+            np.copyto(image,large,where=large!=42)
+            frames.append((i/60,image))
+            boxes.append([detection(x,100),detection()])
+        # The smaller body is obscured on the final observation.
+        boxes[4] = [detection()]
+        return frames,rows,boxes
+
+    def test_approaching_smaller_neighbor_requires_an_independent_repeat_after_overlap(self):
+        frames,rows,boxes = self._overlap()
+        self.assertTrue(handoff._confirmed(frames,rows,boxes))
+        boxes[3] = boxes[3][:1]
+        self.assertTrue(handoff._confirmed(frames,rows,boxes))
+        for last in ([],[detection(926,100)],[detection(926,100),detection()]):
+            self.assertFalse(handoff._confirmed(frames,rows,boxes[:4]+[last]))
+
+    def test_unseen_or_ambiguous_neighbor_still_blocks(self):
+        frames,rows,boxes = self._overlap()
+        for index,group in ((0,[detection()]),(2,[*boxes[2],detection(888,100)]),
+                            (2,[detection(),detection(898,100)]),
+                            (3,[detection(909,140)]),(3,[detection(933,100)]),
+                            (3,[*boxes[3],detection(1012,95)])):
+            with self.subTest(index=index,group=group):
+                altered = boxes.copy()
+                altered[index] = group
+                self.assertFalse(handoff._confirmed(frames,rows,altered))
+
+    def test_no_confirmation_from_motion_without_visible_stripes_or_feet(self):
+        frames,rows,boxes = self._overlap()
+        boxes[3] = boxes[3][:1]
+        for i,region in ((1,np.s_[:,810:900]),(3,np.s_[600:,:]),(3,np.s_[520:542,:])):
+            samples = frames.copy()
+            image = samples[i][1].copy()
+            image[region] = 42
+            samples[i] = i/60,image
+            self.assertFalse(handoff._confirmed(samples,rows,boxes))
+
+    def test_off_axis_small_stripes_cannot_establish_identity_on_their_own(self):
+        frames = [(i/60,scene("front",80,960,540)) for i in range(5)]
+        rows = [Row(i,i/60,(960,540),height=80) for i in range(5)]
+        good,off = detection(h=80),detection(946,80)
+        boxes = [[good],[off],[off],[],[]]
+        with patch("handoff.align",return_value=good):
+            self.assertFalse(handoff._confirmed(frames,rows,boxes))
+            boxes[4] = [good]
+            self.assertTrue(handoff._confirmed(frames,rows,boxes))
+            boxes[1] = [off,good]
+            self.assertFalse(handoff._confirmed(frames,rows,boxes))
+            boxes[1] = [off]
+            frames[1] = 1/60,scene("front",80,960,540,count=3)
+            self.assertFalse(handoff._confirmed(frames,rows,boxes))
 
     def test_invalid_clock_and_repeated_samples_block_both(self):
         for failure in ("clock","still"):

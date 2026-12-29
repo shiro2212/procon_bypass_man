@@ -3,6 +3,7 @@ from math import dist
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 import cv2 as cv
 import numpy as np
@@ -10,8 +11,9 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d4"))
 from appearance import Target
 from follow import Seed, observe
-from near_pose import extent
-from replay_score import summary
+from near_pose import extent, _search
+from outline import initial_height
+from replay_score import start_sweep, summary
 from scale_track import band_span
 
 
@@ -57,6 +59,110 @@ def matrix():
             errors = [dist(row.center,points[row.frame]) for row in rows[3::3] if row.center]
             scores.append((sum(e<=5 for e in errors),len(points[3::3]),int(bool(rows[-1].center))))
         print(name,"5px / points / completed",tuple(map(sum,zip(*scores))))
+
+
+class AutoHeightTest(unittest.TestCase):
+    pos = (960,540)
+
+    @classmethod
+    def setUpClass(cls):
+        cv.setNumThreads(2)
+
+    def test_click_only_measures_the_first_image_and_preserves_center(self):
+        for mode,h in (("front",72),("side",160),("tilt",200),("split",142),("split",298)):
+            with self.subTest(mode=mode,h=h):
+                def samples():
+                    yield 0.,scene(mode,h,*self.pos)
+                    self.fail("looked ahead to select height")
+                row = next(observe(samples(),0,Seed(*self.pos)))
+                self.assertEqual(row.center,self.pos)
+                self.assertLessEqual(abs(row.height-h),3)
+
+    def test_fixed_height_never_uses_click_estimation(self):
+        image = scene("front",160,*self.pos)
+        with patch("follow.initial_height",side_effect=AssertionError):
+            row = next(observe(iter([(0.,image)]),0,Seed(*self.pos,160)))
+            self.assertEqual(row.height,160)
+
+    def test_missing_feet_bars_or_outline_cannot_define_height(self):
+        missing = scene("split",200,*self.pos)
+        missing[610:] = 42
+        solid = np.full_like(missing,42)
+        solid[495:585,935:985] = (22,186,202)
+        for image in (missing,solid,scene("split",200,*self.pos,3),
+                      np.zeros_like(missing),scene("front",350,*self.pos)):
+            with self.assertRaises(ValueError):
+                initial_height(image,self.pos)
+
+    def test_gap_between_two_balloons_is_not_a_selection(self):
+        image = np.maximum(scene("front",120,890,540),scene("front",120,1030,540))
+        with self.assertRaises(ValueError):
+            initial_height(image,self.pos)
+        self.assertEqual(initial_height(image,(890,540)),(121,False))
+
+    def test_partial_marks_do_not_count_as_a_small_back_view(self):
+        for h in (72,90,110):
+            for count in range(4):
+                with self.subTest(h=h,count=count),self.assertRaises(ValueError):
+                    initial_height(scene("front",h,*self.pos,count),self.pos)
+
+    def test_refinement_cannot_bypass_the_search_radius(self):
+        target = Target(scene("split",160,*self.pos),Seed(*self.pos,161),
+                        measured_split=True)
+        before = target.height,tuple(target.scale.recent)
+        with patch("near_pose.refine_axis",return_value=(993,540)) as refine:
+            self.assertIsNone(target.locate(scene("split",166,990,540),self.pos))
+            refine.assert_called_once()
+        self.assertEqual(before,(target.height,tuple(target.scale.recent)))
+
+    def test_one_stripe_shift_does_not_hide_a_real_competitor(self):
+        image = scene("split",160,*self.pos)
+        template = np.zeros((87,61,4),np.float32)
+        for dx,dy,complete,auto,keep in ((0,9,False,True,False),(0,9,True,True,True),
+                                         (6,9,False,True,True),(0,9,False,False,True)):
+            with self.subTest(dx=dx,dy=dy,complete=complete,auto=auto):
+                area = np.full((131,105,4),.5,np.float32)
+                if complete:
+                    for y in (4,13,22,31):
+                        top = 22+dy+17+y
+                        area[top:top+4,:,0] = 0
+                scores = np.zeros((45,45),np.float32)
+                scores[22,22] = .9
+                scores[22+dy,22+dx] = .86
+                with patch("near_pose.features",return_value=area), \
+                        patch("near_pose.cv.matchTemplate",return_value=scores):
+                    result = _search(image,self.pos,template,160,split=True,measured=auto)
+                self.assertEqual(result[3]>.8,keep)
+
+    def test_clipping_and_invalid_click_are_rejected(self):
+        image = scene("front",160,960,50)
+        for pos in ((960,50),(-1,0),(float("nan"),50)):
+            with self.assertRaises(ValueError):
+                initial_height(image,pos)
+        with self.assertRaises(ValueError):
+            initial_height(image[:720],self.pos)
+
+    def test_loss_after_auto_start_is_terminal(self):
+        image = scene("split",200,*self.pos)
+        frames = [image,scene("split",196,962,540),np.zeros_like(image),image]
+        with patch("follow.initial_height",wraps=initial_height) as estimate:
+            rows = list(observe(((i/60,img) for i,img in enumerate(frames)),0,Seed(*self.pos)))
+        self.assertEqual(estimate.call_count,1)
+        self.assertIsNotNone(rows[1].center)
+        self.assertTrue(rows[2].stop)
+        self.assertIsNone(rows[3].center)
+
+    def test_auto_sweep_estimates_every_new_start_including_rejected_ones(self):
+        truth = {i:[960+i,540] for i in range(0,25,3)}
+        def images():
+            for i in range(25):
+                img = scene("front",80,960+i,540)
+                if i==0:
+                    img.fill(42)
+                yield i/60,img
+        result = start_sweep(images(),0,None,truth)
+        self.assertEqual((result.trials,result.accepted,result.finished),(2,1,1))
+        self.assertEqual((result.close,result.known),(4,8))
 
 
 class ScaleTest(unittest.TestCase):

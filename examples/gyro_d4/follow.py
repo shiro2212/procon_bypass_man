@@ -13,7 +13,7 @@ from forecast import estimate, linear, WINDOW, damped, turning
 
 from appearance import Target, outlines
 from shelf import Shelf
-from outline import confirm
+from outline import confirm, initial_height
 from pan import near_step, pan_step
 
 
@@ -21,7 +21,7 @@ from pan import near_step, pan_step
 class Seed:
     x: float
     y: float
-    h: float
+    h: float | None = None
 
 
 @dataclass(frozen=True)
@@ -66,10 +66,15 @@ def consistent_step(pos, hit, anchor, height, steps):
 def observe(images, first, seed):
     """Yield the selected trajectory. A stop is terminal, including on a new match."""
     pts,prev = next(images)
-    if (not isfinite(pts) or pts<0 or
-            not all(isfinite(z) for z in (seed.x,seed.y,seed.h))):
+    if (not isfinite(pts) or pts<0 or not isfinite(seed.x) or not isfinite(seed.y)
+            or (seed.h is not None and not isfinite(seed.h))):
         raise ValueError("開始時刻または初期位置を確認してください。")
-    ref = Target(prev,seed)
+    if seed.h is None:
+        height,split = initial_height(prev,(seed.x,seed.y))
+        seed = Seed(seed.x,seed.y,height)
+        ref = Target(prev,seed,measured_split=split)
+    else:
+        ref = Target(prev,seed)
     wall = Shelf(prev,seed)
     pos = seed.x,seed.y
     yield Row(first,pts,pos,height=seed.h)

@@ -179,16 +179,19 @@ class ScaleTrack:
         if not (.49<=ratio<=2.05 and 60<=height<=460):
             return "全高の範囲外"
         base = self.core_span if split else self.span
-        if len(self.recent)<3 or base is None:
+        # A measured split can start with no history, but cannot leave
+        # the ordinary range before three accepted observations.
+        if base is None or (len(self.recent)<3 and not (split and .70<=ratio<=1.45)):
             return "全高の履歴または初期の縞が不足"
         # A reversal can change sign in one frame. Limit the size of that
         # change, while allowing smooth growth to continue at speed.
         history = list(self.recent)
         changes = [b/a-1 for a,b in zip(history,history[1:])]
-        recent = median(changes)
-        step = height/prev-1
-        if abs(step)>abs(recent)+.075 or (step*recent<0 and abs(step)>.085):
-            return "全高の変化が不連続"
+        if changes:
+            recent = median(changes)
+            step = height/prev-1
+            if abs(step)>abs(recent)+.075 or (step*recent<0 and abs(step)>.085):
+                return "全高の変化が不連続"
         span = band_span(image,center,height,split)
         if span is None or abs(span-ratio*base)>max(2.5,.055*ratio*base):
             return "全高と縞の間隔が不一致"

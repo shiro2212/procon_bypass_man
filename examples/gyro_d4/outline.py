@@ -1,4 +1,4 @@
-"""Additional evidence for a small, turning balloon over a verified shelf."""
+"""Click-time outline measurement and verification on a moving shelf."""
 from math import dist
 
 import cv2 as cv
@@ -6,6 +6,50 @@ import numpy as np
 
 from appearance import _components
 from cover import features
+from near_pose import extent
+from scale_track import band_span
+
+
+def initial_height(image,click):
+    """Estimate height from the clicked frame alone. Never move the click."""
+    if (image.shape!=(1080,1920,3) or image.dtype!=np.uint8
+            or not 0<=click[0]<1920 or not 0<=click[1]<1080):
+        raise ValueError("選択画像と中心座標を確認してください。")
+    candidates = list(_components(image,click,None))
+    if len(candidates)!=1:
+        raise ValueError("選択対象の輪郭を一つに絞れません。")
+    component = candidates[0]
+    (_,cy),h,labels,k,_ = component
+    offset = click[1]-cy
+    mask = labels==k
+    if abs(offset)<=.05*h and mask.sum()>=.29*h*h:
+        # Small back views can have no visible stripes. Require a tapered
+        # crown above a wide base instead of accepting a solid rectangle.
+        w = mask.shape[1]
+        back = (h<120 and mask[:round(.10*h)].mean()<.5
+                and mask[round(.20*h):round(.35*h)].mean()<.8
+                and mask[round(.60*h):round(.85*h)].mean()>.8
+                and mask[round(.25*h):round(.65*h),round(.3*w):round(.7*w)].mean()>.95)
+        if back or _striped(image,component) or band_span(image,click,h,core=True):
+            return h,False
+    elif offset>.05*h:
+        # The clicked midpoint and component apex give an inclusive height.
+        # Independently require the feet beyond the torso and four native bars.
+        half = round(h/2+offset)
+        ends = extent(image,click,2*half)
+        if ends is not None:
+            center,full = ends
+            span = band_span(image,click,full,core=True)
+            if (120<=full<=330 and .78*full<=h<=.92*full
+                    and dist(click,center)<=6 and span is not None
+                    and .30*full<=span<=.36*full):
+                # A thin tip can disappear in the row-width measurement.
+                # Include it only if both size measurements agree.
+                inclusive = 2*half+1
+                if full<inclusive<=min(330,1.04*full):
+                    full = inclusive
+                return full,True
+    raise ValueError("選択対象の全高を確認できません。")
 
 
 def _striped(image,component):

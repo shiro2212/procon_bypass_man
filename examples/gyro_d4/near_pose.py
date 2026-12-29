@@ -25,7 +25,16 @@ def _vertex(a,b,c):
     return float(np.clip(.5*(c-a)/bend,-.5,.5)) if bend>.001 else 0.
 
 
-def _search(image,anchor,original,height,split=False):
+def four_bands(patch):
+    # Four dark horizontal stripes across a yellow center column.
+    black = patch[:,10:18,0].mean(axis=1)<.22
+    edges = np.flatnonzero(np.diff(black.astype(int)))
+    spacing = np.diff(edges[::2])
+    return (not black[0] and not black[-1] and len(edges)==8
+            and np.all((spacing>=6)&(spacing<=12)))
+
+
+def _search(image,anchor,original,height,split=False,measured=False):
     s = height/80
     x,y = anchor
     # A 61 x 87 reference plus a 22px search margin on each edge. The
@@ -44,6 +53,14 @@ def _search(image,anchor,original,height,split=False):
     dy = j-22+_vertex(*scores[j-1:j+2,i])
     center = x+dx*s,y+dy*s
     scores[max(0,j-4):j+5,max(0,i-4):i+5] = -1
+    if measured:
+        # A copy shifted by one stripe can score almost as highly. Only
+        # discard this vertical alias if it lacks a complete four-bar group.
+        # Preserve all lateral rivals, ties at other scales and genuine groups.
+        for v,u in np.argwhere(scores>=peak-.12):
+            if (abs(u-i)<=4 and 7<=abs(v-j)<=11
+                    and not four_bands(area[v+17:v+59,u+16:u+44])):
+                scores[v,u] = -1
     return peak,center,height,float(scores.max()),area[j:j+87,i:i+61],tile[j:j+87,i:i+61]
 
 
@@ -73,13 +90,36 @@ def extent(image,center,height):
         return (center[0],cy),h
 
 
-def locate(image,anchor,original,height,proposal=None,split=False):
+def refine_axis(image,center,h):
+    """Limit lateral drift only if the apex, lower body and match agree."""
+    x,y = map(round,center)
+    w,v = round(.35*h),round(.5*h)
+    if min(x,1919-x)<w or min(y,1079-y)<v:
+        return center
+    b,g,r = image[y-v:y+v+1,x-w:x+w+1].astype(np.int16).transpose(2,0,1)
+
+    def midpoint(mask,start,end,lo,hi):
+        rows = mask[v+round(start*h):v+round(end*h):2]
+        left = rows.argmax(axis=1)
+        right = 2*w-rows[:,::-1].argmax(axis=1)
+        valid = (left>0)&(right<2*w)&(rows.sum(axis=1)>lo*h)&(right-left<hi*h)
+        if valid.sum()>=3:
+            return x-w+float(np.median((left+right)[valid]))/2
+
+    crown = midpoint((r>100)&(g>85)&(r+g-2*b>10),-.46,-.37,.1,.38)
+    base = midpoint((r>85)&(g>52)&(r+g-2*b>-8),.22,.33,.38,.64)
+    if crown is not None and base is not None and np.ptp([center[0],crown,base])<.04*h:
+        return .5*center[0]+.25*(crown+base),center[1]
+    return center
+
+
+def locate(image,anchor,original,height,proposal=None,split=False,*,measured=False):
     """Compare the same identity at neighboring scales without adapting the template."""
     sizes = [round(height*f) for f in (1.,1-SCALE_STEP,1+SCALE_STEP)]
     if proposal is not None and min(abs(proposal-h) for h in sizes)>.01*height:
         sizes.append(proposal)
     choices = [hit for h in sizes
-               if (hit:=_search(image,anchor,original,h,split)) is not None]
+               if (hit:=_search(image,anchor,original,h,split,measured)) is not None]
     if not choices:
         return
     peak,center,h,second,patch,bgr = max(choices,key=lambda hit:hit[0])

@@ -17,7 +17,7 @@ from scale_track import ScaleTrack
 def _components(image, anchor, height):
     """Propose a scale from a connected outline. Don't choose the nearest of two."""
     x,y = map(round,anchor)
-    r = round(height*.8)+32
+    r = 210 if height is None else round(height*.8)+32
     # Clip unused search padding, never the visible outline. Reject any
     # component touching the actual crop boundary in the loop below.
     left,top = max(0,x-r),max(0,y-r)
@@ -27,28 +27,25 @@ def _components(image, anchor, height):
     b,g,red = crop.astype(np.int16).transpose(2,0,1)
     mask = ((np.minimum(g,red)-b>24) & (g>60)).astype(np.uint8)
     _,labels,boxes,_ = cv.connectedComponentsWithStats(mask)
+    minimum = .25 if height is None else .29
     for k,(i,j,w,h,area) in enumerate(boxes[1:],1):
         if (i*j==0 or i+w>=crop.shape[1] or j+h>=crop.shape[0]
-                or not .82*height<=h<=1.18*height
-                or not .42*h<=w<=1.05*h or not .29*h*h<=area<=.82*h*h):
+                or not .42*h<=w<=1.05*h or not minimum*h*h<=area<=.82*h*h):
             continue
         center = (float(left+i+w/2),float(top+j+h/2))
-        if dist(center,anchor)<=32:
-            yield center,int(h),labels[j:j+round(1.12*height),i:i+w],k,float(left+i)
+        if height is None:
+            if (not 60<=h<=330 or abs(center[0]-anchor[0])>.12*h
+                    or abs(center[1]-anchor[1])>.15*h):
+                continue
+        elif not .82*height<=h<=1.18*height or dist(center,anchor)>32:
+            continue
+        depth = h if height is None else round(1.12*height)
+        yield center,int(h),labels[j:j+depth,i:i+w],k,float(left+i)
 
 
 def outlines(image,anchor,height):
     for center,h,*_ in _components(image,anchor,height):
         yield center,h
-
-
-def _bands(patch):
-    # Four dark horizontal stripes across a yellow center column.
-    black = patch[:,10:18,0].mean(axis=1)<.22
-    edges = np.flatnonzero(np.diff(black.astype(int)))
-    spacing = np.diff(edges[::2])
-    return (not black[0] and not black[-1] and len(edges)==8
-            and np.all((spacing>=6)&(spacing<=12)))
 
 
 def _body(component,previous,image,template):
@@ -83,7 +80,7 @@ def _body(component,previous,image,template):
         return None
     scores[max(0,v-3):v+4,max(0,u-3):u+4] = -1
     patch = area[v:v+42,u:u+28]
-    if peak-scores.max()<.12 or not _bands(patch):
+    if peak-scores.max()<.12 or not near_pose.four_bands(patch):
         return None
     if any(cv.matchTemplate(patch[i:i+10],template[i:i+10],cv.TM_CCOEFF_NORMED)[0,0]<.45
            for i in (0,9,18,27)):
@@ -169,7 +166,7 @@ def _stripe_stack(image,anchor,height,previous=None):
 
 
 class Target:
-    def __init__(self,image,seed):
+    def __init__(self,image,seed,*,measured_split=False):
         # D3 checks the gap to a competing peak five pixels away. At
         # close range that distance can fall within the same broad peak.
         # Normalize large initial templates, preserving the ambiguity test.
@@ -190,7 +187,7 @@ class Target:
         # In the 80px-high coordinate system, the four bands span
         # x=[-14,14), y=[-26,16). Keep the original patch for all frames.
         patch = self.ref.target[17:59,16:44]
-        self.body = patch if seed.h>=120 and _bands(patch) else None
+        self.body = patch if seed.h>=120 and near_pose.four_bands(patch) else None
         self.previous_shift = None
         self.side = None
         if seed.h>=120:
@@ -211,6 +208,13 @@ class Target:
             self.check_pose = near_pose.tilted(self.ref.target)
         anchor = seed.x,seed.y
         self.scale = ScaleTrack(image,seed)
+        self.measured_split = measured_split and self.side is None
+        if self.measured_split:
+            if self.body is None:
+                raise ValueError("選択対象の縞を確認できません。")
+            self.check_pose = True
+            self.scale.calibrate_split(image,anchor)
+            self.scale.split = True
         hit = self.locate(image,anchor)
         if short and not self.check_pose and (hit is None or dist(hit,anchor)>6):
             # Prefer the established match for a frontal view when it
@@ -221,7 +225,7 @@ class Target:
             hit = self.locate(image,anchor)
         if hit is None or dist(hit,anchor)>6:
             raise ValueError("選択対象の位置、大きさ、外観を確認してください。")
-        if short and self.check_pose and near_pose.extent(image,anchor,seed.h):
+        if not measured_split and short and self.check_pose and near_pose.extent(image,anchor,seed.h):
             self.scale.calibrate_split(image,anchor)
 
     def _same_side(self,image,center,h):
@@ -255,11 +259,17 @@ class Target:
     def _match(self,image,anchor,split):
         if self.check_pose:
             proposal = self.scale.proposal(image,anchor,self.height,split)
-            result = near_pose.locate(image,anchor,self.ref.target,self.height,proposal,split)
-            if not result or not _bands(result[2]):
+            result = near_pose.locate(image,anchor,self.ref.target,self.height,proposal,split,
+                                      measured=self.measured_split)
+            if not result or not near_pose.four_bands(result[2]):
                 return None
-            self.height = result[1]
-            return result[0]
+            center,h,_ = result
+            if self.measured_split and self.scale.recent:
+                center = near_pose.refine_axis(image,center,h)
+                if dist(center,anchor)>32:
+                    return None
+            self.height = h
+            return center
         if self.side is not None:
             measured = _stripe_stack(image,anchor,self.height,self.side)
             if measured is None:

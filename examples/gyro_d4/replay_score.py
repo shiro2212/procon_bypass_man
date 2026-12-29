@@ -141,7 +141,7 @@ def identity_check(rows,truth,other):
             f"中心間10px以下で比較外{overlap}点　対象中心不明時の出力{hidden_hits}/{unknown}点")
 
 
-def summary(rows,truth,landmark=None):
+def summary(rows,truth,landmark=None,*,auto_height=False):
     lost = next((r for r in rows if r.stop),None)
     known = [r for r in rows[1:] if truth.get(r.frame) is not None]
     errors = [dist(r.center,truth[r.frame]) for r in known if r.center]
@@ -155,8 +155,9 @@ def summary(rows,truth,landmark=None):
     sizes = [r.height for r in rows if r.height is not None]
     if sizes:
         outside = sum(not .70<=h/sizes[0]<=1.45 for h in sizes[1:])
-        lines.append(f"推定全高 初期指定{sizes[0]:.1f}px 最小{min(sizes):.1f}px 最大{max(sizes):.1f}px "
-                     f"初期指定の0.70〜1.45倍の範囲外で追跡{outside}枚")
+        source = "初期推定" if auto_height else "初期指定"
+        lines.append(f"推定全高 {source}{sizes[0]:.1f}px 最小{min(sizes):.1f}px 最大{max(sizes):.1f}px "
+                     f"{source}の0.70〜1.45倍の範囲外で追跡{outside}枚")
     work = [r.cost_ms for r in rows if r.cost_ms is not None]
     if work:
         m,p = np.percentile(work,[50,95])
@@ -205,8 +206,8 @@ class Starts:
 
 
 def start_sweep(images,first,height,truth):
-    """Independent 12-step runs. Only each run's first label seeds its track."""
-    if not 60<=height<=330:
+    """Independent 12-step runs. None measures the height at each fresh click."""
+    if height is not None and not 60<=height<=330:
         raise ValueError("対象の初期全高は60〜330pxです。")
     result = Starts()
     window = []
@@ -248,7 +249,11 @@ def main(argv=None):
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--start-sweep",type=float,metavar="全高",
                       help="12Fごとに目視中心から新しく開始して採点")
+    mode.add_argument("--auto-start-sweep",action="store_true",
+                      help="12Fごとに目視中心を指定し、各開始画像で全高を推定して採点")
     mode.add_argument("--seed",type=float,nargs=3,metavar=("X","Y","全高"))
+    mode.add_argument("--click",type=float,nargs=2,metavar=("X","Y"),
+                      help="指定した中心と初期画像だけから全高を推定")
     p.add_argument("--truth",type=Path,required=True)
     p.add_argument("--other",type=Path,help="近くの別個体の目視位置。採点にのみ使用")
     p.add_argument("--landmark",type=Path,help="同じ場面の静止物の目視位置")
@@ -257,18 +262,21 @@ def main(argv=None):
     try:
         seek,first,last,t0,t1 = args.window
         truth = labels(args.truth,first,last)
-        if args.start_sweep is not None:
+        if args.start_sweep is not None or args.auto_start_sweep:
             if args.landmark or args.other:
                 p.error("開始位置の比較には目印・別個体を使いません。")
             with closing(recording(args.video,seek,first,last,t0,t1)) as images:
                 result = start_sweep(images,first,args.start_sweep,truth)
+            if args.auto_start_sweep:
+                print("各開始画像で全高を自動推定")
             print(result)
             return
-        rows = replay(args.video,seek,first,last,Seed(*args.seed),t0,t1)
+        seed = Seed(*args.click) if args.click else Seed(*args.seed)
+        rows = replay(args.video,seek,first,last,seed,t0,t1)
         landmark = labels(args.landmark,first,last) if args.landmark else None
         if landmark is not None and landmark==truth:
             raise ValueError("静止物には追跡対象とは別の位置を指定してください。")
-        lines = summary(rows,truth,landmark)
+        lines = summary(rows,truth,landmark,auto_height=seed.h is None)
         if args.other:
             lines.append(identity_check(rows,truth,labels(args.other,first,last)))
         print("\n".join(lines))

@@ -35,6 +35,7 @@ class Observation:
     trail: tuple
     relative: tuple | None = None
     gap: int = 0
+    weak: bool = False
 
 
 def iou(a,b):

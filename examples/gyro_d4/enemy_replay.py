@@ -16,6 +16,7 @@ from enemy_io import OnnxEnemy, decoded, movie, timestamps
 from enemy_marker import teammate
 from enemy_track import HORIZON, Tracker
 from enemy_view import render
+from enemy_weak import WeakStarts
 
 
 COLUMNS = ("frame","pts","id","score","x1","y1","x2","y2","x","y","confirmed",
@@ -26,7 +27,7 @@ def record(i,t,row):
     target = round(t+HORIZON,6) if row.prediction is not None else None
     return (i,t,row.id,row.score,*row.box,*row.center,int(row.confirmed),target,
             *(row.prediction or (None,None)),int(row.caution),*(row.relative or (None,None)),
-            row.gap,"d4" if row.gap else "yolo")
+            row.gap,"d4" if row.gap else "yolo+d4" if row.weak else "yolo")
 
 
 def errors(values):
@@ -101,13 +102,21 @@ def _writer(stack,path,columns):
     return writer
 
 
-def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=False):
-    """Use one detector pass. v15 screens v14's exact rows before drawing or scoring."""
+def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=False,
+            weak=False,compare_weak=False):
+    """Run a replay with shared detector output and isolated v15/v16 scoring."""
+    if (weak or compare_weak) and (compare or not bridge or not devices or (weak and compare_weak)):
+        raise ValueError("第16版の指定は旧版や他の比較モードと併用できません。")
     if compare and not (bridge and devices):
         raise ValueError("3版比較と単独の旧版指定は同時に使えません。")
     selected = "v13" if not bridge else "v15" if devices else "v14"
     versions = ("v13","v14","v15") if compare else (selected,)
+    if weak or compare_weak:
+        selected = "v16"
+        versions = ("v15","v16") if compare_weak else ("v16",)
     reports = {key:Report() for key in versions}
+    extra = WeakStarts() if selected=="v16" else None
+    rescued = promoted = 0
     tracker = Tracker()
     baseline = Tracker() if "v13" in versions else None
     screen = DeviceFilter()
@@ -119,11 +128,14 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
     with ExitStack() as stack:
         writers = {}
         for key in versions:
-            filename = key+"-tracks.csv" if compare else "tracks.csv"
+            filename = key+"-tracks.csv" if compare or compare_weak else "tracks.csv"
             writers[key] = _writer(stack,out/filename,COLUMNS)
-        if selected=="v15":
+        if selected in ("v15","v16"):
             audit = _writer(stack,out/"device-vetoes.csv",
                             ("frame","pts","id","source","confirmed","had_forecast"))
+        if extra:
+            recovery = _writer(stack,out/"weak-starts.csv",
+                ("frame","pts","id","mode","score","window","min_score","min_image_iou"))
         video = stack.enter_context(movie(out/"replay.mp4")) if visual else None
         for i,t,image in frames:
             duplicate = (previous is not None
@@ -138,7 +150,7 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
             if bridge:
                 pair = (previous,image) if previous is not None else None
                 current["v14"] = tracker.update(i,t,boxes,frames=pair,**args)
-            if selected=="v15":
+            if selected in ("v15","v16"):
                 current["v15"],rejected = screen.update(image,current["v14"])
                 for row in rejected:
                     blocked_ids.add(row.id)
@@ -146,6 +158,15 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
                     blocked_forecasts += int(row.prediction is not None)
                     audit.writerow((i,t,row.id,"d4" if row.gap else "yolo",
                                     int(row.confirmed),int(row.prediction is not None)))
+            if extra:
+                current["v16"],added = extra.update(i,t,previous,image,boxes,
+                    current["v15"],rejected,duplicate=duplicate)
+                for row,path in added:
+                    rescued += 1
+                    promoted += int(row.id>0)
+                    recovery.writerow((i,t,row.id,"early" if row.id>0 else "new",
+                        row.score,len(path.samples),min(d.score for d in path.samples),
+                        min(path.overlaps)))
             for key,report in reports.items():
                 report.observe(t,duplicate,current[key])
                 writers[key].writerows(record(i,t,r) for r in current[key])
@@ -155,10 +176,14 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
     results = {key:dict(report.summary(),teammate_vetoes=(
                    baseline if key=="v13" else tracker).vetoed)
                for key,report in reports.items()}
-    if selected=="v15":
-        results["v15"]["device_vetoes"] = dict(ids=len(blocked_ids),
-            confirmed_boxes=blocked_boxes,forecasts=blocked_forecasts)
-    return results if compare else results[selected]
+    for version in ("v15","v16"):
+        if version in results:
+            results[version]["device_vetoes"] = dict(ids=len(blocked_ids),
+                confirmed_boxes=blocked_boxes,forecasts=blocked_forecasts)
+    if extra:
+        results["v16"]["weak_starts"] = dict(confirmed_boxes=rescued,
+            early_boxes=promoted,new_boxes=rescued-promoted)
+    return results if compare or compare_weak else results[selected]
 
 
 def main():
@@ -172,6 +197,8 @@ def main():
     mode.add_argument("--no-bridge",action="store_true",help="YOLO-only baseline (D4 v13)")
     mode.add_argument("--no-device-filter",action="store_true",help="D4 v14 including image bridge")
     mode.add_argument("--compare",action="store_true",help="compare v13, v14 and v15 in one pass")
+    mode.add_argument("--weak-start",action="store_true",help="D4 v16 image-verified weak starts")
+    mode.add_argument("--compare-weak",action="store_true",help="compare v15 and v16 in one pass")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("出力先には新しいディレクトリ名を指定してください。")
@@ -180,7 +207,8 @@ def main():
     pts = timestamps(args.video,args.limit)
     with decoded(args.video,pts,partial=args.limit is not None) as frames:
         result = process(frames,model,args.out,visual=args.render,bridge=not args.no_bridge,
-                         devices=not args.no_device_filter,compare=args.compare)
+                         devices=not args.no_device_filter,compare=args.compare,
+                         weak=args.weak_start,compare_weak=args.compare_weak)
     summary = json.dumps(result,indent=2,allow_nan=False)+"\n"
     (args.out/"summary.json").write_text(summary,encoding="utf-8")
     print(summary,end="")

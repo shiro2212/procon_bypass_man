@@ -34,8 +34,10 @@ class ResponseTest(unittest.TestCase):
         path = [(i/60,1850+i*14,200) for i in range(5)]
         for bad in [path,path[1:],path[:3]+[path[2]]+path[4:]]:
             self.assertIsNone(turning(bad,.1))
+            self.assertIsNone(turning(bad,.1,paired_x=True))
         for h in (-.1,.21,float('nan')):
             self.assertIsNone(turning(path,h))
+            self.assertIsNone(turning(path,h,paired_x=True))
 
     def test_early_response_shares_budget_and_accounts_for_motion_in_flight(self):
         rows = sample(range(40))

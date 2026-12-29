@@ -156,6 +156,7 @@ def observe(images, first, seed):
             else:
                 if support is not None:
                     flow = support
+                flow = wall.background(image,flow)
                 if flow is not None:
                     speed = ((hit[0]-pos[0]-flow[0])/dt,(hit[1]-pos[1]-flow[1])/dt)
         if stop:
@@ -170,7 +171,7 @@ def observe(images, first, seed):
         prev,pos,pts = image,hit,stamp
 
 
-def forecasts(rows, horizon):
+def forecasts(rows, horizon, *, include_paired=False):
     """Only earlier/current screen positions and PTS enter any prediction."""
     past = deque(maxlen=WINDOW)
     for r in rows:
@@ -179,8 +180,11 @@ def forecasts(rows, horizon):
             return
         past.append((r.pts,*r.center))
         if len(past)>=5:
-            yield r.frame, (r.center,linear(past,horizon),estimate(past,horizon),
-                            damped(past,horizon),turning(past,horizon))
+            points = (r.center,linear(past,horizon),estimate(past,horizon),
+                      damped(past,horizon),turning(past,horizon))
+            if include_paired:
+                points += (turning(past,horizon,paired_x=True),)
+            yield r.frame,points
 
 
 def recording(video, seek, first, last, t0, t1):

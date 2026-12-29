@@ -1,4 +1,5 @@
 """Recordings only in the CLI. Test both selectors with deterministic observations."""
+from dataclasses import replace
 from pathlib import Path
 import sys
 import unittest
@@ -33,6 +34,39 @@ class HandoffTest(unittest.TestCase):
         self.align.start()
         self.addCleanup(self.align.stop)
 
+    def test_initial_center_uses_measured_ends_and_a_bounded_axis(self):
+        image = scene("front",160,960,540)
+        raw = replace(detection(966),y=543)
+        aligned = replace(raw,x=970,y=546)
+        x,y = handoff.proposal_center(image,raw,aligned)
+        self.assertAlmostEqual(x,963,delta=.5)
+        self.assertEqual(y,540)
+        # A stripe center above the midpoint may come from a downward view.
+        # Retain the flank estimate only if it is close to the stripes.
+        high = replace(detection(),y=533)
+        for flank,expected in ((963,963),(948,960)):
+            fitted = replace(high,x=flank,y=536)
+            self.assertEqual(handoff.proposal_center(image,high,fitted),(expected,540))
+
+    def test_small_or_unmeasured_proposal_keeps_the_original_fit(self):
+        image = scene("front",160,960,540)
+        with patch("outline.extent",return_value=None) as ends:
+            for h in (90,160):
+                self.assertEqual(handoff.proposal_center(image,detection(h=h),
+                                                         detection(950,h)),(950,540))
+            ends.assert_called_once()
+
+    def test_ambiguous_outline_or_large_correction_never_starts_a_track(self):
+        samples = window()
+        boxes = [[detection()]]*13
+        with patch("handoff._track") as track:
+            with patch("handoff.align",return_value=detection(970)),patch(
+                    "outline._components",return_value=[object(),object()]):
+                self.assertFalse(handoff._moving(samples,0,boxes[0][0],boxes))
+            with patch("handoff.proposal_center",return_value=(985,540)):
+                self.assertFalse(handoff._moving(samples,0,boxes[0][0],boxes))
+            track.assert_not_called()
+
     def test_static_lock_hands_over_once_after_five_frames(self):
         with patch("observe.detect",return_value=[detection()]):
             result = handoff.trial(window(),30)
@@ -53,6 +87,7 @@ class HandoffTest(unittest.TestCase):
             scores = handoff.Scores()
             scores.record(result,0,{i:[x+4*i,540] for i in range(0,13,3)})
             self.assertEqual((scores.chosen,scores.close,scores.known),(match,3*match,3*match))
+            self.assertEqual(scores.chosen_complete,match)
             self.assertEqual((scores.confirmed,scores.complete),(1,1))
 
     def test_tie_or_larger_competing_box_vetoes_confirmation(self):
@@ -100,6 +135,7 @@ class HandoffTest(unittest.TestCase):
         scores = handoff.Scores()
         scores.record(result,0,{i:[960,540] for i in range(0,13,3)})
         self.assertEqual((scores.complete,scores.stationary_done,scores.known,scores.close),(0,0,3,1))
+        self.assertEqual((scores.chosen_confirmed,scores.chosen_complete),(1,0))
 
     def test_scoring_never_skips_a_trial_due_to_hidden_start(self):
         samples = window()

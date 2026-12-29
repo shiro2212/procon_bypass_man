@@ -129,11 +129,13 @@ def damped(samples,horizon):
     return _inside(axis(1),axis(2))
 
 
-def turning(samples,horizon):
+def turning(samples,horizon,*,paired_x=False):
     """Screen model for a rapid pan. Slow axes retain the damped forecast.
 
     Work in pixels per nominal frame, compensating for actual PTS intervals.
     Blend in the last velocity and a bounded fraction of the acceleration.
+    paired_x compares two adjacent pairs of horizontal steps. Vertical
+    motion retains the original model, as does the default horizontal axis.
     """
     rows = _window(samples,horizon)
     if not rows:
@@ -143,15 +145,22 @@ def turning(samples,horizon):
     if base is None:
         return None
     frames = 60*float(horizon)
-    lead = 9.6*(1-exp(-frames/9.6))
 
     def axis(k):
         v = [(b[k]-a[k])/((b[0]-a[0])*60) for a,b in zip(rows,rows[1:])]
-        new = .75*v[3]+.25*v[2]
         old = .5*(v[0]+v[1])
-        # The weighted interval midpoints are nominally 2.25 frames apart.
-        accel = max(-8.,min(8.,(new-old)/2.25))
-        amount = max(0.,min(1.,(max(abs(old),abs(new))-2)/5))
+        if paired_x and k==1:
+            # Longer horizontal pans. Use equal weights within each pair.
+            new = .5*(v[2]+v[3])
+            spacing,tau = 2.,16.
+            amount = min(1.,max(abs(old),abs(new))/3.)
+        else:
+            new = .75*v[3]+.25*v[2]
+            spacing,tau = 2.25,9.6
+            amount = max(0.,min(1.,(max(abs(old),abs(new))-2)/5))
+        # Nominal distance in frames between weighted interval midpoints.
+        accel = max(-8.,min(8.,(new-old)/spacing))
+        lead = tau*(1-exp(-frames/tau))
         fast = rows[-1][k]+lead*(new+accel*min(2.5,.25*frames))
         return (1-amount)*base[k-1]+amount*fast
     return _inside(axis(1),axis(2))

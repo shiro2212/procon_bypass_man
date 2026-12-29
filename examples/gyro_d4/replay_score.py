@@ -45,7 +45,7 @@ def _score(pred, actual, now, dt):
     return dist(pred,actual),lag
 
 
-def cases(rows, truth, steps, landmark=None):
+def cases(rows, truth, steps, landmark=None, *, include_paired=False):
     """The reference anchor supplies labels ONLY, never a tracking observation.
 
     The forecast of relative movement is tested by shifting the truth at the
@@ -56,7 +56,7 @@ def cases(rows, truth, steps, landmark=None):
         raise ValueError("予測間隔を確認してください。")
     dt = steps/60
     by_id = {r.frame:r for r in rows}
-    predictions = dict(forecasts(rows,dt))
+    predictions = dict(forecasts(rows,dt,include_paired=include_paired))
     support = dict(shelf_forecasts(rows,dt)) if landmark is not None else {}
     results = []
     for k,now in truth.items():
@@ -84,7 +84,7 @@ def cases(rows, truth, steps, landmark=None):
                 rail = x+(vel[0]*dt if abs(vel[0])>=50 else 0.),y
             choices = (current.center,pred,rail,support.get(k))
         else:
-            choices = predictions.get(k,(None,)*5)
+            choices = predictions.get(k,(None,)*(6 if include_paired else 5))
         scores = tuple(_score(p,target,now,delta) if p is not None and valid else None
                        for p in choices)
         results.append((k,delta if valid else None,scores))
@@ -169,8 +169,10 @@ def summary(rows,truth,landmark=None,*,auto_height=False):
         methods += ("棚脚と再加速",)
     for steps in (3,6,9):
         lines.append(f"画面上 {steps}F先")
-        raw = cases(rows,truth,steps)
+        raw = cases(rows,truth,steps,include_paired=True)
         lines += comparison(raw,("予測なし","等速","フィルタ","短期減衰","加速考慮"))
+        lines.append("横速度の比較（直近5枚の横移動量を前後2組に分けて推定）")
+        lines += comparison([(k,t,v[4:]) for k,t,v in raw],("加速考慮","横2組"))
         if landmark is not None:
             lines.append(f"固定点基準 {steps}F先")
             fixed = cases(rows,truth,steps,landmark)

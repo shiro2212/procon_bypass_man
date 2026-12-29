@@ -20,6 +20,22 @@ def sample():
 
 
 class EvaluateTest(unittest.TestCase):
+    def test_optional_horizontal_comparison_keeps_original_scores(self):
+        rows,truth,_ = sample()
+        original = dict(forecasts(rows,.1))
+        extra = dict(forecasts(rows,.1,include_paired=True))
+        self.assertEqual(len(original[6]),5)
+        self.assertEqual(original[6],extra[6][:5])
+        self.assertGreater(extra[6][5][0],extra[6][4][0])
+        self.assertEqual(extra[6][5][1],extra[6][4][1])
+        rows[7] = replace(rows[7],stop="lost",center=None)
+        plain = cases(rows,truth,6)
+        both = cases(rows,truth,6,include_paired=True)
+        self.assertEqual(plain,[(k,t,v[:5]) for k,t,v in both])
+        self.assertIsNotNone(both[0][2][5])
+        self.assertEqual(both[1][2],(None,)*6)
+        self.assertTrue(any("横2組" in line for line in summary(rows,truth)))
+
     def test_equivalent_lag_and_displacement(self):
         rows,truth,wall = sample()
         for steps in (3,6,9):

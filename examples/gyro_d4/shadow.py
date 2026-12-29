@@ -18,6 +18,11 @@ STEP, DELAY = 3, 6
 FIRST = 6
 LIMIT, DEAD = 12., 1.
 METHODS = {"予測なし": None, "等速": linear, "フィルタ": estimate}
+SCREEN = {
+    "加速考慮・初動3F・上限12":(True,LIMIT),
+    "加速考慮・初動6F・上限18":(False,18.),
+    "加速考慮・初動3F・上限18":(True,18.),
+}
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,21 @@ def _first_motion(past):
     return (x,past[-1][2]) if 0<=x<1920 else None
 
 
+def _weighted_velocity(past,dt):
+    """Project from the latest point using the validated history in trace()."""
+    t,x,y = past[-1]
+
+    def slope(n):
+        earlier,old_x,_ = past[-1-n]
+        return (x-old_x)/(t-earlier)
+
+    # Average nearby baselines around the three-frame decision interval.
+    # Exclude the one-frame slope, which magnifies pixel-scale jitter.
+    vx = (slope(2)+2*slope(3)+slope(4))/4
+    future = x+dt*vx
+    return (future,y) if 0<=future<1920 else None
+
+
 def trace(rows, method, *, early=False, limit=LIMIT):
     """No truth argument. Record virtual state after each current observation."""
     if limit not in (LIMIT,18.):
@@ -50,6 +70,8 @@ def trace(rows, method, *, early=False, limit=LIMIT):
         predict = turning
     elif method=="短期減衰":
         predict = damped
+    elif method=="速度加重":
+        predict = _weighted_velocity
     elif method=="直近5枚":
         def predict(past,dt):
             return linear(list(past)[-5:],dt)
@@ -162,10 +184,11 @@ def summary(rows,truth):
     if not known:
         return lines
     outside,ceiling = reachability(first,known)
-    lines.append(f"移動上限だけで届かない点 {outside}/{len(known)}　"
+    lines.append(f"初動{FIRST}F・上限{LIMIT:g}pxで届かない点 {outside}/{len(known)}　"
                  f"全正解を事前に知り停止も無視した理論上限 {ceiling}/{len(known)}点")
-    for name in ("加速考慮","短期減衰",*METHODS):
-        states = trace(rows,name)
+    for name in (*SCREEN,"加速考慮","短期減衰",*METHODS):
+        early,limit = SCREEN.get(name,(False,LIMIT))
+        states = trace(rows,"加速考慮" if name in SCREEN else name,early=early,limit=limit)
         errors = []
         skips = stops = 0
         for k,goal in known:
@@ -222,7 +245,15 @@ def local_segments(rows):
 
 # Keep all methods on the same score grid, including those which can
 # act earlier. The larger budget is a separate sensitivity check.
-LOCAL = {"初動3F・上限12":(True,LIMIT), "初動3F・上限18":(True,18.)}
+LOCAL = {
+    "初動3F・上限12":("直近5枚",True,LIMIT),
+    "初動3F・上限18":("直近5枚",True,18.),
+    "直近5枚・初動6F・上限18":("直近5枚",False,18.),
+    "速度加重・初動6F・上限12":("速度加重",False,LIMIT),
+    "速度加重・初動3F・上限12":("速度加重",True,LIMIT),
+    "速度加重・初動6F・上限18":("速度加重",False,18.),
+    "速度加重・初動3F・上限18":("速度加重",True,18.),
+}
 
 
 def local_errors(rows,truth):
@@ -234,11 +265,8 @@ def local_errors(rows,truth):
             continue
         lengths.append(len(chunk))
         for name in errors:
-            if name in LOCAL:
-                early,limit = LOCAL[name]
-                states = trace(chunk,"直近5枚",early=early,limit=limit)
-            else:
-                states = trace(chunk,name)
+            method,early,limit = LOCAL.get(name,(name,False,LIMIT))
+            states = trace(chunk,method,early=early,limit=limit)
             for r in chunk[FIRST+DELAY::STEP]:
                 k = r.frame
                 if states[k].valid and truth.get(k) is not None:
@@ -251,7 +279,8 @@ def local_summary(rows,truth):
     grid = rows[FIRST+DELAY::STEP]
     total = sum(truth.get(r.frame) is not None for r in grid)
     lines = [f"背景を差し引いた横追従　有効な連続区間{len(lengths)}本。"
-             "各区間で初期化し、見送りも採点。連続した実機操作ではありません。"]
+             "各区間で初期化し、見送りも採点。連続した実機操作ではありません。",
+             "初動と上限の省略時は6F・12px。手法名の省略時は直近5枚。"]
     for name,err in errors.items():
         text = f"  {name} 評価{len(err)}/{total}点"
         if err:

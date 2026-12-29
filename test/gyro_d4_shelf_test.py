@@ -25,6 +25,42 @@ def scene(*posts, y=400, edge=True, floor=100):
 
 
 class ShelfTest(unittest.TestCase):
+    @staticmethod
+    def _bright(x,edge):
+        image = scene(x)
+        image[490:580,:edge] = 220
+        return image
+
+    def test_upper_post_only_fills_gaps_after_three_checks(self):
+        subject = Shelf(self._bright(960,920),SEED)
+        for i,flow in enumerate((None,(5.,0.),(4.,0.),None,(4.,0.),None),1):
+            x = 960+4*i
+            image = self._bright(x,x-7)
+            # The regular foot disappears. The upper observation must not
+            # be reported as a search anchor, even when fully confirmed.
+            self.assertIsNone(subject.step(image,CENTER))
+            measured = subject.background(image,flow)
+            if i<6:
+                self.assertIs(measured,flow)
+            else:
+                np.testing.assert_allclose(measured,(4.,0.),atol=.2)
+
+    def test_upper_loss_and_conflict_are_terminal(self):
+        for failure in ("lost","conflict"):
+            with self.subTest(failure=failure):
+                subject = Shelf(self._bright(960,920),SEED)
+                for i in range(1,10):
+                    x = 960+4*i
+                    image = self._bright(x,x-7)
+                    flow = (4.,0.) if i not in (4,9) else None
+                    if i==4:
+                        if failure=="lost":
+                            image = scene()
+                        else:
+                            flow = (-10.,0.)
+                    self.assertIsNone(subject.step(image,CENTER))
+                    self.assertIs(subject.background(image,flow),flow)
+
     def test_neutral_and_signed_subpixel_displacements(self):
         ref = scene(960)
         before = ref.copy()

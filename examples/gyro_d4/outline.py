@@ -10,6 +10,35 @@ from near_pose import extent
 from scale_track import band_span
 
 
+def proposal_center(image,raw,aligned):
+    """Refine one D3 proposal once, before automatic height measurement."""
+    x,y = raw.x,raw.y
+    ordinary = aligned.x,aligned.y
+    ends = extent(image,(x,y),raw.h) if raw.h>=120 else None
+    if ends is None:
+        return ordinary
+    (_,cy),h = ends
+    # Keep a consistent flank fit. The D3 vertical correction is at most
+    # three pixels, and the fins can bias both flanks in the same direction.
+    close = abs(aligned.x-x)<=.04*h
+    if close and abs(aligned.y-cy)<=3:
+        return ordinary
+    bodies = list(_components(image,(x,cy),None))
+    if not bodies:
+        return ordinary
+    if len(bodies)!=1:
+        return None
+    if cy-y>3:
+        # Looking down, the apex can be shifted relative to the base.
+        # Correct the height bias without moving toward that tip.
+        x = aligned.x if close else x
+    else:
+        axis = _center(bodies[0])
+        if axis is not None and abs(axis[0]-x)<=.10*h:
+            x = (axis[0]+x)/2
+    return x,cy
+
+
 def initial_height(image,click):
     """Estimate height from the clicked frame alone. Never move the click."""
     if (image.shape!=(1080,1920,3) or image.dtype!=np.uint8

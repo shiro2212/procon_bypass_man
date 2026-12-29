@@ -43,6 +43,28 @@ class ShadowTest(unittest.TestCase):
             points = [(12+3*i,x) for i,x in enumerate(goals)]
             self.assertEqual(reachability(0,points)[1],max(best.values()))
 
+    def test_weighted_velocity_uses_past_pts_and_six_frame_delay(self):
+        rows = series([0,0,0,1,2,3,3]+[7]*9)
+        rows[4] = replace(rows[4],pts=rows[4].pts+.002)
+        state = trace(rows,"速度加重")
+        # The last three baselines span 2, 3 and 4 frames, with unequal PTS.
+        speed = (1/(2/60-.002)+2*2/(3/60)+3/(4/60))/4
+        expected = 3+speed*.1
+        self.assertAlmostEqual(state[6].change,expected)
+        self.assertEqual(state[11].x,0)
+        self.assertAlmostEqual(state[12].x,expected)
+        self.assertEqual(state[6],trace(rows[:7],"速度加重")[6])
+
+    def test_weighted_velocity_shares_initial_gate_and_limits(self):
+        rows = series(range(0,70,2))
+        for early in (False,True):
+            for cap in (12.,18.):
+                state = trace(rows,"速度加重",early=early,limit=cap)
+                self.assertEqual(state[9].x,cap if early else 0.)
+                self.assertLessEqual(abs(state[6].change),cap)
+        rows[2] = replace(rows[2],center=(959,540))
+        self.assertIsNone(trace(rows,"速度加重",early=True)[3].change)
+
     def test_stationary_relative_to_camera(self):
         rows = [replace(r,flow=(3.,0.)) for r in series(range(0,115,3))]
         lengths,errors = local_errors(rows,labels(rows))
@@ -60,6 +82,7 @@ class ShadowTest(unittest.TestCase):
         lengths,errors = local_errors(rows,{r.frame:r.center for r in rows})
         self.assertEqual(lengths,[16,18])
         self.assertEqual(len(errors["等速"]),4)
+        self.assertEqual(len(errors["速度加重・初動3F・上限12"]),4)
 
     def test_no_repeated_correction_of_pending_distance(self):
         rows = series([0]*6+[9]*22,first=500)
@@ -79,6 +102,8 @@ class ShadowTest(unittest.TestCase):
         rows = series(range(37),first=77)
         truth = {k:[x+8,y] for k,(x,y) in labels(rows).items()}
         result = summary(rows,truth)
+        for name in ("加速考慮・初動3F・上限12","加速考慮・初動6F・上限18","加速考慮・初動3F・上限18"):
+            self.assertTrue(any(name+" 5px以内9/9" in line for line in result))
         self.assertIn("予測なし 5px以内0/9",result[-3])
         for line in result[-2:]:
             self.assertIn("5px以内9/9",line)

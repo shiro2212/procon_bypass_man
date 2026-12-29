@@ -4,12 +4,13 @@ Both experiments run once per 13-image window. No labels enter either
 selector. A D4 proposal is provisional until five consecutive observations
 and a new, independent detection agree. Never publish earlier positions.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import dist
 
 from follow import Seed, observe
 from geometry import align
 from observe import Observer
+from outline import proposal_center
 from selection import Detection, Selector
 
 
@@ -38,7 +39,10 @@ def _moving(window, first, candidate, boxes):
     box = align(window[0][1],candidate)
     if dist((candidate.x,candidate.y),(box.x,box.y))>.15*candidate.h:
         return ()
-    rows = _track(window,first,box)
+    center = proposal_center(window[0][1],candidate,box)
+    if center is None or dist((candidate.x,candidate.y),center)>.15*candidate.h:
+        return ()
+    rows = _track(window,first,replace(box,x=center[0],y=center[1]))
     if not rows or rows[4].center is None or rows[4].pts-rows[0].pts<.060:
         return ()
     # Require a unique repeat detection near the moving center. Missing
@@ -106,6 +110,7 @@ class Scores:
     found: int = 0
     chosen: int = 0
     chosen_confirmed: int = 0
+    chosen_complete: int = 0
     known: int = 0
     close: int = 0
 
@@ -136,6 +141,7 @@ class Scores:
             return
         self.chosen += 1
         self.chosen_confirmed += int(bool(result.moving))
+        self.chosen_complete += int(completed(result.moving))
         centers = {row.frame:row.center for row in result.moving}
         for k in (first+6,first+9,first+12):
             if truth[k] is not None:
@@ -149,7 +155,8 @@ class Scores:
                 f"移動確認の試験　冒頭の中央最寄り候補 {self.candidates}回"
                 f"　5枚確認 {self.confirmed}回　12F完走 {self.complete}回\n"
                 f"冒頭の目視中心あり {self.visible}回　付近に候補あり {self.found}回"
-                f"　最寄り候補が一意に対応 {self.chosen}回　うち5枚確認 {self.chosen_confirmed}回\n"
+                f"　最寄り候補が一意に対応 {self.chosen}回　うち5枚確認 {self.chosen_confirmed}回"
+                f"　完走 {self.chosen_complete}回\n"
                 f"一意に対応した試行の6・9・12F後、5px以内 {self.close}/{self.known}点"
                 "（確認失敗・停止も分母に含む）")
 

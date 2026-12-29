@@ -55,7 +55,8 @@ def _offset(values):
 
 
 class _Post:
-    def __init__(self,pos,patch,radius):
+    def __init__(self,pos,patch,radius,*,shade=False):
+        self.shade = shade
         self.pos,self.patch,self.radius = pos,patch,radius
         self.last = None
 
@@ -70,6 +71,8 @@ class _Post:
             tile = _tile(image,self.pos,k+self.radius)
         if tile is None:
             return None
+        if self.shade:
+            tile = np.minimum(tile,45)
         scores = cv.matchTemplate(tile,self.patch,cv.TM_CCOEFF_NORMED)
         _,peak,_,(i,j) = cv.minMaxLoc(scores)
         if not peak>=.77 or min(i,j,2*k-i,2*k-j)==0:
@@ -105,6 +108,37 @@ class Shelf:
             self.posts.append(_Post((u,v),patch,radius))
             if len(self.posts)>=3:
                 break
+
+        self.upper = None
+        self.checks = 0
+        if len(self.posts)==1:
+            # A bright foreground edge may slide across a dark support foot.
+            # Start a separate fixed template higher up the same post, below
+            # the balloon. Clip highlights in both the reference and search.
+            x,y = self.posts[0].pos
+            area = _tile(image,(x,y),2*radius)
+            high = y-round(seed.h/3)
+            if (area is not None and (area>120).mean()>.05
+                    and high-radius>seed.y+.5*seed.h):
+                patch = _tile(image,(x,high),radius)
+                if patch is not None:
+                    patch = np.minimum(patch,45)
+                    if patch.std()>=7:
+                        self.upper = _Post((x,high),patch,radius,shade=True)
+
+    def background(self,image,flow):
+        """Called after target acceptance only. Never guide search or re-arm."""
+        if self.upper is None:
+            return flow
+        step = self.upper.advance(image)
+        if (step is None or self.disagreement
+                or (flow is not None and dist(flow,step)>3)):
+            self.upper = None
+        elif flow is not None:
+            self.checks += 1
+        elif not self.posts and self.checks>=3:
+            return step
+        return flow
 
     def step(self,image,pos):
         # Compare increments within one post, never positions from two

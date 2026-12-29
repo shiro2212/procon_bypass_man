@@ -23,10 +23,19 @@ def _diamond(image,point,caution):
                        .48,shade,width,cv.LINE_AA)
 
 
-def _outline(image,box,color,confirmed):
+def _outline(image,box,color,confirmed,gap=0):
     x,y,u,v = box
     tick = min(12,max(2,min(u-x,v-y)//3))
     for shade,width in ((_INK,3),(color,1)):
+        if gap:
+            # Retain the track color, but break all four edges for optical flow.
+            for i in range(x,u,14):
+                for j in (y,v):
+                    cv.line(image,(i,j),(min(i+6,u),j),shade,width+1,cv.LINE_AA)
+            for j in range(y,v,14):
+                for i in (x,u):
+                    cv.line(image,(i,j),(i,min(j+6,v)),shade,width+1,cv.LINE_AA)
+            continue
         if confirmed:
             cv.rectangle(image,(x,y),(u,v),shade,width,cv.LINE_AA)
         for i,j,dx,dy in ((x,y,1,1),(x,v,1,-1),(u,y,-1,1),(u,v,-1,-1)):
@@ -61,9 +70,10 @@ def _motion(image,row,color,occupied):
 def _label(image,row,box,color,occupied):
     x,y,u,v = box
     name = f"#{row.id}"
-    score = f"{row.score:.0%}"
+    gap = getattr(row,"gap",0)
+    score = f"D4 +{gap}" if gap else f"{row.score:.0%}"
     length = cv.getTextSize(name,cv.FONT_HERSHEY_DUPLEX,.47,1)[0][0]+12
-    w,h = length+54,23
+    w,h = length+max(54,cv.getTextSize(score,cv.FONT_HERSHEY_DUPLEX,.45,1)[0][0]+12),23
     # Prefer the top edge. At borders or an overlap, try the opposite edge.
     options = []
     for j in (y-h-4,v+4,y-2*h-7,v+h+7):
@@ -86,7 +96,7 @@ def _label(image,row,box,color,occupied):
 
 
 def render(image,observations,*,pts,index):
-    """Use only detections present now. The original 1080p BGR image is untouched."""
+    """Draw current YOLO boxes and D4 estimates without changing the source image."""
     if not isinstance(image,np.ndarray) or image.shape!=(1080,1920,3) or image.dtype!=np.uint8:
         raise ValueError("1920×1080のBGRカラー映像が必要です。")
     bottom = TOP+HEIGHT
@@ -100,7 +110,7 @@ def render(image,observations,*,pts,index):
         box = (*_point(row.box[:2]),*_point(row.box[2:]))
         color = _COLORS[(row.id-1)%len(_COLORS)] if row.confirmed else _MUTED
         items.append((row,box,color))
-        _outline(scene,box,color,row.confirmed)
+        _outline(scene,box,color,row.confirmed,getattr(row,"gap",0))
     occupied = [box for _,box,_ in items]
     for row,_,color in items:
         if row.confirmed:
@@ -125,12 +135,13 @@ def render(image,observations,*,pts,index):
     cv.rectangle(out,(441,17),(556,48),_LINE,cv.FILLED)
     _text(out,"NO OUTPUT",453,38,_TEXT,.50)
     active = [row for row,_,_ in items if row.confirmed]
+    bridged = sum(bool(getattr(row,"gap",0)) for row,_,_ in items)
     forecasts = sum(row.prediction is not None for row in active)
     seconds,ms = divmod(round(pts*1000),1000)
     stamp = f"{seconds//60:02d}:{seconds%60:02d}.{ms:03d}"
-    for x,key,val in ((598,"VIDEO TIME",stamp),(757,"FRAME",index),
-                      (888,"DETECTIONS",len(items)),(1027,"TRACKS",len(active)),
-                      (1152,"FORECASTS",forecasts)):
+    for x,key,val in ((588,"VIDEO TIME",stamp),(747,"FRAME",index),
+                      (847,"YOLO",len(items)-bridged),(937,"D4 ONLY",bridged),
+                      (1043,"TRACKS",len(active)),(1152,"FORECASTS",forecasts)):
         cv.line(out,(x-16,15),(x-16,49),_LINE)
         _text(out,key,x,22,_MUTED,.44)
         _text(out,str(val),x,48,_TEXT,.58)
@@ -139,16 +150,18 @@ def render(image,observations,*,pts,index):
     _outline(out,(24,y-11,46,y+11),_MUTED,False)
     _symbol(out,(35,y),cv.MARKER_CROSS,11,_MUTED)
     _text(out,"Tentative",59,y+6)
-    _symbol(out,(236,y),None,6,_CENTER)
-    _text(out,"Center",255,y+6)
-    cv.line(out,(408,y+4),(436,y-4),_CENTER,1,cv.LINE_AA)
+    _symbol(out,(191,y),None,6,_CENTER)
+    _text(out,"Center",210,y+6)
+    cv.line(out,(328,y+4),(356,y-4),_CENTER,1,cv.LINE_AA)
     for i in range(5):
-        cv.circle(out,(408+7*i,y+4-i*2),1+i//2,_CENTER,cv.FILLED,cv.LINE_AA)
-    _text(out,"History",450,y+6)
-    _diamond(out,(621,y),False)
-    _text(out,"+100 ms",649,y+6)
-    _diamond(out,(822,y),True)
-    _text(out,"Caution",850,y+6)
+        cv.circle(out,(328+7*i,y+4-i*2),1+i//2,_CENTER,cv.FILLED,cv.LINE_AA)
+    _text(out,"History",370,y+6)
+    _outline(out,(484,y-11,506,y+11),_CENTER,True,gap=1)
+    _text(out,"D4 only",520,y+6)
+    _diamond(out,(660,y),False)
+    _text(out,"+100 ms",688,y+6)
+    _diamond(out,(839,y),True)
+    _text(out,"Caution",867,y+6)
     cv.line(out,(994,y-17),(994,y+17),_LINE)
-    _text(out,"# ID   /   YOLO score",1020,y+6,_MUTED,.54)
+    _text(out,"# ID   /   % or D4 +N",1020,y+6,_MUTED,.54)
     return out

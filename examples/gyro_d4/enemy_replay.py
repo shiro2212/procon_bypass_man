@@ -18,13 +18,14 @@ from enemy_view import render
 
 
 COLUMNS = ("frame","pts","id","score","x1","y1","x2","y2","x","y","confirmed",
-           "target_pts","pred_x","pred_y","caution","rel_vx","rel_vy")
+           "target_pts","pred_x","pred_y","caution","rel_vx","rel_vy","gap","source")
 
 
 def record(i,t,row):
     target = round(t+HORIZON,6) if row.prediction is not None else None
     return (i,t,row.id,row.score,*row.box,*row.center,int(row.confirmed),target,
-            *(row.prediction or (None,None)),int(row.caution),*(row.relative or (None,None)))
+            *(row.prediction or (None,None)),int(row.caution),*(row.relative or (None,None)),
+            row.gap,"d4" if row.gap else "yolo")
 
 
 def errors(values):
@@ -39,10 +40,13 @@ class Report:
     def __init__(self):
         self.counts = dict.fromkeys(("frames","duplicates","gaps","tracked_frames",
                                     "peak_simultaneous","confirmed_boxes","relative_velocity",
-                                    "forecasts","cautions"),0)
+                                    "forecasts","cautions","image_boxes","image_forecasts",
+                                    "measured_frames","measured_boxes","image_runs",
+                                    "rejoined","rejoined_boxes"),0)
         self.previous = None
         self.confirmed,self.predicted = set(),set()
         self.pending = deque()
+        self.gaps = {}
         self.forecast,self.hold = [],[]
 
     def observe(self,t,duplicate,rows):
@@ -53,22 +57,33 @@ class Report:
             counts["gaps"] += 1
         self.previous = t
         active = {r.id:r.center for r in rows if r.confirmed}
+        measured = {r.id:r.center for r in rows if r.confirmed and not r.gap}
+        counts["measured_frames"] += int(bool(measured))
+        counts["measured_boxes"] += len(measured)
+        counts["image_boxes"] += len(active)-len(measured)
         self.confirmed.update(active)
         counts["tracked_frames"] += int(bool(active))
         counts["confirmed_boxes"] += len(active)
         counts["peak_simultaneous"] = max(counts["peak_simultaneous"],len(active))
         while self.pending and self.pending[0][0]<=t+.003:
             target,identity,center,prediction = self.pending.popleft()
-            if target>=t-.003 and identity in active:
-                self.forecast.append(dist(prediction,active[identity]))
-                self.hold.append(dist(center,active[identity]))
+            # Image-only estimates cannot serve as the later reference.
+            if target>=t-.003 and identity in measured:
+                self.forecast.append(dist(prediction,measured[identity]))
+                self.hold.append(dist(center,measured[identity]))
         for r in rows:
+            counts["image_runs"] += int(r.gap==1)
+            if not r.gap and r.id in self.gaps:
+                counts["rejoined"] += 1
+                counts["rejoined_boxes"] += self.gaps[r.id]
             counts["relative_velocity"] += int(r.relative is not None)
             if r.prediction is not None:
                 self.pending.append((t+HORIZON,r.id,r.center,r.prediction))
                 self.predicted.add(r.id)
                 counts["forecasts"] += 1
+                counts["image_forecasts"] += int(bool(r.gap))
                 counts["cautions"] += int(r.caution)
+        self.gaps = {r.id:r.gap for r in rows if r.gap}
 
     def summary(self):
         return dict(self.counts,confirmed_ids=len(self.confirmed),forecast_ids=len(self.predicted),
@@ -78,7 +93,7 @@ class Report:
                                        improved=sum(a<b for a,b in zip(self.forecast,self.hold))))
 
 
-def process(frames,detector,out,*,visual=False):
+def process(frames,detector,out,*,visual=False,bridge=True):
     """Stream frames in display order, retaining one previous image for local flow."""
     tracker,report = Tracker(),Report()
     previous = None
@@ -94,6 +109,7 @@ def process(frames,detector,out,*,visual=False):
                          and np.array_equal(previous,image))
             boxes = [] if duplicate else detector(image)
             rows = tracker.update(i,t,boxes,duplicate=duplicate,
+                                  frames=(previous,image) if bridge and previous is not None else None,
                                   teammate=lambda box:teammate(image,box),
                                   background=lambda x,y,h:displacement(previous,image,x,y,h))
             report.observe(t,duplicate,rows)
@@ -111,6 +127,7 @@ def main():
     parser.add_argument("--out",type=Path,required=True,help="new output directory")
     parser.add_argument("--render",action="store_true",help="also create a silent review MP4")
     parser.add_argument("--limit",type=int,help="process only the first N frames")
+    parser.add_argument("--no-bridge",action="store_true",help="YOLO-only baseline (D4 v13)")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("出力先には新しいディレクトリ名を指定してください。")
@@ -118,7 +135,7 @@ def main():
     model = OnnxEnemy.load(args.weights)
     pts = timestamps(args.video,args.limit)
     with decoded(args.video,pts,partial=args.limit is not None) as frames:
-        result = process(frames,model,args.out,visual=args.render)
+        result = process(frames,model,args.out,visual=args.render,bridge=not args.no_bridge)
     summary = json.dumps(result,indent=2,allow_nan=False)+"\n"
     (args.out/"summary.json").write_text(summary,encoding="utf-8")
     print(summary,end="")

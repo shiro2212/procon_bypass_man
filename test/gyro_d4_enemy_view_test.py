@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -54,6 +55,28 @@ class EnemyViewTest(unittest.TestCase):
         self.assertTrue(np.all(a[TOP+360,450]==41))
         self.assertTrue(np.all(a[TOP+360,750]==41))
         self.assertFalse(np.array_equal(a[:TOP],self.draw(observation())[:TOP]))
+
+    def test_d4_only_keeps_color_and_forecast_but_dashes_the_edges(self):
+        measured = self.draw(observation())
+        estimated = self.draw(observation(gap=1,score=None))
+        for x in (600,750):
+            roi = np.s_[TOP+330:TOP+390,x-20:x+20]
+            np.testing.assert_array_equal(estimated[roi],measured[roi])
+        self.assertFalse(np.all(estimated[TOP+290,557]==41))
+        self.assertTrue(np.all(estimated[TOP+290,564]==41))
+        self.assertFalse(np.all(measured[TOP+290,564]==41))
+        np.testing.assert_array_equal(measured,self.draw(observation(gap=0)))
+
+    @patch("enemy_view._text")
+    def test_mixed_header_and_d4_gap_age(self,text):
+        self.draw(observation(id=4,gap=3,score=None),observation(id=5,prediction=None))
+        strings = [c.args[1] for c in text.call_args_list]
+        self.assertIn("#4",strings)
+        self.assertIn("D4 +3",strings)
+        self.assertIn("87%",strings)
+        i = strings.index("FRAME")
+        self.assertEqual(strings[i+2:i+10],
+                         ["YOLO","1","D4 ONLY","1","TRACKS","2","FORECASTS","1"])
 
     def test_multiple_ids_and_borders_do_not_overwrite_bars(self):
         a = self.draw(observation())

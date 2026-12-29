@@ -1,7 +1,7 @@
 """Track YOLO enemies and evaluate D4 forecasts from a local match recording."""
 import argparse
 from collections import deque
-from contextlib import nullcontext
+from contextlib import ExitStack
 import csv
 import json
 from math import dist
@@ -11,6 +11,7 @@ import cv2 as cv
 import numpy as np
 
 from camera import displacement
+from enemy_device import DeviceFilter
 from enemy_io import OnnxEnemy, decoded, movie, timestamps
 from enemy_marker import teammate
 from enemy_track import HORIZON, Tracker
@@ -93,31 +94,71 @@ class Report:
                                        improved=sum(a<b for a,b in zip(self.forecast,self.hold))))
 
 
-def process(frames,detector,out,*,visual=False,bridge=True):
-    """Stream frames in display order, retaining one previous image for local flow."""
-    tracker,report = Tracker(),Report()
+def _writer(stack,path,columns):
+    file = stack.enter_context(path.open("x",newline="",encoding="utf-8"))
+    writer = csv.writer(file)
+    writer.writerow(columns)
+    return writer
+
+
+def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=False):
+    """Use one detector pass. v15 screens v14's exact rows before drawing or scoring."""
+    if compare and not (bridge and devices):
+        raise ValueError("3版比較と単独の旧版指定は同時に使えません。")
+    selected = "v13" if not bridge else "v15" if devices else "v14"
+    versions = ("v13","v14","v15") if compare else (selected,)
+    reports = {key:Report() for key in versions}
+    tracker = Tracker()
+    baseline = Tracker() if "v13" in versions else None
+    screen = DeviceFilter()
+    blocked_ids = set()
+    blocked_boxes = blocked_forecasts = 0
     previous = None
     out = Path(out)
     out.mkdir(parents=True,exist_ok=False)
-    sink = movie(out/"replay.mp4") if visual else nullcontext()
-    with (out/"tracks.csv").open("x",newline="",encoding="utf-8") as file, sink as video:
-        writer = csv.writer(file)
-        writer.writerow(COLUMNS)
+    with ExitStack() as stack:
+        writers = {}
+        for key in versions:
+            filename = key+"-tracks.csv" if compare else "tracks.csv"
+            writers[key] = _writer(stack,out/filename,COLUMNS)
+        if selected=="v15":
+            audit = _writer(stack,out/"device-vetoes.csv",
+                            ("frame","pts","id","source","confirmed","had_forecast"))
+        video = stack.enter_context(movie(out/"replay.mp4")) if visual else None
         for i,t,image in frames:
             duplicate = (previous is not None
                          and np.array_equal(previous[::64,::64],image[::64,::64])
                          and np.array_equal(previous,image))
-            boxes = [] if duplicate else detector(image)
-            rows = tracker.update(i,t,boxes,duplicate=duplicate,
-                                  frames=(previous,image) if bridge and previous is not None else None,
-                                  teammate=lambda box:teammate(image,box),
-                                  background=lambda x,y,h:displacement(previous,image,x,y,h))
-            report.observe(t,duplicate,rows)
-            writer.writerows(record(i,t,r) for r in rows)
+            boxes = [] if duplicate else list(detector(image))
+            args = dict(duplicate=duplicate,teammate=lambda box:teammate(image,box),
+                        background=lambda x,y,h:displacement(previous,image,x,y,h))
+            current = {}
+            if baseline is not None:
+                current["v13"] = baseline.update(i,t,boxes,**args)
+            if bridge:
+                pair = (previous,image) if previous is not None else None
+                current["v14"] = tracker.update(i,t,boxes,frames=pair,**args)
+            if selected=="v15":
+                current["v15"],rejected = screen.update(image,current["v14"])
+                for row in rejected:
+                    blocked_ids.add(row.id)
+                    blocked_boxes += int(row.confirmed)
+                    blocked_forecasts += int(row.prediction is not None)
+                    audit.writerow((i,t,row.id,"d4" if row.gap else "yolo",
+                                    int(row.confirmed),int(row.prediction is not None)))
+            for key,report in reports.items():
+                report.observe(t,duplicate,current[key])
+                writers[key].writerows(record(i,t,r) for r in current[key])
             if visual:
-                video.write(render(image,rows,pts=t,index=i).tobytes())
+                video.write(render(image,current[selected],pts=t,index=i).tobytes())
             previous = image
-    return dict(report.summary(),teammate_vetoes=tracker.vetoed)
+    results = {key:dict(report.summary(),teammate_vetoes=(
+                   baseline if key=="v13" else tracker).vetoed)
+               for key,report in reports.items()}
+    if selected=="v15":
+        results["v15"]["device_vetoes"] = dict(ids=len(blocked_ids),
+            confirmed_boxes=blocked_boxes,forecasts=blocked_forecasts)
+    return results if compare else results[selected]
 
 
 def main():
@@ -127,7 +168,10 @@ def main():
     parser.add_argument("--out",type=Path,required=True,help="new output directory")
     parser.add_argument("--render",action="store_true",help="also create a silent review MP4")
     parser.add_argument("--limit",type=int,help="process only the first N frames")
-    parser.add_argument("--no-bridge",action="store_true",help="YOLO-only baseline (D4 v13)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--no-bridge",action="store_true",help="YOLO-only baseline (D4 v13)")
+    mode.add_argument("--no-device-filter",action="store_true",help="D4 v14 including image bridge")
+    mode.add_argument("--compare",action="store_true",help="compare v13, v14 and v15 in one pass")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("出力先には新しいディレクトリ名を指定してください。")
@@ -135,7 +179,8 @@ def main():
     model = OnnxEnemy.load(args.weights)
     pts = timestamps(args.video,args.limit)
     with decoded(args.video,pts,partial=args.limit is not None) as frames:
-        result = process(frames,model,args.out,visual=args.render,bridge=not args.no_bridge)
+        result = process(frames,model,args.out,visual=args.render,bridge=not args.no_bridge,
+                         devices=not args.no_device_filter,compare=args.compare)
     summary = json.dumps(result,indent=2,allow_nan=False)+"\n"
     (args.out/"summary.json").write_text(summary,encoding="utf-8")
     print(summary,end="")

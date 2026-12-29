@@ -4,6 +4,7 @@ from math import hypot
 import cv2 as cv
 import numpy as np
 
+from enemy_track import GRID_FIRST_ID
 from preview_view import (WIDTH, HEIGHT, TOP, _point, _symbol, _INK, _LINE, _TEXT,
                           _MUTED, _CENTER, _FUTURE, _MOTION, _WARNING)
 
@@ -75,6 +76,8 @@ def _label(image,row,box,color,occupied):
     gap = getattr(row,"gap",0)
     score = f"D4 +{gap}" if gap else f"{row.score:.0%}"
     if grid:
+        if getattr(row,"grid_followed",False):
+            name = f"G{GRID_FIRST_ID-row.id+1}"
         score = "GRID "+score
     elif crop:
         score = "ZOOM "+score

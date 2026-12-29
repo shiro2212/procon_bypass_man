@@ -9,7 +9,7 @@ import numpy as np
 from enemy_crop import _backtrack
 from enemy_device import signature
 from enemy_marker import teammate
-from enemy_track import Detection, Observation, candidates, iou, near
+from enemy_track import GRID_FIRST_ID, Detection, Observation, candidates, iou, near
 from enemy_weak import _teams, _hue_distance
 
 
@@ -88,7 +88,7 @@ class GridSearch:
         self.last = self.focus = self.older = None
         self.history = deque(maxlen=5)
         self.previous_tiles = {}
-        self.next_id = -3_000_000_000
+        self.next_id = GRID_FIRST_ID
         self.frames = self.calls = self.back_checks = self.count = 0
 
     def summary(self):

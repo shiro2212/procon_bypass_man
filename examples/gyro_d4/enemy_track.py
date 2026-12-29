@@ -8,6 +8,9 @@ from forecast import WINDOW, damped
 from forecast_check import ForecastCheck, HORIZON
 
 
+GRID_FIRST_ID = -3_000_000_000
+
+
 @dataclass(frozen=True)
 class Detection:
     box: tuple
@@ -39,6 +42,7 @@ class Observation:
     scale_checked: bool = False
     crop_checked: bool = False
     grid_checked: bool = False
+    grid_followed: bool = False
 
 
 def iou(a,b):

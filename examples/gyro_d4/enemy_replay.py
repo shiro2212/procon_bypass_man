@@ -20,6 +20,7 @@ from enemy_view import render
 from enemy_weak import WeakStarts
 from enemy_scale import ScaleCheck
 from enemy_crop import CropCheck
+from enemy_grid import GridSearch
 
 
 COLUMNS = ("frame","pts","id","score","x1","y1","x2","y2","x","y","confirmed",
@@ -33,6 +34,8 @@ def record(i,t,row):
         source = "yolo-pair"
     if row.crop_checked:
         source = "yolo-crop+d4"
+    if row.grid_checked:
+        source = "yolo-grid+d4"
     return (i,t,row.id,row.score,*row.box,*row.center,int(row.confirmed),target,
             *(row.prediction or (None,None)),int(row.caution),*(row.relative or (None,None)),
             row.gap,source)
@@ -112,8 +115,10 @@ def _writer(stack,path,columns):
 
 def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=False,
             weak=False,compare_weak=False,secondary=None,compare_scale=False,
-            cropper=None,compare_crop=False):
+            cropper=None,compare_crop=False,grid=False,compare_grid=False):
     """Keep the original primary results separate from optional cross-checks."""
+    if (grid or compare_grid) and (cropper is None or compare_crop or (grid and compare_grid)):
+        raise ValueError("第19版には部分拡大モデルと単一のモード指定が必要です。")
     if compare_crop and cropper is None:
         raise ValueError("第18版の比較には部分拡大用モデルが必要です。")
     if cropper is not None and (secondary is None or compare_scale
@@ -142,9 +147,13 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
     if crop:
         selected = "v18"
         versions = ("v17","v18") if compare_crop else ("v18",)
-    multiple = compare or compare_weak or compare_scale or compare_crop
+    search = GridSearch() if grid or compare_grid else None
+    if search:
+        selected = "v19"
+        versions = ("v18","v19") if compare_grid else ("v19",)
+    multiple = compare or compare_weak or compare_scale or compare_crop or compare_grid
     reports = {key:Report() for key in versions}
-    extra = WeakStarts() if selected in ("v16","v17","v18") else None
+    extra = WeakStarts() if selected in ("v16","v17","v18","v19") else None
     rescued = promoted = 0
     tracker = Tracker()
     baseline = Tracker() if "v13" in versions else None
@@ -159,7 +168,7 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
         for key in versions:
             filename = key+"-tracks.csv" if multiple else "tracks.csv"
             writers[key] = _writer(stack,out/filename,COLUMNS)
-        if selected in ("v15","v16","v17","v18"):
+        if selected in ("v15","v16","v17","v18","v19"):
             audit = _writer(stack,out/"device-vetoes.csv",
                             ("frame","pts","id","source","confirmed","had_forecast"))
         if extra:
@@ -173,6 +182,11 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
                 ("frame","pts","id","left","top","width","height","seed_age","support_frames",
                  "seed_score","crop_score","seed_iou","correlation","previous_iou",
                  "motion_px","upper_body"))
+        if search:
+            scans = _writer(stack,out/"grid-checks.csv",
+                ("frame","pts","id","left","top","width","height","revisit_age",
+                 "score","previous_score","previous_iou","correlation","older_correlation",
+                 "motion_px"))
         video = stack.enter_context(movie(out/"replay.mp4")) if visual else None
         for i,t,image in frames:
             duplicate = (previous is not None
@@ -187,7 +201,7 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
             if bridge:
                 pair = (previous,image) if previous is not None else None
                 current["v14"] = tracker.update(i,t,boxes,frames=pair,**args)
-            if selected in ("v15","v16","v17","v18"):
+            if selected in ("v15","v16","v17","v18","v19"):
                 current["v15"],rejected = screen.update(image,current["v14"])
                 for row in rejected:
                     blocked_ids.add(row.id)
@@ -214,6 +228,11 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
                                                    rejected,cropper,duplicate=duplicate)
                 for entry in added:
                     crops.writerow((i,t,*entry))
+            if search:
+                current["v19"],added = search.update(i,t,previous,image,boxes,current["v18"],
+                                                     rejected,cropper,duplicate=duplicate)
+                for entry in added:
+                    scans.writerow((i,t,*entry))
             for key,report in reports.items():
                 report.observe(t,duplicate,current[key])
                 writers[key].writerows(record(i,t,r) for r in current[key])
@@ -223,20 +242,24 @@ def process(frames,detector,out,*,visual=False,bridge=True,devices=True,compare=
     results = {key:dict(report.summary(),teammate_vetoes=(
                    baseline if key=="v13" else tracker).vetoed)
                for key,report in reports.items()}
-    for version in ("v15","v16","v17","v18"):
+    for version in ("v15","v16","v17","v18","v19"):
         if version in results:
             results[version]["device_vetoes"] = dict(ids=len(blocked_ids),
                 confirmed_boxes=blocked_boxes,forecasts=blocked_forecasts)
-    for version in ("v16","v17","v18"):
+    for version in ("v16","v17","v18","v19"):
         if version in results:
             results[version]["weak_starts"] = dict(confirmed_boxes=rescued,
                 early_boxes=promoted,new_boxes=rescued-promoted)
     if scale:
-        for version in ("v17","v18"):
+        for version in ("v17","v18","v19"):
             if version in results:
                 results[version]["scale_checks"] = scale.summary()
     if crop:
-        results["v18"]["crop_checks"] = crop.summary()
+        for version in ("v18","v19"):
+            if version in results:
+                results[version]["crop_checks"] = crop.summary()
+    if search:
+        results["v19"]["grid_checks"] = search.summary()
     return results if multiple else results[selected]
 
 
@@ -260,11 +283,15 @@ def main():
                       help="v18 only, with the v17 secondary and a 320 crop model")
     mode.add_argument("--compare-crop",type=Path,nargs=2,metavar=("SECOND_ONNX","CROP_ONNX"),
                       help="compare v17 and v18 with the same secondary model")
+    mode.add_argument("--grid-weights",type=Path,nargs=2,metavar=("SECOND_ONNX","CROP_ONNX"),
+                      help="v19 only, with candidate-independent search across the play area")
+    mode.add_argument("--compare-grid",type=Path,nargs=2,metavar=("SECOND_ONNX","CROP_ONNX"),
+                      help="compare v18 and v19 with the same three models")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("出力先には新しいディレクトリ名を指定してください。")
     cv.setNumThreads(2)
-    pair = args.crop_weights or args.compare_crop
+    pair = args.crop_weights or args.compare_crop or args.grid_weights or args.compare_grid
     second = pair[0] if pair else args.second_weights or args.compare_scale
     if second and filecmp.cmp(local_file(args.weights,{".onnx"}),
                                local_file(second,{".onnx"}),shallow=False):
@@ -282,7 +309,8 @@ def main():
                          devices=not args.no_device_filter,compare=args.compare,
                          weak=args.weak_start,compare_weak=args.compare_weak,
                          secondary=secondary,compare_scale=args.compare_scale is not None,
-                         cropper=cropper,compare_crop=args.compare_crop is not None)
+                         cropper=cropper,compare_crop=args.compare_crop is not None,
+                         grid=args.grid_weights is not None,compare_grid=args.compare_grid is not None)
     summary = json.dumps(result,indent=2,allow_nan=False)+"\n"
     (args.out/"summary.json").write_text(summary,encoding="utf-8")
     print(summary,end="")

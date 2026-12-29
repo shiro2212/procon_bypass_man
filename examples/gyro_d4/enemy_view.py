@@ -69,11 +69,14 @@ def _motion(image,row,color,occupied):
 
 def _label(image,row,box,color,occupied):
     x,y,u,v = box
-    crop = getattr(row,"crop_checked",False)
+    grid = getattr(row,"grid_checked",False)
+    crop = grid or getattr(row,"crop_checked",False)
     name = "NEW" if row.id<0 and (crop or getattr(row,"scale_checked",False)) else f"#{row.id}"
     gap = getattr(row,"gap",0)
     score = f"D4 +{gap}" if gap else f"{row.score:.0%}"
-    if crop:
+    if grid:
+        score = "GRID "+score
+    elif crop:
         score = "ZOOM "+score
     elif getattr(row,"scale_checked",False):
         score = "PAIR "+score

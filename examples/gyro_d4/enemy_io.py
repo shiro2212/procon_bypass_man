@@ -71,7 +71,7 @@ class OnnxEnemy:
         x,y,w,h = region
         if (image.shape!=(1080,1920,3) or image.dtype!=np.uint8 or self.side!=320
                 or not all(isinstance(v,int) for v in region)
-                or w!=h or w not in (640,768) or not (0<=x<=1920-w and 0<=y<=1080-h)):
+                or w!=h or w not in (576,640,768) or not (0<=x<=1920-w and 0<=y<=1080-h)):
             raise ValueError("320入力の補助モデルと画面内の正方形領域が必要です。")
         patch = cv.resize(image[y:y+h,x:x+w],(320,320),interpolation=cv.INTER_LINEAR)
         blob = cv.dnn.blobFromImage(patch,1./255,swapRB=True)

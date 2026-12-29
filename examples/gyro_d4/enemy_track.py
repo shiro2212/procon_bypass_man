@@ -38,6 +38,7 @@ class Observation:
     weak: bool = False
     scale_checked: bool = False
     crop_checked: bool = False
+    grid_checked: bool = False
 
 
 def iou(a,b):

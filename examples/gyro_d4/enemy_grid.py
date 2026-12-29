@@ -99,15 +99,42 @@ class GridSearch:
         self.calls += 1
         return candidates(detector.crop(image,rect),.025)
 
-    def _evidence(self,index,image,previous,detector,tiles,occupied,teams):
-        rect = tile_at(index)
-        active = [rect]
+    def _revisits(self,index):
         if self.focus:
             start,point = self.focus
             if index-start<=4:
-                active.extend(r for r in TILES if r!=rect and r[0]+24<point[0]<r[0]+r[2]-24)
-            else:
-                self.focus = None
+                return [r for r in TILES if r[0]+24<point[0]<r[0]+r[2]-24]
+            self.focus = None
+        return []
+
+    def _regions(self,index,image,teams):
+        rect = tile_at(index)
+        return rect,[rect]+[r for r in self._revisits(index) if r!=rect]
+
+    def _remember(self,index,rect,tiles,open_space):
+        fresh = [d for d in tiles[rect] if d.score>=.05 and _inside(d,rect)
+                 and _small(d) and open_space(d)]
+        if fresh:
+            self.focus = index,max(fresh,key=lambda d:d.score).center
+
+    def _in_range(self,item,old_focus):
+        return dist(item.center,old_focus[1])<=120
+
+    def _age(self,index,rect,r,item,old_focus):
+        return index-old_focus[0] if r!=rect else 0
+
+    def _prior(self,index,previous,detector,rect,old):
+        if rect not in self.previous_tiles:
+            self.previous_tiles[rect] = self._scan(detector,previous,index-1,rect)
+            self.back_checks += 1
+        # Several tiles in one frame may see the same player.
+        # Only a distinct earlier frame can confirm the candidate.
+        prior = candidates([z for rr,zs in self.previous_tiles.items() for z in zs
+                            if _inside(z,rr)],.025)
+        return [d for d in prior if iou(old.box,d.box)>=.32]
+
+    def _evidence(self,index,image,previous,detector,tiles,occupied,teams):
+        rect,active = self._regions(index,image,teams)
         for r in active:
             tiles[r] = self._scan(detector,image,index,r)
 
@@ -116,11 +143,8 @@ class GridSearch:
                     and not any(dist(item.center,d.center)<100
                                 for boxes in self.history for d in boxes))
 
-        fresh = [d for d in tiles[rect] if d.score>=.05 and _inside(d,rect)
-                 and _small(d) and open_space(d)]
         old_focus = self.focus
-        if fresh:
-            self.focus = index,max(fresh,key=lambda d:d.score).center
+        self._remember(index,rect,tiles,open_space)
         if self.older is None:
             return []
         proposed = []
@@ -129,7 +153,7 @@ class GridSearch:
                 if (item.score<.03 or not _small(item) or not _inside(item,r)
                         or not open_space(item)):
                     continue
-                if r!=rect and dist(item.center,old_focus[1])>120:
+                if r!=rect and not self._in_range(item,old_focus):
                     continue
                 if (teammate(image,item.box) or signature(image,item.box) is not None):
                     continue
@@ -140,21 +164,16 @@ class GridSearch:
                 earlier = _backtrack(previous,self.older,old,[])
                 if not earlier or earlier[0]<.62:
                     continue
-                if r not in self.previous_tiles:
-                    self.previous_tiles[r] = self._scan(detector,previous,index-1,r)
-                    self.back_checks += 1
-                # Several tiles in one frame may see the same player.
-                # Only a distinct earlier frame can confirm the candidate.
-                prior = candidates([z for rr,zs in self.previous_tiles.items() for z in zs
-                                    if _inside(z,rr)],.025)
-                choices = [d for d in prior if iou(old.box,d.box)>=.32]
+                choices = self._prior(index,previous,detector,r,old)
                 if len(choices)!=1:
                     continue
                 d = choices[0]
-                age = index-old_focus[0] if r!=rect else 0
+                age = self._age(index,rect,r,item,old_focus)
                 proposed.append(_Evidence(item,r,d,match[0],earlier[0],iou(old.box,d.box),
                                           match[2],_colors(image,item,teams),old.box,age))
         return proposed
+
+    _valid = staticmethod(_accept)
 
     def update(self,index,t,previous,image,detections,kept,rejected,detector,*,duplicate=False):
         if (self.last is None or previous is None or index!=self.last[0]+1 or duplicate
@@ -178,7 +197,7 @@ class GridSearch:
         evidence = self._evidence(index,image,previous,detector,tiles,occupied,teams)
         self.previous_tiles = tiles
         self.older = previous if len(self.history)>=2 else None
-        valid = [e for e in evidence if _accept(e)]
+        valid = [e for e in evidence if self._valid(e)]
         best = candidates([e.item for e in valid],.03)
         added,audit = [],[]
         for item in best:

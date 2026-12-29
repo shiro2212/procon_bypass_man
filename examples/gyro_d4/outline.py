@@ -4,7 +4,7 @@ from math import dist
 import cv2 as cv
 import numpy as np
 
-from appearance import _components
+from appearance import _components, _stripe_stack
 from cover import features
 from near_pose import extent
 from scale_track import band_span
@@ -32,6 +32,16 @@ def initial_height(image,click):
                 and mask[round(.25*h):round(.65*h),round(.3*w):round(.7*w)].mean()>.95)
         if back or _striped(image,component) or band_span(image,click,h,core=True):
             return h,False
+    elif h>=120 and abs(offset)<=.03*h:
+        # A side view can have less yellow fill. Verify a unique four-bar
+        # profile and both endpoints independently before trusting its size.
+        side = _stripe_stack(image,click,h)
+        span = band_span(image,click,h,core=True)
+        ends = extent(image,click,h)
+        if (side is not None and dist(click,side[0])<=5 and abs(side[1]-h)<=.05*h
+                and span is not None and abs(span*3.05-h)<=.05*h
+                and ends is not None and abs(ends[1]-h)<=.05*h):
+            return h,False
     elif offset>.05*h:
         # The clicked midpoint and component apex give an inclusive height.
         # Independently require the feet beyond the torso and four native bars.
@@ -46,7 +56,7 @@ def initial_height(image,click):
                 # A thin tip can disappear in the row-width measurement.
                 # Include it only if both size measurements agree.
                 inclusive = 2*half+1
-                if full<inclusive<=min(330,1.04*full):
+                if full<inclusive<=min(330,1.04*full,1.04*3.05*span):
                     full = inclusive
                 return full,True
     raise ValueError("選択対象の全高を確認できません。")

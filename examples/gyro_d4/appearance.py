@@ -88,7 +88,7 @@ def _body(component,previous,image,template):
     return (x,y+(v-4)*scale),h,u-12
 
 
-def _stripe_stack(image,anchor,height,previous=None):
+def _stripe_stack(image,anchor,height,previous=None,*,allow_offset=True):
     """Resolve one side-on view using four bars, the crown and the base.
 
     The first/last stripe gap spans roughly a third of the visible height.
@@ -126,8 +126,6 @@ def _stripe_stack(image,anchor,height,previous=None):
     x,y,h,tilt,width = groups[0]
     if min(top+y,1079-top-y)<.54*h:
         return
-    if previous is None and abs(tilt)<.05*h:
-        return
     if previous is not None:
         # Compare pose and stripe width in the current scale. Expansion
         # itself must not look like a sudden rotation or another target.
@@ -155,6 +153,12 @@ def _stripe_stack(image,anchor,height,previous=None):
         tx = .55*crown+.45*base
     else:
         tx = base-.6*tilt
+    if previous is None and abs(tilt)<.05*h:
+        # A turning balloon may have upright bars displaced from its axis.
+        # Require independent support from the crown and base at the click.
+        if (not allow_offset or crown is None or abs(crown-base)>.065*h or abs(tx-x)<.05*h
+                or abs(tx-rx)>.035*h or abs(y-ry)>.025*h):
+            return
     if (abs(tx-guess)>.06*h or abs(tx-x)>.2*h or
             abs(tx-rx)>26 or min(left+tx,1919-left-tx)<.38*h):
         return
@@ -191,7 +195,9 @@ class Target:
         self.previous_shift = None
         self.side = None
         if seed.h>=120:
-            found = _stripe_stack(image,(seed.x,seed.y),seed.h)
+            # A gap below a frontal torso can displace its stripe axis.
+            # On such a click require actual tilt to enter the side view.
+            found = _stripe_stack(image,(seed.x,seed.y),seed.h,allow_offset=not measured_split)
             if found and dist(found[0],(seed.x,seed.y))<=6:
                 self.side = found[2]
         if not self.ref.valid or self.ref.locate(normalized,base.x,base.y) is None:
@@ -291,15 +297,30 @@ class Target:
         a = np.array([[scale,0,x-200*scale],[0,scale,y-200*scale]])
         tile = cv.warpAffine(image,a,(400,400),flags=cv.INTER_LINEAR|cv.WARP_INVERSE_MAP)
         match = self.ref.locate(tile)
+        steady = (body is not None and previous_shift is not None
+                  and abs(body[2]-previous_shift)<=3)
         if match is None:
             # Both the current frame and its predecessor must independently
             # agree with the original bands and show a continuous rotation.
-            if (body is None or previous_shift is None or abs(body[2]-previous_shift)>3
-                    or dist(body[0],anchor)>32):
+            if not steady or dist(body[0],anchor)>32:
                 return None
             self.height,self.previous_shift = body[1:]
+            # A leaning apex and the bounding box can straddle the axis.
+            # Only combine the two when the stripe displacement agrees.
+            bx,by = body[0]
+            if (body[1]==h and abs(x-bx)>.04*h and abs(x-bx-body[2]*scale)<=.035*h
+                    and dist(((x+bx)/2,by),anchor)<=32):
+                return (x+bx)/2,by
             return body[0]
         dx,dy = (match[0]-960)*scale,(match[1]-540)*scale
+        if steady and body[1]==h:
+            # An asymmetric fin can move the box without moving the torso.
+            # Trust the original template only when the apex agrees.
+            center = x+dx,y+dy*.5
+            if (abs(dx)<=.08*h and abs(dy)<=.05*h and dist(center,anchor)<=32
+                    and dist(center,body[0])<=.06*h):
+                self.height,self.previous_shift = body[1:]
+                return center
         if np.hypot(dx,dy)>min(10,.13*h):
             return None
         self.height = h

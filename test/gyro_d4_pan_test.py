@@ -8,8 +8,9 @@ import cv2 as cv
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d4"))
+from appearance import Target
 from follow import Seed, observe
-from pan import near_step, pan_step
+from pan import near_step, pan_step, shelf_step
 from shelf import Shelf
 
 
@@ -92,6 +93,72 @@ class PanTest(unittest.TestCase):
         self.assertIsNone(near_step(before,frame(413,507),p,120,steps))
         self.assertIsNone(near_step(before,frame(500),p,120,steps))
         self.assertIsNone(near_step(before,frame(419),(0,0),120,steps))
+
+    @patch("follow.displacement",return_value=None)
+    def test_disagreeing_posts_need_independent_motion_without_speed(self,_):
+        def run(offset,other=None,missing=False,near=False):
+            def frames():
+                for k,x in enumerate(self.path):
+                    image = scene(x,marker=not (missing and k==5),
+                                  other=other if k==5 else None)
+                    # Either post can lag during the same fast step.
+                    image[410:455,x-5:x+5] = 70
+                    delta = offset if k>=5 else 0
+                    for post in (x+(delta if near else 0),x+180+(0 if near else delta)):
+                        image[410:455,post-5:post+5] = 12
+                    yield k/60,image
+            return list(observe(frames(),0,self.seed))
+
+        rows = run(-10)
+        self.assertTrue(rows[4].shelf)
+        self.assertAlmostEqual(rows[5].center[0],self.path[5],delta=2)
+        self.assertFalse(rows[5].shelf)
+        self.assertIsNone(rows[5].flow)
+        self.assertIsNone(rows[5].relative)
+        self.assertIsNone(rows[5].velocity)
+        self.assertTrue(rows[6].shelf)
+        for rows in (run(-14),run(-10,other=818),run(-10,missing=True),
+                     run(-10,other=818,missing=True),run(-10,other=818,near=True)):
+            self.assertIsNotNone(rows[4].center)
+            self.assertTrue(all(r.center is None for r in rows[5:]))
+
+    @patch("follow.displacement",return_value=None)
+    def test_shelf_body_requires_original_stripes_and_recent_motion(self,_):
+        # Force a miss only on the ordinary appearance path. The auxiliary
+        # check must still use the actual pixels and the original reference.
+        locate = Target.locate
+        def run(dx,post=True,striped=True,other=None):
+            frames = [scene(760+dx*k,post=post and k==0,other=other if k==5 else None)
+                      for k in range(8)]
+            if not striped:
+                for k,im in enumerate(frames):
+                    x = 760+dx*k
+                    im[346:353,x-11:x+12] = (12,183,198)
+            def ordinary(target,image,anchor):
+                return None if image is frames[5] else locate(target,image,anchor)
+            with patch.object(Target,"locate",ordinary):
+                return list(observe(((k/60,im) for k,im in enumerate(frames)),0,self.seed))
+
+        rows = run(10)
+        self.assertAlmostEqual(rows[5].center[0],810,delta=2)
+        self.assertFalse(rows[5].shelf)
+        self.assertIsNone(rows[5].flow)
+        self.assertIsNone(rows[5].relative)
+        self.assertIsNone(rows[5].velocity)
+        for rows in (run(3),run(10,post=False),run(10,striped=False),
+                     run(20,other=810)):
+            self.assertIsNotNone(rows[4].center)
+            self.assertTrue(all(r.center is None for r in rows[5:]))
+
+    def test_short_body_step_rejects_weak_or_conflicting_motion(self):
+        before = scene(760)
+        after = scene(770)
+        prior = [(10,0)]*3
+        self.assertEqual(shelf_step(before,after,(760,360),80,prior),(10,0))
+        for image,steps in ((after,prior[:2]),(after,[(2,0)]*3),
+                            (scene(751),prior),(scene(784),prior),
+                            (scene(770,marker=False),prior)):
+            self.assertIsNone(shelf_step(before,image,(760,360),80,steps))
 
 
 if __name__=="__main__":

@@ -72,13 +72,21 @@ def extent(image,center,height):
         return
     start = max(0,y-v)
     b,g,r = image[start:y+v+1,x-w:x+w+1].astype(np.int16).transpose(2,0,1)
-    crown = (np.minimum(g,r)-b>24)&(g>60)
+    chroma = np.minimum(g,r)-b
+    crown = (chroma>24)&(g>60)
     # The feet under the body can be tinted by reflections from the floor.
     feet = (r>85)&(g>52)&(r>b+8)
     # Reject isolated rows of floor or background color.
     upper = crown.sum(axis=1)>.04*height
     lower = feet.sum(axis=1)>.04*height
     tops = np.flatnonzero(upper[:-1]&upper[1:])
+    # Keep faint anti-aliased tips only if the next few rows contain
+    # a saturated crown. A distant yellowish mark is not part of the head.
+    strong = ((chroma>40)&(g>60)).sum(axis=1)>.04*height
+    core = np.flatnonzero(strong[:-1]&strong[1:])
+    if not len(core):
+        return
+    tops = tops[tops>=core[0]-round(.02*height)]
     bottoms = np.flatnonzero(lower[:-1]&lower[1:])+1
     if not len(tops) or not len(bottoms):
         return
@@ -108,7 +116,15 @@ def refine_axis(image,center,h):
 
     crown = midpoint((r>100)&(g>85)&(r+g-2*b>10),-.46,-.37,.1,.38)
     base = midpoint((r>85)&(g>52)&(r+g-2*b>-8),.22,.33,.38,.64)
-    if crown is not None and base is not None and np.ptp([center[0],crown,base])<.04*h:
+    if base is None:
+        return center
+    if crown is None:
+        # A warm background can merge with the crown. With a distinct
+        # high-chroma tip, favor the midline between that tip and the base.
+        tip = midpoint((np.minimum(g,r)-b>40)&(g>60),-.46,-.37,.1,.38)
+        if tip is not None and np.ptp([center[0],tip,base])<.06*h:
+            return .25*center[0]+.375*(tip+base),center[1]
+    elif np.ptp([center[0],crown,base])<.04*h:
         return .5*center[0]+.25*(crown+base),center[1]
     return center
 
@@ -136,6 +152,12 @@ def locate(image,anchor,original,height,proposal=None,split=False,*,measured=Fal
     current = patch[:,:,0]>.25
     foot = np.s_[70:81,19:42]
     overlap = np.sum(old&current)/max(1,np.sum(old|current))
+    if measured and split and overlap<.60 and np.sum(old&current)>=.80*np.sum(old):
+        # Keep the supported silhouette, excluding low-chroma spill beyond
+        # a small halo around the reference. Never restore missing pixels.
+        halo = cv.dilate(old.astype(np.uint8),np.ones((7,7),np.uint8))
+        clean = current & ((halo!=0)|(patch[:,:,0]>.35))
+        overlap = np.sum(old&clean)/max(1,np.sum(old|clean))
     if overlap<.60 or current[:18,19:42].mean()<.45:
         return
     # A thin foot must still cover half its original area. Require
@@ -149,7 +171,10 @@ def locate(image,anchor,original,height,proposal=None,split=False,*,measured=Fal
     pale = (bgr[12:71,:,1]>146)&(bgr[12:71,:,0]>96)
     if max(pale[:,:10].mean(),pale[:,-10:].mean())>.25:
         return
-    for part in (np.s_[6:76,:27],np.s_[6:76,-27:]):
+    # Reduce background at the sides of a measured split profile. Use
+    # the same lateral limits as the search, retaining full cut checks.
+    inset = 4 if split and measured else 0
+    for part in (np.s_[6:76,inset:27],np.s_[6:76,-27:patch.shape[1]-inset]):
         if cv.matchTemplate(patch[part],original[part],cv.TM_CCOEFF_NORMED)[0,0]<.35:
             return
     if split:

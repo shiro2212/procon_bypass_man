@@ -11,7 +11,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d4"))
 from appearance import Target
 from follow import Seed, observe
-from near_pose import extent, _search
+from near_pose import extent, refine_axis, _search
 from outline import initial_height
 from replay_score import start_sweep, summary
 from scale_track import band_span
@@ -114,6 +114,14 @@ class AutoHeightTest(unittest.TestCase):
             self.assertIsNone(target.locate(scene("split",166,990,540),self.pos))
             refine.assert_called_once()
         self.assertEqual(before,(target.height,tuple(target.scale.recent)))
+
+    def test_tip_cannot_extend_height_past_the_stripe_estimate(self):
+        image = scene("split",200,*self.pos)
+        # A thin extension of the component is too narrow to define the
+        # crown and too far above the independently measured stripe stack.
+        image[437:441,959:962] = (22,186,202)
+        with patch("outline.band_span",return_value=65):
+            self.assertEqual(initial_height(image,self.pos),(201,True))
 
     def test_one_stripe_shift_does_not_hide_a_real_competitor(self):
         image = scene("split",160,*self.pos)
@@ -219,6 +227,36 @@ class ScaleTest(unittest.TestCase):
             image = scene("split",200,960,y)
             self.assertIsNotNone(extent(image,(960,y),200))
         self.assertIsNone(extent(scene("split",200,960,94),(960,94),200))
+
+    def test_weak_background_above_the_crown_is_not_a_size_jump(self):
+        pos = (960,540)
+        image = scene("split",200,*pos)
+        target = Target(image,Seed(*pos,201),measured_split=True)
+        # Two or more consecutive rows can still be a distant warm mark.
+        image[421:427,925:995] = (90,118,126)
+        self.assertEqual(extent(image,pos,200),((960,540.),201))
+        self.assertLess(dist(target.locate(image,pos),pos),1.)
+        self.assertEqual(target.height,201)
+        image[:480] = (90,118,126)
+        self.assertIsNone(extent(image,pos,200))
+
+    def test_warm_wall_requires_a_distinct_tip_and_a_visible_base(self):
+        image = scene("split",200,960,540)
+        sky = image[:480]
+        sky[sky[:,:,1]==42] = (92,112,128)
+        point = (967,540)
+        self.assertLess(dist(refine_axis(image,point,200),(960,540)),2.)
+        self.assertEqual(refine_axis(image,(980,540),200),(980,540))
+        image[580:] = 42
+        self.assertEqual(refine_axis(image,point,200),point)
+
+    def test_weak_background_does_not_restore_a_missing_flank(self):
+        pos = (960,540)
+        image = scene("split",200,*pos)
+        target = Target(image,Seed(*pos,201),measured_split=True)
+        image[444:590,883:933] = (82,112,124)
+        self.assertIsNone(target.locate(image,pos))
+        self.assertEqual(len(target.scale.recent),1)
 
     def test_split_refusal_does_not_commit_new_scale(self):
         pos = (960,540)

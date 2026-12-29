@@ -9,8 +9,9 @@ import cv2 as cv
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d4"))
-from appearance import Target
+from appearance import Target, _stripe_stack
 from follow import Seed
+from outline import initial_height
 
 
 def marker(x=960, shift=0, bands=4, gap=False, feet=True):
@@ -39,6 +40,24 @@ class TiltedTest(unittest.TestCase):
         cv.setNumThreads(2)
         self.ref = Target(tilted(),Seed(960,540,160))
         self.assertIsNotNone(self.ref.side)
+
+    def test_offset_upright_bars_require_both_ends_and_a_unique_axis(self):
+        def upright(shift):
+            image = np.zeros((1080,1920,3),np.uint8)
+            cv.ellipse(image,(960,540),(35,80),0,0,360,(22,186,202),-1)
+            for n in range(4):
+                cv.ellipse(image,(960+shift,509+17*n),(21,5),0,0,360,(72,30,42),-1)
+            return image
+        pos = (960,540)
+        side = upright(11)
+        self.assertEqual(initial_height(side,pos),(161,False))
+        self.assertIsNotNone(Target(side,Seed(*pos,161)).side)
+        self.assertIsNone(_stripe_stack(side,pos,161,allow_offset=False))
+        self.assertIsNone(_stripe_stack(upright(0),pos,161))
+        with self.assertRaises(ValueError):
+            initial_height(upright(0),pos)
+        side[:485] = 0
+        self.assertIsNone(_stripe_stack(side,pos,161))
 
     def test_shift_with_intact_bars(self):
         for x in (966,971,968):
@@ -86,6 +105,16 @@ class AppearanceTest(unittest.TestCase):
             self.assertLess(dist(found,(x,540)),1.)
             previous = found
         np.testing.assert_array_equal(self.target.ref.target,initial)
+
+    def test_asymmetric_fin_requires_continuous_bars_and_apex(self):
+        target = Target(marker(),Seed(*self.pos,160))
+        image = marker()
+        image[535:545,1003:1026] = (22,186,202)
+        self.assertLess(dist(target.locate(image,self.pos),self.pos),2.)
+        # The template alone cannot override a large shift without
+        # corroboration from the immediately preceding observation.
+        target.previous_shift = None
+        self.assertIsNone(target.locate(image,self.pos))
 
     def test_disconnected_feet_still_visible(self):
         center = self.target.locate(marker(gap=True),self.pos)

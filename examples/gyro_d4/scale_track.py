@@ -106,12 +106,18 @@ def supported(image, center, height, ref, unit, split=False):
     # when most of the flank remains. Check the outer columns as well.
     if split:
         # Allow one normalized column of lateral motion at the tips of the fins.
-        yellow = cv.dilate(yellow.astype(np.uint8),np.ones((1,3),np.uint8)).astype(bool)
+        lateral = np.ones((1,3),np.uint8)
+        yellow = cv.dilate(yellow.astype(np.uint8),lateral).astype(bool)
+        # A warm wall can pass the permissive color test across an entire
+        # missing side. Require some saturated pixels at both original fins.
+        strong = ((np.minimum(r,g)-b>40)&(g>60)).astype(np.uint8)
+        strong = cv.dilate(strong,lateral)
     columns = np.flatnonzero(old.sum(axis=0)>=.12*unit)
     if len(columns)<8:
         return False
     for edge in (columns[:4],columns[-4:]):
-        if yellow[:,edge][old[:,edge]].mean()<.22:
+        mask = old[:,edge]
+        if yellow[:,edge][mask].mean()<.22 or (split and strong[:,edge][mask].mean()<.10):
             return False
     return True
 

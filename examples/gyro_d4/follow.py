@@ -14,7 +14,7 @@ from forecast import estimate, linear, WINDOW, damped, turning
 from appearance import Target, outlines
 from shelf import Shelf
 from outline import confirm, initial_height
-from pan import near_step, pan_step
+from pan import near_step, pan_step, shelf_step
 
 
 @dataclass(frozen=True)
@@ -76,6 +76,7 @@ def observe(images, first, seed):
     else:
         ref = Target(prev,seed)
     wall = Shelf(prev,seed)
+    shelf_reference = ref.initial<120 and bool(wall.posts)
     pos = seed.x,seed.y
     yield Row(first,pts,pos,height=seed.h)
     stop = ""
@@ -100,13 +101,24 @@ def observe(images, first, seed):
             # previous center. Relative speed still needs a valid reference.
             anchor = pos if flow is None else (pos[0]+flow[0],pos[1]+flow[1])
             support = wall.step(image,pos)
+            pan = None
+            blocked = False
+            if wall.disagreement and flow is None and shelf_reference:
+                # Disagreeing posts cannot report background or velocity. A
+                # coherent large turn can still be independently confirmed.
+                torso = near_step(prev,image,pos,ref.height,steps)
+                if (torso is not None and dist(torso,support)<=6 and
+                        all(dist(torso,p.last)<=11 for p in wall.posts)):
+                    pan = torso
+                elif any(hypot(*p.last)>32 for p in wall.posts):
+                    # Another object may still occupy the old search area.
+                    blocked = True
             if wall.disagreement or (
                     support is not None and flow is not None and dist(support,flow)>6):
                 support = None
             # When ordinary flow is missing, a large, independently
             # measured pan may move the target beyond the old search box.
             # Never select a new object by shifting a search away from a rival.
-            pan = None
             if ref.initial<120 and support is not None and len(steps)>=3:
                 if hypot(*support)>=18:
                     pan = support
@@ -116,10 +128,16 @@ def observe(images, first, seed):
             if pan is not None and flow is None:
                 search = pos[0]+pan[0],pos[1]+pan[1]
             before = ref.height
-            hit = ref.locate(image,search)
-            if hit is None and not ref.scale_stop and support is not None and len(steps)>=3:
-                expected = (pos[0]+support[0],pos[1]+support[1])
-                hit = confirm(image,expected,ref,search)
+            hit = None if blocked else ref.locate(image,search)
+            if not blocked and hit is None and not ref.scale_stop and len(steps)>=3:
+                check = support
+                if check is None and shelf_reference and not wall.posts:
+                    check = shelf_step(prev,image,pos,before,steps)
+                if check is not None:
+                    expected = (pos[0]+check[0],pos[1]+check[1])
+                    hit = confirm(image,expected,ref,search)
+                    if hit is not None and support is None and dist(hit,expected)>6:
+                        hit = None
                 if hit is not None:
                     ref.scale_stop = ref.scale.accept(image,hit,ref.height,ref.ref,ref.unit)
                     if ref.scale_stop:

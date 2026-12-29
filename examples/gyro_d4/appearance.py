@@ -206,7 +206,8 @@ def _stripe_stack(image,anchor,height,previous=None,*,allow_offset=True):
 
 
 class Target:
-    def __init__(self,image,seed,*,measured_split=False):
+    def __init__(self,image,seed,*,measured_split=False,match_pool=None):
+        self.match_pool = match_pool
         # D3 checks the gap to a competing peak five pixels away. At
         # close range that distance can fall within the same broad peak.
         # Normalize large initial templates, preserving the ambiguity test.
@@ -309,7 +310,8 @@ class Target:
         if self.check_pose:
             proposal = self.scale.proposal(image,anchor,self.height,split)
             result = near_pose.profile(image,anchor,self.ref.target,self.height,proposal,split,
-                                       measured=self.measured_split,check_rim=rim_allowed)
+                                       measured=self.measured_split,check_rim=rim_allowed,
+                                       match_pool=self.match_pool)
             if not result or not near_pose.four_bands(result[2]):
                 return None
             center,h,_,rim = result
@@ -338,7 +340,7 @@ class Target:
             # The outer rim may join the fin to a large wall component.
             # Never resolve a second outline by switching to the torso.
             result = near_pose.profile(image,anchor,self.ref.target,self.height,split=True,
-                                       check_rim=True,require_rim=True)
+                                       check_rim=True,require_rim=True,match_pool=self.match_pool)
             if result is not None:
                 center,self.height,_,_ = result
                 self.rim_steps += 1

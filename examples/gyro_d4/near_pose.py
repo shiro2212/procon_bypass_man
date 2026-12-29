@@ -1,4 +1,4 @@
-"""Offline matcher for large frontal balloons with tilt or a broken outline."""
+"""Matcher for large frontal balloons with tilt or a broken outline."""
 from math import dist
 from pathlib import Path
 import sys
@@ -34,7 +34,7 @@ def four_bands(patch):
             and np.all((spacing>=6)&(spacing<=12)))
 
 
-def _search(image,anchor,original,height,split=False,measured=False):
+def _prepare(image,anchor,original,height,split):
     s = height/80
     x,y = anchor
     # A 61 x 87 reference plus a 22px search margin on each edge. The
@@ -45,7 +45,17 @@ def _search(image,anchor,original,height,split=False,measured=False):
     # Exclude more of the changing backdrop when the feet separate.
     # Match the torso, then verify both ends and flanks on the full patch.
     region = np.s_[12:-12,4:-4] if split else np.s_[8:-8]
-    scores = cv.matchTemplate(area[region],original[region],cv.TM_CCOEFF_NORMED)
+    return area,tile,(area[region],original[region],cv.TM_CCOEFF_NORMED)
+
+
+def _search(image,anchor,original,height,split=False,measured=False):
+    area,tile,args = _prepare(image,anchor,original,height,split)
+    return _peak(anchor,height,measured,area,tile,cv.matchTemplate(*args))
+
+
+def _peak(anchor,height,measured,area,tile,scores):
+    x,y = anchor
+    s = height/80
     _,peak,_,(i,j) = cv.minMaxLoc(scores)
     if min(i,j,44-i,44-j)<=0:
         return
@@ -71,7 +81,7 @@ def extent(image,center,height):
     if min(x,1919-x)<w or min(y,1079-y)<.54*height:
         return
     start = max(0,y-v)
-    b,g,r = image[start:y+v+1,x-w:x+w+1].astype(np.int16).transpose(2,0,1)
+    b,g,r = cv.split(image[start:y+v+1,x-w:x+w+1].astype(np.int16))
     chroma = np.minimum(g,r)-b
     crown = (chroma>24)&(g>60)
     # The feet under the body can be tinted by reflections from the floor.
@@ -104,24 +114,30 @@ def refine_axis(image,center,h):
     w,v = round(.35*h),round(.5*h)
     if min(x,1919-x)<w or min(y,1079-y)<v:
         return center
-    b,g,r = image[y-v:y+v+1,x-w:x+w+1].astype(np.int16).transpose(2,0,1)
 
-    def midpoint(mask,start,end,lo,hi):
-        rows = mask[v+round(start*h):v+round(end*h):2]
+    def region(start,end):
+        # Only these sampled rows take part in the midpoint calculation.
+        rows = image[y+round(start*h):y+round(end*h):2,x-w:x+w+1]
+        return cv.split(rows.astype(np.int16))
+
+    def midpoint(rows,lo,hi):
         left = rows.argmax(axis=1)
         right = 2*w-rows[:,::-1].argmax(axis=1)
         valid = (left>0)&(right<2*w)&(rows.sum(axis=1)>lo*h)&(right-left<hi*h)
         if valid.sum()>=3:
             return x-w+float(np.median((left+right)[valid]))/2
 
-    crown = midpoint((r>100)&(g>85)&(r+g-2*b>10),-.46,-.37,.1,.38)
-    base = midpoint((r>85)&(g>52)&(r+g-2*b>-8),.22,.33,.38,.64)
+    b,g,r = region(-.46,-.37)
+    crown = midpoint((r>100)&(g>85)&(r+g-2*b>10),.1,.38)
+    b,g,r = region(.22,.33)
+    base = midpoint((r>85)&(g>52)&(r+g-2*b>-8),.38,.64)
     if base is None:
         return center
     if crown is None:
         # A warm background can merge with the crown. With a distinct
         # high-chroma tip, favor the midline between that tip and the base.
-        tip = midpoint((np.minimum(g,r)-b>40)&(g>60),-.46,-.37,.1,.38)
+        b,g,r = region(-.46,-.37)
+        tip = midpoint((np.minimum(g,r)-b>40)&(g>60),.1,.38)
         if tip is not None and np.ptp([center[0],tip,base])<.06*h:
             return .25*center[0]+.375*(tip+base),center[1]
     elif np.ptp([center[0],crown,base])<.04*h:
@@ -194,13 +210,22 @@ def locate(image,anchor,original,height,proposal=None,split=False,*,measured=Fal
 
 
 def profile(image,anchor,original,height,proposal=None,split=False,*,measured=False,
-            check_rim=False,require_rim=False):
+            check_rim=False,require_rim=False,match_pool=None):
     """Return center, height, torso and whether a pale rim needed verification."""
     sizes = [round(height*f) for f in (1.,1-SCALE_STEP,1+SCALE_STEP)]
     if proposal is not None and min(abs(proposal-h) for h in sizes)>.01*height:
         sizes.append(proposal)
-    choices = [hit for h in sizes
-               if (hit:=_search(image,anchor,original,h,split,measured)) is not None]
+    if match_pool is None:
+        hits = [_search(image,anchor,original,h,split,measured) for h in sizes]
+    else:
+        # Only the native correlation of independent crops runs concurrently.
+        # Preserve scale order for tie breaks and check every rival as usual.
+        jobs = []
+        for h in sizes:
+            area,tile,args = _prepare(image,anchor,original,h,split)
+            jobs.append((h,area,tile,match_pool.submit(cv.matchTemplate,*args)))
+        hits = [_peak(anchor,h,measured,area,tile,job.result()) for h,area,tile,job in jobs]
+    choices = [hit for hit in hits if hit is not None]
     if not choices:
         return
     peak,center,h,second,patch,bgr = max(choices,key=lambda hit:hit[0])

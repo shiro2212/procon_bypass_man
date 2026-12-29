@@ -28,7 +28,9 @@ def _band_edges(image, center, height, core=False):
     if core:
         # Reflections on the rim of a stripe can form extra thin runs.
         dark &= (g<58)&(r<75)
-    return np.diff(np.pad(dark,((1,1),(0,0))).astype(np.int8),axis=0)
+    padded = np.zeros((len(dark)+2,dark.shape[1]),np.int8)
+    padded[1:-1] = dark
+    return padded[1:]-padded[:-1]
 
 
 def _missing_middle(edge, expected):
@@ -83,7 +85,7 @@ def supported(image, center, height, ref, unit, split=False):
     transform = np.array([[s,0,x-u*s],[0,s,y-v*s]])
     tile = cv.warpAffine(image,transform,(2*u+1,2*v+1),
                          flags=cv.INTER_LINEAR|cv.WARP_INVERSE_MAP)
-    b,g,r = tile.astype(np.int16).transpose(2,0,1)
+    b,g,r = cv.split(tile.astype(np.int16))
     yellow = (np.minimum(r,g)-b>20)&(g>60)
     old = ref.target[:,:,0]>.25
     a,flank = round(.34*v),round(.6*u)

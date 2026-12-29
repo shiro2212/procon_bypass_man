@@ -1,4 +1,5 @@
-"""Local background flow for two consecutive 1080p frames. Offline only."""
+"""Local background flow for two consecutive 1080p frames."""
+from functools import lru_cache
 from math import isfinite
 from numbers import Real
 
@@ -6,19 +7,33 @@ import cv2 as cv
 import numpy as np
 
 
-def _usable(u, v, x, y, h, wall=False):
-    # Protect the balloon, central avatar, reticle, score bar and corner HUD.
+def _background(u, v, wall):
+    # Protect the central avatar, reticle, score bar and corner HUD.
     top = (v>=146)
     if wall:
         # The upper wall has usable features away from the corner HUD.
         # Points above the target alone can never support the estimate.
         top = top | (v>=40) & (u>=90) & (u<1470)
     return ((u>=60) & (u<1860) & top & (v<969)
-            & ((np.abs(u-x)>.47*h+36) | (np.abs(v-y)>.60*h+36))
             & ((np.abs(u-960)>215) | (v<594))
             & ((np.abs(u-960)>80) | (v<367))
             & ((u<1584) | (v>260)) & ((u<1512) | (v<726))
             & ((u>242) | (v<753)))
+
+
+def _outside(u,v,x,y,h):
+    return (np.abs(u-x)>.47*h+36) | (np.abs(v-y)>.60*h+36)
+
+
+def _usable(u, v, x, y, h, wall=False):
+    return _background(u,v,wall) & _outside(u,v,x,y,h)
+
+
+@lru_cache(maxsize=8)
+def _grid(left,top,wall):
+    # Four sampling phases for each HUD mask, no image data.
+    v,u = np.ogrid[top:1080:2,left:1920:2]
+    return _background(u,v,wall)
 
 
 def _flow(prev, curr, x, y, h):
@@ -29,8 +44,9 @@ def _flow(prev, curr, x, y, h):
     patch,next_patch = (cv.resize(im[roi],(480,360),interpolation=cv.INTER_AREA)
                         for im in (prev,curr))
     a,b = (cv.cvtColor(im,cv.COLOR_BGR2GRAY) for im in (patch,next_patch))
-    yy,xx = np.ogrid[0:360,0:480]
-    mask = _usable(2*xx+left,2*yy+top,x,y,h,wall)
+    yy,xx = np.ogrid[top:top+720:2,left:left+960:2]
+    grid = _grid(left%2,top%2,wall)
+    mask = grid[top//2:top//2+360,left//2:left//2+480] & _outside(xx,yy,x,y,h)
     pts = cv.goodFeaturesToTrack(a,200 if wall else 160,.002,12,mask=mask.astype(np.uint8),blockSize=5)
     if pts is None or len(pts)<12:
         return None

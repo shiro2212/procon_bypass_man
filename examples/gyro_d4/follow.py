@@ -63,7 +63,7 @@ def consistent_step(pos, hit, anchor, height, steps):
             and dist((hit[0]-anchor[0],hit[1]-anchor[1]),prior)<=6)
 
 
-def observe(images, first, seed):
+def observe(images, first, seed, *, match_pool=None):
     """Yield the selected trajectory. A stop is terminal, including on a new match."""
     pts,prev = next(images)
     if (not isfinite(pts) or pts<0 or not isfinite(seed.x) or not isfinite(seed.y)
@@ -72,9 +72,9 @@ def observe(images, first, seed):
     if seed.h is None:
         height,split = initial_height(prev,(seed.x,seed.y))
         seed = Seed(seed.x,seed.y,height)
-        ref = Target(prev,seed,measured_split=split)
+        ref = Target(prev,seed,measured_split=split,match_pool=match_pool)
     else:
-        ref = Target(prev,seed)
+        ref = Target(prev,seed,match_pool=match_pool)
     wall = Shelf(prev,seed)
     shelf_reference = ref.initial<120 and bool(wall.posts)
     pos = seed.x,seed.y
@@ -93,7 +93,7 @@ def observe(images, first, seed):
             stop = "PTS間隔"
         elif image.shape!=(1080,1920,3) or image.dtype!=np.uint8:
             stop = "映像形式"
-        elif np.array_equal(prev[::8,::8],image[::8,::8]) and np.array_equal(prev,image):
+        elif np.array_equal(prev[::64,::64],image[::64,::64]) and np.array_equal(prev,image):
             stop = "同一画像"
         else:
             flow = displacement(prev,image,*pos,ref.height)

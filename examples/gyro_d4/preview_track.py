@@ -1,0 +1,153 @@
+"""One click on a displayed D4 frame. No devices, GUI or control interfaces."""
+from collections import deque
+from dataclasses import dataclass
+from math import isfinite
+from time import monotonic, perf_counter
+
+import numpy as np
+
+from follow import Seed, observe
+from forecast import WINDOW, turning
+
+
+# Live preview budgets, in seconds. Never compare a file PTS to the host clock.
+MAX_AGE = .100
+MAX_CLICK = .065
+PICKABLE = ("READY", "LOST", "REJECTED")
+
+
+@dataclass(frozen=True)
+class Frame:
+    index: int
+    pts: float
+    image: np.ndarray
+    received: float | None = None
+    drops: int = 0
+
+
+@dataclass(frozen=True)
+class View:
+    frame: Frame
+    status: str
+    center: tuple | None = None
+    height: float | None = None
+    velocity: tuple | None = None
+    prediction: tuple | None = None
+    cost_ms: float | None = None
+    reason: str = ""
+
+
+def stale(frame,now):
+    return frame.received is not None and not 0<=now-frame.received<=MAX_AGE
+
+
+class Preview:
+    """Run the unchanged replay iterator one observation at a time.
+
+    A short history ties asynchronous clicks to the pixels the user saw.
+    Only consecutive frames of that history can reach the same tracker.
+    """
+    def __init__(self,clock=monotonic,*,match_pool=None):
+        self.clock = clock
+        self.match_pool = match_pool
+        self.previous = None
+        self.rows = None
+        self.history = deque(maxlen=5)
+        self.inbox = deque()
+        self.path = deque(maxlen=WINDOW)
+        self.status = "READY"
+
+    @property
+    def tracking(self):
+        return self.rows is not None
+
+    def clear(self,status="READY"):
+        if self.rows is not None:
+            self.rows.close()
+        self.rows = None
+        self.history.clear()
+        self.inbox.clear()
+        self.path.clear()
+        self.status = status
+
+    def _stop(self,frame,status,reason=""):
+        self.clear(status)
+        if status in PICKABLE:
+            # The just-stopped frame can be selected manually like any
+            # other displayed image. It carries no tracker or motion state.
+            self.history.append(frame)
+        return View(frame,status,reason=reason)
+
+    def _check(self,frame,prev):
+        if frame.image.dtype!=np.uint8 or frame.image.shape!=(1080,1920,3):
+            raise ValueError("1920×1080のBGRカラー映像が必要です。")
+        if not isfinite(frame.pts) or frame.pts<0:
+            return "GAP"
+        if frame.received is not None:
+            if stale(frame,self.clock()) or not 0<=frame.received-frame.pts<=.050:
+                return "STALE"
+        if prev is not None:
+            if (frame.index!=prev.index+1 or frame.drops!=prev.drops
+                    or not .009<=frame.pts-prev.pts<=.026
+                    or (frame.received is not None and
+                        (prev.received is None or frame.received<=prev.received))):
+                return "GAP"
+            # observe() already checks every tracked pair. Also reject a
+            # frozen input before it can serve as the initial click image.
+            if (not self.tracking and np.array_equal(prev.image[::64,::64],frame.image[::64,::64])
+                    and np.array_equal(prev.image,frame.image)):
+                return "FROZEN"
+
+    def _advance(self,sample):
+        self.inbox.append((sample.pts,sample.image))
+        start = perf_counter()
+        row = next(self.rows)
+        cost = (perf_counter()-start)*1000
+        if row.stop or row.center is None:
+            status = "FROZEN" if row.stop=="同一画像" else "LOST"
+            return self._stop(sample,status,row.stop)
+        self.path.append((row.pts,*row.center))
+        velocity = None
+        if len(self.path)>=2:
+            t,x,y = self.path[-min(4,len(self.path))]
+            velocity = ((row.center[0]-x)/(row.pts-t),(row.center[1]-y)/(row.pts-t))
+        # Both overlays use screen coordinates, including camera movement.
+        prediction = turning(self.path,.100,paired_x=True)
+        return View(sample,"TRACKING",row.center,row.height,velocity,prediction,cost)
+
+    def feed(self,frame,click=None):
+        """Click = (displayed frame index, (x,y)) in source pixels, or None."""
+        failure = self._check(frame,self.previous)
+        self.previous = frame
+        if failure:
+            return self._stop(frame,failure)
+        if self.tracking:
+            view = self._advance(frame)
+        else:
+            if self.status not in PICKABLE:
+                self.status = "LOST"
+            self.history.append(frame)
+            if click is None:
+                return View(frame,self.status)
+            index,point = click
+            while self.history and self.history[0].index<index:
+                self.history.popleft()
+            if not self.history or self.history[0].index!=index:
+                return self._stop(frame,"STALE")
+            first = self.history[0]
+            if first.received is not None and not 0<=self.clock()-first.received<=MAX_CLICK:
+                return self._stop(frame,"STALE")
+            self.rows = observe(iter(self.inbox.popleft,None),first.index,Seed(*point),
+                                match_pool=self.match_pool)
+            try:
+                view = self._advance(self.history.popleft())
+            except ValueError as exc:
+                return self._stop(frame,"REJECTED",str(exc))
+            while self.tracking and self.history:
+                view = self._advance(self.history.popleft())
+            if not self.tracking:
+                return self._stop(frame,view.status,view.reason)
+            self.status = "TRACKING"
+        if stale(frame,self.clock()):
+            return self._stop(frame,"STALE")
+        return view

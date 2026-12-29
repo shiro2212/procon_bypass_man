@@ -11,25 +11,30 @@ import numpy as np
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]/"gyro_d3"))
 from cover import Reference, features
 import near_pose
+from scale_track import ScaleTrack
 
 
 def _components(image, anchor, height):
     """Propose a scale from a connected outline. Don't choose the nearest of two."""
     x,y = map(round,anchor)
     r = round(height*.8)+32
-    if min(x,y,1919-x,1079-y)<r:
+    # Clip unused search padding, never the visible outline. Reject any
+    # component touching the actual crop boundary in the loop below.
+    left,top = max(0,x-r),max(0,y-r)
+    if not (0<=x<1920 and 0<=y<1080):
         return
-    crop = image[y-r:y+r+1,x-r:x+r+1]
+    crop = image[top:y+r+1,left:x+r+1]
     b,g,red = crop.astype(np.int16).transpose(2,0,1)
     mask = ((np.minimum(g,red)-b>24) & (g>60)).astype(np.uint8)
     _,labels,boxes,_ = cv.connectedComponentsWithStats(mask)
     for k,(i,j,w,h,area) in enumerate(boxes[1:],1):
-        if (i*j==0 or max(i+w,j+h)>=2*r+1 or not .82*height<=h<=1.18*height
+        if (i*j==0 or i+w>=crop.shape[1] or j+h>=crop.shape[0]
+                or not .82*height<=h<=1.18*height
                 or not .42*h<=w<=1.05*h or not .29*h*h<=area<=.82*h*h):
             continue
-        center = (float(x-r+i+w/2),float(y-r+j+h/2))
+        center = (float(left+i+w/2),float(top+j+h/2))
         if dist(center,anchor)<=32:
-            yield center,int(h),labels[j:j+round(1.12*height),i:i+w],k,float(x-r+i)
+            yield center,int(h),labels[j:j+round(1.12*height),i:i+w],k,float(left+i)
 
 
 def outlines(image,anchor,height):
@@ -95,14 +100,16 @@ def _stripe_stack(image,anchor,height,previous=None):
     """
     ax,ay = map(round,anchor)
     r = round(.68*height)+32
-    if min(ax,ay,1919-ax,1079-ay)<r:
+    if not (0<=ax<1920 and 0<=ay<1080):
         return
-    b,g,red = image[ay-r:ay+r+1,ax-r:ax+r+1].astype(np.int16).transpose(2,0,1)
+    left,top = max(0,ax-r),max(0,ay-r)
+    rx,ry = ax-left,ay-top
+    b,g,red = image[top:ay+r+1,left:ax+r+1].astype(np.int16).transpose(2,0,1)
     mask = (g<75)&(red<85)&(b>=g+4)&(b<138)
     _,_,boxes,_ = cv.connectedComponentsWithStats(mask.astype(np.uint8))
     bars = [(l+w/2,t+h/2,w) for l,t,w,h,a in boxes[1:]
             if .15*height<w<.40*height and .025*height<h<.16*height and
-            a>.003*height**2 and abs(l+w/2-r)<.24*height+24 and abs(t+h/2-r)<.26*height+24]
+            a>.003*height**2 and abs(l+w/2-rx)<.24*height+24 and abs(t+h/2-ry)<.26*height+24]
     bars.sort(key=lambda p:p[1])
     groups = []
     if len(bars)>8:
@@ -114,21 +121,25 @@ def _stripe_stack(image,anchor,height,previous=None):
         y = (v[0]+v[-1])*.5+.032*h
         if (not .89<=h/height<=1.11 or np.ptp(w)>.08*h or
                 np.max(np.abs(np.diff(u)))>.065*h or np.ptp(np.diff(v))>.035*h
-                or abs(y-r)>25):
+                or abs(y-ry)>25):
             continue
         groups.append((x,y,h,u[-1]-u[0],np.mean(w)))
     if len(groups)!=1:
         return
     x,y,h,tilt,width = groups[0]
+    if min(top+y,1079-top-y)<.54*h:
+        return
     if previous is None and abs(tilt)<.05*h:
         return
     if previous is not None:
-        old_offset,old_tilt,old_width = previous
+        # Compare pose and stripe width in the current scale. Expansion
+        # itself must not look like a sudden rotation or another target.
+        old_offset,old_tilt,old_width = (value*h/height for value in previous)
         if abs(tilt-old_tilt)>7 or abs(width-old_width)>6:
             return
         guess = x+old_offset
     else:
-        guess = r
+        guess = rx
     color = (red>85)&(g>52)&(red+g-2*b>-8)
     upper = (red>100)&(g>85)&(red+g-2*b>10)
     def midpoint(mask,a,b,minimum,maximum):
@@ -148,13 +159,13 @@ def _stripe_stack(image,anchor,height,previous=None):
     else:
         tx = base-.6*tilt
     if (abs(tx-guess)>.06*h or abs(tx-x)>.2*h or
-            abs(tx-r)>26 or abs(y-r)>26):
+            abs(tx-rx)>26 or min(left+tx,1919-left-tx)<.38*h):
         return
     if previous is not None:
         # Smooth only the offset between the rotating bars and the body.
         # The measured image displacement itself stays on the current frame.
         tx = guess+.3*(tx-guess)
-    return (ax-r+tx,ay-r+y),round(h),(tx-x,tilt,width)
+    return (left+tx,top+y),round(h),(tx-x,tilt,width)
 
 
 class Target:
@@ -199,12 +210,14 @@ class Target:
                              -(seed.y-seed.h/2))<=.05*seed.h)
             self.check_pose = near_pose.tilted(self.ref.target)
         anchor = seed.x,seed.y
+        self.scale = ScaleTrack(image,seed)
         hit = self.locate(image,anchor)
         if short and not self.check_pose and (hit is None or dist(hit,anchor)>6):
             # Prefer the established match for a frontal view when it
             # already agrees with the click. Choose once, never after loss.
             self.height,self.previous_shift = self.initial,None
             self.check_pose = True
+            self.scale.recent.clear()
             hit = self.locate(image,anchor)
         if hit is None or dist(hit,anchor)>6:
             raise ValueError("選択対象の位置、大きさ、外観を確認してください。")
@@ -225,16 +238,28 @@ class Target:
                 and cv.matchTemplate(current,original,cv.TM_CCOEFF_NORMED)[0,0]>=.32)
 
     def locate(self,image,anchor):
+        self.scale_stop = ""
+        previous = self.height,self.side,self.previous_shift
+        center = self._match(image,anchor)
+        if center is None:
+            return None
+        self.scale_stop = self.scale.accept(image,center,self.height,self.ref,self.unit)
+        if self.scale_stop:
+            self.height,self.side,self.previous_shift = previous
+            return None
+        return center
+
+    def _match(self,image,anchor):
         if self.check_pose:
-            result = near_pose.locate(image,anchor,self.ref.target,self.height)
-            if (not result or not .70<=result[1]/self.initial<=1.45
-                    or not _bands(result[2])):
+            proposal = self.scale.proposal(image,anchor,self.height)
+            result = near_pose.locate(image,anchor,self.ref.target,self.height,proposal)
+            if not result or not _bands(result[2]):
                 return None
             self.height = result[1]
             return result[0]
         if self.side is not None:
             measured = _stripe_stack(image,anchor,self.height,self.side)
-            if measured is None or not .70<=measured[1]/self.initial<=1.45:
+            if measured is None:
                 return None
             center,height,side = measured
             if not self._same_side(image,center,height):
@@ -248,8 +273,6 @@ class Target:
         (x,y),h = candidates[0][:2]
         body = _body(candidates[0],self.height,image,self.body) if self.body is not None else None
         scale = h/self.unit
-        if not .70<=h/self.initial<=1.45:
-            return None
         # Normalize only the search crop. D3 accepts a centered 400px patch.
         # Padding is outside the template search, never sampled.
         a = np.array([[scale,0,x-200*scale],[0,scale,y-200*scale]])
@@ -259,7 +282,7 @@ class Target:
             # Both the current frame and its predecessor must independently
             # agree with the original bands and show a continuous rotation.
             if (body is None or previous_shift is None or abs(body[2]-previous_shift)>3
-                    or dist(body[0],anchor)>32 or not .70<=body[1]/self.initial<=1.45):
+                    or dist(body[0],anchor)>32):
                 return None
             self.height,self.previous_shift = body[1:]
             return body[0]

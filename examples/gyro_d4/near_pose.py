@@ -45,10 +45,13 @@ def _search(image,anchor,original,height):
     return peak,center,height,float(scores.max()),area[j:j+87,i:i+61],tile[j:j+87,i:i+61]
 
 
-def locate(image,anchor,original,height):
+def locate(image,anchor,original,height,proposal=None):
     """Compare the same identity at neighboring scales without adapting the template."""
-    choices = [hit for factor in (1.,.955,1.045)
-               if (hit:=_search(image,anchor,original,round(height*factor))) is not None]
+    sizes = [round(height*f) for f in (1.,.955,1.045)]
+    if proposal is not None and min(abs(proposal-h) for h in sizes)>.01*height:
+        sizes.append(proposal)
+    choices = [hit for h in sizes
+               if (hit:=_search(image,anchor,original,h)) is not None]
     if not choices:
         return
     peak,center,h,second,patch,bgr = max(choices,key=lambda hit:hit[0])

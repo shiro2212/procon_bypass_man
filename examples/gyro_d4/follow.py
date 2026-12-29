@@ -35,6 +35,7 @@ class Row:
     stop: str = ""
     cost_ms: float | None = None
     shelf: bool = False
+    height: float | None = None
 
 
 def relative_speed(recent):
@@ -71,7 +72,7 @@ def observe(images, first, seed):
     ref = Target(prev,seed)
     wall = Shelf(prev,seed)
     pos = seed.x,seed.y
-    yield Row(first,pts,pos)
+    yield Row(first,pts,pos,height=seed.h)
     stop = ""
     steps = deque(maxlen=3)
     recent = deque(maxlen=WINDOW-1)
@@ -111,16 +112,20 @@ def observe(images, first, seed):
                 search = pos[0]+pan[0],pos[1]+pan[1]
             before = ref.height
             hit = ref.locate(image,search)
-            if hit is None and support is not None and len(steps)>=3:
+            if hit is None and not ref.scale_stop and support is not None and len(steps)>=3:
                 expected = (pos[0]+support[0],pos[1]+support[1])
                 hit = confirm(image,expected,ref,search)
+                if hit is not None:
+                    ref.scale_stop = ref.scale.accept(image,hit,ref.height,ref.ref,ref.unit)
+                    if ref.scale_stop:
+                        hit = None
             if hit is not None and search!=anchor:
                 prior = list(outlines(image,anchor,before))
                 if (dist(hit,search)>(11 if support is not None else 5) or len(prior)>1 or
                         any(dist(c,hit)>10 for c,_ in prior)):
                     hit = None
             if hit is None:
-                stop = "外観または候補不明"
+                stop = ref.scale_stop or "外観または候補不明"
             elif ((dist(pos,hit)>32 and not pan_step(pos,hit,pan,steps))
                     or (flow is not None and not
                         consistent_step(pos,hit,anchor,ref.height,steps))):
@@ -137,7 +142,8 @@ def observe(images, first, seed):
             steps.append((hit[0]-pos[0],hit[1]-pos[1]))
             recent.append(speed)
             velocity = relative_speed(recent)
-        yield Row(i,stamp,hit,flow,speed,velocity,stop,(perf_counter()-start)*1000,support is not None)
+        yield Row(i,stamp,hit,flow,speed,velocity,stop,(perf_counter()-start)*1000,
+                  support is not None,ref.height if hit is not None else None)
         prev,pos,pts = image,hit,stamp
 
 

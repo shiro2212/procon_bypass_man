@@ -152,6 +152,11 @@ def summary(rows,truth,landmark=None):
     if errors:
         m,p = np.percentile(errors,[50,95])
         lines.append(f"追跡の誤差 中央値{m:.2f}px p95 {p:.2f}px 最大{max(errors):.2f}px")
+    sizes = [r.height for r in rows if r.height is not None]
+    if sizes:
+        outside = sum(not .70<=h/sizes[0]<=1.45 for h in sizes[1:])
+        lines.append(f"推定全高 初期指定{sizes[0]:.1f}px 最小{min(sizes):.1f}px 最大{max(sizes):.1f}px "
+                     f"初期指定の0.70〜1.45倍の範囲外で追跡{outside}枚")
     work = [r.cost_ms for r in rows if r.cost_ms is not None]
     if work:
         m,p = np.percentile(work,[50,95])

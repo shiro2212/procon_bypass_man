@@ -1,0 +1,208 @@
+"""Geometric, offline scale exercises for D4. No camera, log or saved frames."""
+from math import dist
+from pathlib import Path
+import sys
+import unittest
+
+import cv2 as cv
+import numpy as np
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d4"))
+from appearance import Target
+from follow import Seed, observe
+from replay_score import summary
+
+
+def scene(mode, height, x, y, count=4):
+    frame = np.full((1080,1920,3),42,np.uint8)
+    tilted = mode=="tilt"
+    side = mode=="side"
+    angle = 10 if tilted else 0
+    def size(a,b):
+        return round(a*height/160),round(b*height/160)
+    cv.ellipse(frame,(x,y),size(49 if side else 44,80),angle,0,360,(22,186,202),-1)
+    for j in range(count):
+        a,b = size(4*j-6,17*j-31) if side else size(0,18*j-38)
+        cv.ellipse(frame,(x+a,y+b),size(21,5),0,0,360,(72,30,42) if side else (26,22,30),-1)
+    if mode=="split":
+        frame[y+round(.35*height):y+round(.38*height)] = 42
+    return frame
+
+
+def route(h0,h1,n=30):
+    return [round(1/((1-i/n)/h0+(i/n)/h1)) for i in range(n+1)]
+
+
+def trace(mode,heights):
+    points = [(870+i*3,500+round((h-heights[0])*.14)) for i,h in enumerate(heights)]
+    frames = ((i/60,scene(mode,h,*points[i])) for i,h in enumerate(heights))
+    rows = list(observe(frames,0,Seed(*points[0],heights[0])))
+    return rows,points
+
+
+def paths():
+    return {"approach":route(160,300), "withdraw":route(280,150),
+            "reverse":route(160,300,15)+route(300,160,15)[1:],
+            "fast-in":route(160,300,12), "fast-out":route(300,160,12)}
+
+
+def matrix():
+    """Also runs unchanged in a v3 checkout for paired comparisons."""
+    for name,heights in paths().items():
+        scores = []
+        for kind in ("front","tilt","side","split"):
+            rows,points = trace(kind,heights)
+            errors = [dist(row.center,points[row.frame]) for row in rows[3::3] if row.center]
+            scores.append((sum(e<=5 for e in errors),len(points[3::3]),int(bool(rows[-1].center))))
+        print(name,"5px / points / completed",tuple(map(sum,zip(*scores))))
+
+
+class ScaleTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cv.setNumThreads(2)
+
+    def test_grow_shrink_and_turn_back(self):
+        for kind in ("front","tilt","split","side"):
+            with self.subTest(kind=kind):
+                heights = paths()["reverse"]
+                rows,points = trace(kind,heights)
+                for row,point,h in zip(rows,points,heights):
+                    self.assertFalse(row.stop)
+                    self.assertLess(dist(row.center,point),5)
+                    self.assertLess(abs(row.height/h-1),.08)
+
+    def test_fast_withdrawal_and_approach(self):
+        for name in ("fast-out","fast-in"):
+            for kind in ("tilt","split","side","front"):
+                with self.subTest(name=name,kind=kind):
+                    rows,points = trace(kind,paths()[name])
+                    self.assertFalse(rows[-1].stop)
+                    self.assertLess(max(dist(r.center,p) for r,p in zip(rows,points)),5)
+
+    def test_scale_does_not_replace_the_selected_appearance(self):
+        pos = (960,540)
+        ref = Target(scene("tilt",160,*pos),Seed(*pos,160))
+        original = ref.ref.target.copy()
+        for h in route(160,280,16)[1:]:
+            self.assertIsNotNone(ref.locate(scene("tilt",h,*pos),pos))
+        np.testing.assert_array_equal(original,ref.ref.target)
+        self.assertLessEqual(len(ref.scale.recent),4)
+
+    def test_bad_scale_and_missing_bands_stop_permanently(self):
+        sizes = route(160,260,15)
+        for h,count in ((230,4),(295,4),(266,3),(266,0)):
+            sequence = [(z,4) for z in sizes]+[(h,count),(264,4),(268,4)]
+            frames = ((i/60,scene("front",z,900+i,510,bands))
+                      for i,(z,bands) in enumerate(sequence))
+            rows = list(observe(frames,0,Seed(900,510,160)))
+            self.assertIsNotNone(rows[-4].center)
+            self.assertTrue(rows[-3].stop)
+            for row in rows[-3:]:
+                self.assertEqual(row.stop,rows[-3].stop)
+                self.assertIsNone(row.center)
+                self.assertIsNone(row.height)
+                self.assertIsNone(row.velocity)
+
+    def test_rejected_frame_cannot_advance_the_size_history(self):
+        pos = (960,540)
+        ref = Target(scene("front",160,*pos),Seed(*pos,160))
+        for h in route(160,260,15)[1:]:
+            self.assertIsNotNone(ref.locate(scene("front",h,*pos),pos))
+        before = (ref.height,tuple(ref.scale.recent),ref.scale.last_span)
+        self.assertIsNone(ref.locate(scene("front",266,*pos,count=3),pos))
+        self.assertEqual(before,(ref.height,tuple(ref.scale.recent),ref.scale.last_span))
+
+    def test_profile_is_required_beyond_the_old_range(self):
+        pos = (960,540)
+        ref = Target(scene("front",160,*pos,count=3),Seed(*pos,160))
+        self.assertIsNone(ref.scale.span)
+        for h in route(160,255,20)[1:]:
+            if ref.locate(scene("front",h,*pos,count=3),pos) is None:
+                break
+        self.assertIn("初期の縞",ref.scale_stop)
+
+    def test_reject_a_truncated_outline_as_a_scale_measurement(self):
+        pos = (875,540)
+        for side in [np.s_[:420],np.s_[660:],np.s_[:,:817],np.s_[:,933:]]:
+            ref = Target(scene("front",160,*pos),Seed(*pos,160))
+            for h in route(160,280,20)[1:-1]:
+                self.assertIsNotNone(ref.locate(scene("front",h,*pos),pos))
+            bad = scene("front",280,*pos)
+            bad[side] = 42
+            self.assertIsNone(ref.locate(bad,pos))
+
+    def test_padding_can_leave_frame_but_body_cannot(self):
+        for kind in ("front","side"):
+            pos = (875,208)
+            ref = Target(scene(kind,160,*pos),Seed(*pos,160))
+            for h in route(160,300,18)[1:]:
+                self.assertIsNotNone(ref.locate(scene(kind,h,*pos),pos))
+            self.assertIsNone(ref.locate(scene(kind,300,875,135),(875,135)))
+
+    def test_missing_inner_stripe_is_not_a_scale_change(self):
+        seed = Seed(960,540,160)
+        ref = Target(scene("front",160,960,540),seed)
+        image = scene("front",166,961,540)
+        image[531:545,935:987] = (22,186,202)
+        self.assertIsNone(ref.locate(image,(960,540)))
+        self.assertEqual(ref.scale_stop,"縞の間隔が不一致")
+
+    def test_no_unbounded_scale_drift(self):
+        pos = (960,540)
+        ref = Target(scene("front",160,*pos),Seed(*pos,160))
+        for h in route(160,320)[1:]:
+            self.assertIsNotNone(ref.locate(scene("front",h,*pos),pos))
+        self.assertIsNone(ref.locate(scene("front",340,*pos),pos))
+        self.assertEqual(ref.scale_stop,"全高の範囲外")
+
+    def test_report_uses_seed_and_excludes_unmeasured_frames(self):
+        rows,points = trace("front",route(160,300))
+        lines = summary(rows,{i:points[i] for i in range(0,31,3)})
+        self.assertIn("初期指定160.0px",lines[4])
+        self.assertIn("範囲外で追跡11枚",lines[4])
+
+
+def compressed():
+    """Count complete tracks within 5px on *every* frame after selection."""
+    sequences = [(160,300,30),(280,150,30),(100,185,30),(200,108,24),
+                 (120,220,18),(300,160,12),(160,300,12),(160,320,30),
+                 (320,160,30),(120,240,30),(120,80,20)]
+    def sample(kind,h,x,y):
+        frame = scene(kind,h,x,y)
+        window = frame[y-220:y+220,x-260:x+260]
+        blur = cv.GaussianBlur(window,(5,5),1.25)
+        ok,data = cv.imencode(".jpg",blur,[cv.IMWRITE_JPEG_QUALITY,64])
+        if not ok:
+            raise RuntimeError("JPEG encode failed")
+        window[:] = cv.imdecode(data,cv.IMREAD_COLOR)
+        return frame
+    for kind in ("front","tilt","side","split"):
+        total = 0
+        for start,end,n in sequences:
+            center = 900,540
+            try:
+                target = Target(sample(kind,start,*center),Seed(*center,start))
+            except ValueError:
+                print(kind,start,end,n,"init")
+                continue
+            for i,h in enumerate(route(start,end,n)[1:],1):
+                point = 900+5*i,540+2*i
+                center = target.locate(sample(kind,h,*point),center)
+                if center is None or dist(center,point)>5:
+                    print(kind,start,end,n,"stop" if center is None else "error",i)
+                    break
+            else:
+                total += 1
+        print(kind,"complete",total,"/",len(sequences))
+
+
+if __name__=="__main__":
+    if sys.argv[1:]==["--matrix"]:
+        cv.setNumThreads(2)
+        matrix()
+    elif sys.argv[1:]==["--jpeg"]:
+        cv.setNumThreads(2)
+        compressed()
+    else:
+        unittest.main()

@@ -69,10 +69,12 @@ def _motion(image,row,color,occupied):
 
 def _label(image,row,box,color,occupied):
     x,y,u,v = box
-    name = f"#{row.id}"
+    name = "NEW" if row.id<0 and getattr(row,"scale_checked",False) else f"#{row.id}"
     gap = getattr(row,"gap",0)
     score = f"D4 +{gap}" if gap else f"{row.score:.0%}"
-    if getattr(row,"weak",False):
+    if getattr(row,"scale_checked",False):
+        score = "PAIR "+score
+    elif getattr(row,"weak",False):
         score = "D4 OK "+score
     length = cv.getTextSize(name,cv.FONT_HERSHEY_DUPLEX,.47,1)[0][0]+12
     w,h = length+max(54,cv.getTextSize(score,cv.FONT_HERSHEY_DUPLEX,.45,1)[0][0]+12),23

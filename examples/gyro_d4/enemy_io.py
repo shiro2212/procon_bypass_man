@@ -26,37 +26,44 @@ def screen_boxes(rows):
 
 
 class OnnxEnemy:
-    """Single-class end-to-end YOLO export, 640 square with centered padding."""
-    def __init__(self,session):
+    """Static square end-to-end YOLO. Keep the original primary at 640."""
+    def __init__(self,session,*,secondary=False,proposals=False):
         inputs,outputs = session.get_inputs(),session.get_outputs()
         meta = session.get_modelmeta().custom_metadata_map
-        if not (len(inputs)==len(outputs)==1 and inputs[0].shape==[1,3,640,640]
+        side = inputs[0].shape[-1] if inputs and inputs[0].shape else None
+        sizes = (320,512,640,768,960) if secondary else (640,)
+        if not (side in sizes and len(inputs)==len(outputs)==1 and inputs[0].shape==[1,3,side,side]
                 and inputs[0].type=="tensor(float)" and len(outputs[0].shape)==3
                 and outputs[0].shape[0]==1 and outputs[0].shape[2]==6
                 and meta.get("task")=="detect" and meta.get("end2end")=="True"
                 and ast.literal_eval(meta.get("names","{}"))=={0:"enemy"}):
-            raise ValueError("640px、enemy 1クラスのend-to-end YOLO ONNXが必要です。")
+            raise ValueError(f"入力サイズ{sizes}、enemy 1クラスのend-to-end YOLO ONNXが必要です。")
+        self.side = side
+        self.floor = .025 if proposals or secondary else .05
         self.session,self.name = session,inputs[0].name
 
     @classmethod
-    def load(cls,path):
+    def load(cls,path,*,secondary=False,proposals=False):
         import onnxruntime as rt
         weights = local_file(path,{".onnx"})
         options = rt.SessionOptions()
         options.intra_op_num_threads = 5
         options.inter_op_num_threads = 1
-        return cls(rt.InferenceSession(str(weights),options,providers=["CPUExecutionProvider"]))
+        return cls(rt.InferenceSession(str(weights),options,providers=["CPUExecutionProvider"]),
+                   secondary=secondary,proposals=proposals)
 
     def __call__(self,image):
         if image.shape!=(1080,1920,3) or image.dtype!=np.uint8:
             raise ValueError("1920×1080のBGR画像が必要です。")
-        small = cv.resize(image,(640,360),interpolation=cv.INTER_LINEAR)
-        padded = cv.copyMakeBorder(small,140,140,0,0,cv.BORDER_CONSTANT,value=(114,114,114))
+        h = self.side*9//16
+        pad = (self.side-h)//2
+        small = cv.resize(image,(self.side,h),interpolation=cv.INTER_LINEAR)
+        padded = cv.copyMakeBorder(small,pad,pad,0,0,cv.BORDER_CONSTANT,value=(114,114,114))
         blob = cv.dnn.blobFromImage(padded,1./255,swapRB=True)
         out = self.session.run(None,{self.name:blob})[0][0]
-        rows = out[(out[:,4]>=.05)&(out[:,5]==0)].copy()
-        rows[:,[1,3]] -= 140
-        rows[:,:4] *= 3
+        rows = out[(out[:,4]>=self.floor)&(out[:,5]==0)].copy()
+        rows[:,[1,3]] -= pad
+        rows[:,:4] *= 1920/self.side
         return screen_boxes(rows[:,:5].tolist())
 
 

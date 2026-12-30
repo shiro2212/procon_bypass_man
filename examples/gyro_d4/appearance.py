@@ -1,4 +1,5 @@
 """One yellow outline. Immutable appearance with a rotation check at close range."""
+from contextvars import ContextVar
 from math import dist
 from itertools import combinations
 from dataclasses import replace
@@ -14,6 +15,19 @@ import near_pose
 from scale_track import ScaleTrack
 
 
+# Replay can opt into sharing exact pixel measurements for one click.
+# A worker and a separate trial never inherit the caller's scratch space.
+click_work = ContextVar("click_work",default=None)
+
+
+def _labels(crop):
+    b,g,red = cv.split(crop)
+    mask = cv.bitwise_and(cv.compare(cv.subtract(cv.min(g,red),b),24,cv.CMP_GT),
+                          cv.compare(g,60,cv.CMP_GT))
+    _,labels,boxes,_ = cv.connectedComponentsWithStats(mask)
+    return labels,boxes
+
+
 def _components(image, anchor, height, *, coarse=False, torso=False, include_slim=False):
     """Propose a scale from a connected outline. Don't choose the nearest of two."""
     x,y = map(round,anchor)
@@ -24,11 +38,14 @@ def _components(image, anchor, height, *, coarse=False, torso=False, include_sli
     if not (0<=x<1920 and 0<=y<1080):
         return
     crop = image[top:y+r+1,left:x+r+1]
-    b,g,red = cv.split(crop)
-    # Unsigned saturated subtraction preserves the >24 test.
-    mask = cv.bitwise_and(cv.compare(cv.subtract(cv.min(g,red),b),24,cv.CMP_GT),
-                          cv.compare(g,60,cv.CMP_GT))
-    _,labels,boxes,_ = cv.connectedComponentsWithStats(mask)
+    work = click_work.get()
+    if work is not None and image is work.image:
+        key = left,top,crop.shape
+        if key not in work.labels:
+            work.labels[key] = _labels(crop)
+        labels,boxes = work.labels[key]
+    else:
+        labels,boxes = _labels(crop)
     minimum = .25 if height is None or include_slim else .29
     # Skip tiny flecks before entering the Python loop. The same height
     # test remains below together with all shape and ambiguity checks.
@@ -266,7 +283,12 @@ class Target:
                      _stripe_stack(image,(seed.x,seed.y),seed.h,allow_offset=not measured_split))
             if found and dist(found[0],(seed.x,seed.y))<=6:
                 self.side = found[2]
-        if not self.ref.valid or self.ref.locate(normalized,base.x,base.y,centered=centered) is None:
+        check = None
+        if self.ref.valid and match_pool is not None and click_work.get() is not None:
+            # The reference pixels and search span are now immutable. The
+            # click test and self-check use separate read-only search windows.
+            check = match_pool.submit(self.ref.locate,normalized,base.x,base.y,centered=centered)
+        elif not self.ref.valid or self.ref.locate(normalized,base.x,base.y,centered=centered) is None:
             raise ValueError("選択対象の位置、大きさ、外観を確認してください。")
         self.check_pose = False
         short = False
@@ -283,11 +305,15 @@ class Target:
         self.measured_split = measured_split and self.side is None
         if self.measured_split:
             if self.body is None:
+                if check is not None and check.result() is None:
+                    raise ValueError("選択対象の位置、大きさ、外観を確認してください。")
                 raise ValueError("選択対象の縞を確認できません。")
             self.check_pose = True
             self.scale.calibrate_split(image,anchor)
             self.scale.split = True
         hit = self.locate(image,anchor)
+        if check is not None and check.result() is None:
+            raise ValueError("選択対象の位置、大きさ、外観を確認してください。")
         if short and not self.check_pose and (hit is None or dist(hit,anchor)>6):
             # Prefer the established match for a frontal view when it
             # already agrees with the click. Choose once, never after loss.

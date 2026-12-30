@@ -97,11 +97,12 @@ class _Post:
 
 
 class Shelf:
-    def __init__(self,image,seed):
+    def __init__(self,image,seed,*,candidates=None):
         self.posts = []
         self.disagreement = False
         radius = round(seed.h*.27)
-        for _,u,v in sorted(_candidates(image,seed.x,seed.y,seed.h),reverse=True):
+        find = _candidates if candidates is None else candidates
+        for _,u,v in sorted(find(image,seed.x,seed.y,seed.h),reverse=True):
             if any(abs(u-p.pos[0])<seed.h for p in self.posts):
                 continue
             patch = _tile(image,(u,v),radius)

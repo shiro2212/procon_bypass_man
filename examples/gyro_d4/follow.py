@@ -11,7 +11,7 @@ import numpy as np
 from camera import displacement, prepare
 from forecast import estimate, linear, WINDOW, damped, turning
 
-from appearance import Target, outlines
+from appearance import Target, outlines, click_work
 from shelf import Shelf
 from outline import confirm, initial_height
 from pan import near_step, pan_step, shelf_step
@@ -82,7 +82,9 @@ def observe(images, first, seed, *, match_pool=None, target_image=None, verify_c
     pending = shelf = None
     if match_pool is not None:
         pending = match_pool.submit(prepare,prev,seed.x,seed.y,seed.h)
-        shelf = match_pool.submit(Shelf,prev,seed)
+        work = click_work.get()
+        shelf = match_pool.submit(work.shelf if work is not None else Shelf,prev,seed)
+        del work
     ref = Target(reference,seed,measured_split=split,match_pool=match_pool,
                  verify_clipped=verify_clipped,verify_slim=verify_slim)
     del reference

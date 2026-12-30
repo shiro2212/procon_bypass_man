@@ -87,3 +87,5 @@ python3 -B -m unittest discover -s test -p 'gyro_d5_balloon*_test.py'
 ```
 
 `freeze.json` に実装・モデル・計画のハッシュ、`pairs.jsonl` に各フレームの時刻・位置・補正・再確認履歴、`byclip.csv` に各試行、`summary.json` に全体の比較を保存する。`hybrid` が比較元、`lock` が改善版。
+
+次の比較は [35msの期限を守るための録画処理の高速化](BALLOON_SPEED.md) を参照。

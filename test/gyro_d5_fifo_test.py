@@ -120,7 +120,7 @@ class FollowRoundTrip(FollowFixture):
     def test_two_selections_require_two_presses(self):
         for selection in (1, 2):
             self.hold(selection)
-            for gz in (-20, 0, 20):
+            for gz in (-40, -20, 0, 20, 40):
                 self.send(selection, "hold", gz)
                 self.step(True, gz)
             self.step(False)
@@ -131,7 +131,7 @@ class FollowRoundTrip(FollowFixture):
     def test_wait_is_zero_even_when_held_longer_than_the_follow_limit(self):
         self.step(True)
         first = self.now
-        for _ in range(150):
+        for _ in range(210):
             self.step(True)
             self.relay.scan()
         self.assertEqual(self.relay.press, first)
@@ -200,7 +200,7 @@ class FollowRoundTrip(FollowFixture):
         self.step(True)
         self.send(1, "wait")
         self.now += 500
-        self.send(1, "stop", 20)  # USB has not yet seen even the zero
+        self.send(1, "stop", 40)  # USB has not yet seen even the zero
         self.step(True)
         self.send(1, "stop", 20)
         self.step(True)
@@ -268,7 +268,8 @@ class FollowRoundTrip(FollowFixture):
     def test_old_wire_and_invalid_initial_values_are_rejected(self):
         self.step(True)
         for line in (b"F1 1 1 50498000 0\n", b"F2 1 1 50498000 0 0\n",
-                     b"F2 1 1 50498000 50465000 20\n", b"F2 1 1 50498000 50465000 -21\n"):
+                     b"F2 1 1 50498000 50465000 20\n", b"F2 1 1 50498000 50465000 -21\n",
+                     b"F2 1 1 50498000 50465000 40\n", b"F2 1 1 50498000 50465000 -40\n"):
             with self.assertRaises(ValueError):
                 self.relay.accept(line)
         self.assertFalse(self.relay.sent)
@@ -330,6 +331,18 @@ class FollowRoundTrip(FollowFixture):
         self.send(1, "stop")
         self.step(True, at=start+40_559)
 
+    def test_stronger_renewal_cannot_extend_the_permit_past_50ms(self):
+        self.hold(1)
+        self.send(1, "hold", 40, ttl=50_000)
+        self.step(True, 40)
+        sent = dict(self.relay.sent)
+        with self.assertRaises(ValueError):
+            self.send(1, "hold", -40, ttl=50_001)
+        self.assertEqual(self.relay.sent, sent)
+        self.step(True, 40)
+        self.step(True, 40)
+        self.step(True)  # no renewal at the rejected strength
+
     def test_silence_and_disconnect_both_cancel(self):
         self.hold(1)
         self.send(1, "hold", -20)
@@ -340,8 +353,8 @@ class FollowRoundTrip(FollowFixture):
         for _ in range(4):
             self.step(False)
         self.hold(2)
-        self.send(2, "hold", 20)
-        self.step(True, 20)
+        self.send(2, "hold", 40)
+        self.step(True, 40)
         self.pipe.close()
         self.step(True)
         self.step(True)

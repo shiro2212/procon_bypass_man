@@ -217,7 +217,8 @@ def _stripe_stack(image,anchor,height,previous=None,*,allow_offset=True):
 
 
 class Target:
-    def __init__(self,image,seed,*,measured_split=False,match_pool=None):
+    def __init__(self,image,seed,*,measured_split=False,match_pool=None,verify_clipped=None):
+        self.verify_clipped = None
         self.match_pool = match_pool
         # D3 checks the gap to a competing peak five pixels away. At
         # close range that distance can fall within the same broad peak.
@@ -295,6 +296,9 @@ class Target:
         if not measured_split and short and self.check_pose and near_pose.extent(image,anchor,seed.h):
             self.scale.calibrate_split(image,anchor)
 
+        # Optional second measurement is for established tracks only.
+        self.verify_clipped = verify_clipped
+
     def _same_side(self,image,center,h):
         # Keep the original D3 template. A plausible barcode or a surviving
         # outline alone does not establish that this is the selected object.
@@ -349,9 +353,14 @@ class Target:
             result = near_pose.profile(image,anchor,self.ref.target,self.height,proposal,split,
                                        measured=self.measured_split,check_rim=rim_allowed,
                                        match_pool=self.match_pool)
-            if not result or not near_pose.four_bands(result[2]):
+            if not result:
                 return None
-            center,h,_,rim = result
+            center,h,patch,rim = result
+            if not near_pose.four_bands(patch):
+                if not (self.verify_clipped and self.measured_split and split and not rim
+                        and len(self.scale.recent)>=3 and abs(h-self.height)<=.05*self.height
+                        and self.verify_clipped(image,center,h,patch)):
+                    return None
             if self.measured_split and self.scale.recent:
                 if self.initial<120 and not _small_feet(image,center,h):
                     return None

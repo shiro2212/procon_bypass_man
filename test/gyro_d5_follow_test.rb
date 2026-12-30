@@ -19,6 +19,7 @@ class FollowTest < D0Test
       check(true)
     end
     basic
+    gain_changes
     preselection
     interlocks
     input_wait
@@ -61,7 +62,7 @@ class FollowTest < D0Test
     @fields = @log.lines.last.chomp.split(",")
     event = @fields[7]
     dz = Integer(@fields[9])
-    check(@fields[8] == "0" && [-20, 0, 20].include?(dz))
+    check(@fields[8] == "0" && [-40, -20, 0, 20, 40].include?(dz))
     check(dz.zero? || (buttons == [:right] && %w[active fault].include?(event)))
     expected = packet.dup
     if (packet.getbyte(5) & 4) != 0 && @data["current_layer_key"] == "up"
@@ -116,16 +117,46 @@ class FollowTest < D0Test
     end
   end
 
+  def gain_changes
+    session do
+      start
+      [-20, -40, -20, 0, 20, 40].each do |gz|
+        check(step(gz: gz) == "active" && @fields[9] == gz.to_s)
+      end
+      check(step([], gz: 40) == "release" && @fields[9] == "0")
+      check(step(gz: 40) != "active")
+      summary = GyroD0Summary.new
+      @log.lines.each { |line| summary.add(line) }
+      check(summary.clean?)
+    end
+    [-40, 40].each do |gz|
+      session do
+        hold
+        check(step(gz: gz) == "fault" && @fields[9] == "0")
+      end
+    end
+    # Test invalid renewals after a confirmed zero so the start guard
+    # cannot mask an over-permissive numeric parser.
+    [-60, -41, -39, -21, 1, 19, 30, 39, 41, 60].each do |gz|
+      session do
+        start
+        check(step(gz: gz) == "fault" && @fields[9] == "0")
+      end
+    end
+  end
+
   def preselection
     session do
       hold
-      # Time spent waiting (including over two seconds) is always zero and
-      # cannot exhaust the separate two-second window after USB start.
-      150.times { check(step(gz: nil) == "follow_wait" && @fields.size == 16) }
+      # Pre-hold longer than the entire follow window, then use exact
+      # 15 ms reports to exercise the exclusive 3 s boundary.
+      200.times { check(step(gz: nil) == "follow_wait" && @fields.size == 16) }
       @data = JSON.parse(JSON.generate(@data))
-      check(step == "start" && @fields[9] == "0")
-      126.times { check(step(gz: 20) == "active") }
-      check(step(gz: 20) == "follow_stop")
+      check(step(age: 0, after: 0) == "start" && @fields[9] == "0")
+      first = Integer(@fields[3])
+      199.times { check(step(gz: 40, age: 0, after: 0) == "active" && @fields[9] == "40") }
+      check(step(gz: 40, age: 0) == "follow_stop" && @fields[9] == "0")
+      check(Integer(@fields[3]) == first + 3_000_000)
       check(step(gz: 0) != "start")
       @selection += 1
       @sequence = 0

@@ -26,7 +26,7 @@ class HeldClickIntegration(fifo.FollowFixture):
     def host_ns(self):
         return (self.now+17_000_000)*1000
 
-    def send_frame(self, click, expected, age=.010):
+    def send_frame(self, click, expected, age=.010, *, gz=-20):
         # Only transport and clocks are faked. Both ends encode and validate
         # their own timestamps, sequence numbers, state and command.
         with (patch.object(link, "os") as transport, patch.object(link, "time") as host,
@@ -35,7 +35,7 @@ class HeldClickIntegration(fifo.FollowFixture):
             host.monotonic_ns.return_value = self.host_ns()
             pi.monotonic_ns.return_value = self.now*1000
             transport.write.side_effect = lambda fd, data: len(data)
-            phase = self.mac.grant(1, now-age, -20, clicked_at=click)
+            phase = self.mac.grant(1, now-age, gz, clicked_at=click)
             if phase == "stop":
                 transport.write.assert_not_called()
             else:
@@ -46,22 +46,36 @@ class HeldClickIntegration(fifo.FollowFixture):
             self.assertEqual(phase, expected)
 
     def start(self):
-        for _ in range(140):  # Waiting for a click must not use up the 2 s limit.
+        for _ in range(210):  # Waiting for a click must not use up the 3 s limit.
             self.step(True)
         click = self.host_ns()/1e9
         for _ in range(6):  # Collect motion evidence.
             self.step(True)
         self.send_frame(click, "wait")
         self.step(True)
+        self.started = self.now
         self.send_frame(click, "hold")
         self.step(True)  # Acknowledges the zero start.
         self.send_frame(click, "hold")
         self.step(True, -20)
         return click
 
+    def test_changing_strengths_never_restarts_the_three_second_limit(self):
+        click = self.start()
+        strengths = (40, 20, 0, -20, -40)
+        for i in range(197):
+            gz = strengths[i % len(strengths)]
+            self.send_frame(click, "hold", gz=gz)
+            self.step(True, gz)
+        self.assertEqual(self.now-self.started, 2_985_000)
+        self.send_frame(click, "hold", gz=40)
+        self.step(True)  # stop at exactly 3 s despite a fresh permit
+        self.send_frame(click, "stop", gz=40)
+        self.step(True)
+
     def test_preheld_click_and_release_before_client_notices(self):
         click = self.start()
-        self.send_frame(click, "hold")
+        self.send_frame(click, "hold", gz=40)
         self.step(False)  # A queued nonzero renewal cannot overtake release.
         self.step(True)
         self.send_frame(click, "stop")
@@ -69,9 +83,11 @@ class HeldClickIntegration(fifo.FollowFixture):
 
     def test_stale_mac_frame_cannot_renew_the_previous_command(self):
         click = self.start()
-        self.send_frame(click, "stop", age=.035001)
+        self.send_frame(click, "hold", gz=40)
+        self.step(True, 40)
+        self.send_frame(click, "stop", age=.035001, gz=-40)
         # The last fresh lease lasts at most 40 ms from its send time.
-        self.step(True, -20)
+        self.step(True, 40)
         self.step(True)
         self.step(True)
 

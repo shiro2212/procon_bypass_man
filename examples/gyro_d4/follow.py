@@ -63,7 +63,7 @@ def consistent_step(pos, hit, anchor, height, steps):
             and dist((hit[0]-anchor[0],hit[1]-anchor[1]),prior)<=6)
 
 
-def observe(images, first, seed, *, match_pool=None, target_image=None):
+def observe(images, first, seed, *, match_pool=None, target_image=None, verify_clipped=None):
     """Yield the selected trajectory. A stop is terminal, including on a new match."""
     pts,prev = next(images)
     if (not isfinite(pts) or pts<0 or not isfinite(seed.x) or not isfinite(seed.y)
@@ -82,7 +82,8 @@ def observe(images, first, seed, *, match_pool=None, target_image=None):
     if match_pool is not None:
         pending = match_pool.submit(prepare,prev,seed.x,seed.y,seed.h)
         shelf = match_pool.submit(Shelf,prev,seed)
-    ref = Target(reference,seed,measured_split=split,match_pool=match_pool)
+    ref = Target(reference,seed,measured_split=split,match_pool=match_pool,
+                 verify_clipped=verify_clipped)
     del reference
     wall = shelf.result() if shelf else Shelf(prev,seed)
     shelf_reference = ref.initial<120 and bool(wall.posts)

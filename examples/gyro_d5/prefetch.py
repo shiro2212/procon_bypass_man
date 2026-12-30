@@ -6,6 +6,7 @@ from threading import Lock
 from follow import Seed, observe
 from outline import snap_center
 from preview_track import MAX_CLICK
+from practice import verify_clipped
 
 
 # At 60 Hz only the last few frames can still be selected. Retired jobs
@@ -54,7 +55,7 @@ class _Candidate:
                     # The click consumer independently recomputes this center.
                     self.point = snap_center(f.image,self.hover)
                     self.rows = observe(iter(self.inbox.popleft,None),f.index,Seed(*self.point),
-                                        match_pool=self.matches)
+                                        match_pool=self.matches,verify_clipped=verify_clipped)
                 self.inbox.append((f.pts,f.image))
                 row = next(self.rows)
                 if row.stop:

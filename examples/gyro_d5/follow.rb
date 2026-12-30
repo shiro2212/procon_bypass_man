@@ -8,9 +8,9 @@ module GyroD5
   class Follow < GyroD0::Pulse
     Pulse = GyroD0::Pulse
     Gate = GyroD2::Gate
-    LINE = /\AF2 ([1-9]\d{0,18}) ([1-9]\d{0,18}) ([1-9]\d{0,18}) ([1-9]\d{0,18}) (-20|0|20)\n\z/n.freeze
+    LINE = /\AF2 ([1-9]\d{0,18}) ([1-9]\d{0,18}) ([1-9]\d{0,18}) ([1-9]\d{0,18}) (-40|-20|0|20|40)\n\z/n.freeze
     TTL = 50_000
-    LIMIT = 2_000_000
+    LIMIT = 3_000_000
 
     def self.open(path)
       Gate.open_fifo(path, "follow") { |io| new(io) }
@@ -186,7 +186,7 @@ module GyroD5
       return Result.new(base, :follow_wait, 0, 0) unless lease
       return stop(state, base, :follow_stop) unless lease[3] == state["start"]
 
-      # Waiting for a click consumes none of the two-second follow window.
+      # Waiting for a click consumes none of the three-second follow window.
       state["limit"] ||= read_us + LIMIT
       state["until"] = [lease[2], state["limit"]].min
       return stop(state, base, :follow_stop) if now >= state["until"]

@@ -53,7 +53,7 @@ class GyroD0Summary
     follow = pitch&.start_with?("F")
     if follow
       match = /\AF([1-9]\d{0,18})\.([1-9]\d{0,18})\.([1-9]\d{0,18})\z/.match(pitch)
-      return invalid unless match && dy.zero? && [-20, 0, 20].include?(dz)
+      return invalid unless match && dy.zero? && [-40, -20, 0, 20, 40].include?(dz)
       if %w[start active].include?(event)
         return invalid unless down && attempts == "1" && (status != "ok" || disposition == "direct") &&
                               write < match[3].to_i && write - read <= 10_000

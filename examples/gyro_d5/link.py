@@ -114,7 +114,7 @@ class FollowLink:
             self.stop_reason = "RELEASE"
         if (not 0<=now-received<=.035 or now-self.probe[3]/1e9>30
                 or not self.probe[3]/1e9<=clicked_at<=received
-                or type(gz) is not int or gz not in (-20,0,20)):
+                or type(gz) is not int or gz not in (-40,-20,0,20,40)):
             return "stop"
         if index!=self.index:
             if index<=self.index or self.pending is not None:

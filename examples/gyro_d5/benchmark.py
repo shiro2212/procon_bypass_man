@@ -1,6 +1,6 @@
 """Offline D5 timings on two fixed, predecoded windows. No camera or SSH."""
 import argparse
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -96,10 +96,62 @@ def arrival(L,practice,frames,point,repeats,prefetch):
     print(counts)
 
 
+def follow(L,practice):
+    """Fixed decision time. A passive recording cannot react to a gyro command."""
+    cases = (("rail-long",(21900,22164,22270,370136,371903),(981,241)),
+             ("near-clipped",(20700,20700,20734,345687,346254),(1043,478)),CASES[1])
+    for name,window,point in cases:
+        sim = L.Simulation()
+        counts = Counter()
+        with closing(L.recording(L.REFERENCE,*window)) as frames, ThreadPoolExecutor(4) as pool:
+            trial = L.Trial(practice,sim,pool,clock=lambda:frame.received+.010)
+            for i,(pts,image) in enumerate(frames):
+                frame = L.Frame(i,pts,image,pts+.0097)
+                view = trial.step(frame,L.Click(0,point,True) if not i else None)
+                if view.status=="STOP":
+                    break
+                counts[view.status] += 1
+            trial.reset()
+        print(name,"tracked",sum(counts.values()),"states",dict(counts),
+              "commands",dict(Counter(sim.decisions)),"end",view.reason or "window")
+
+
+def feedback(L):
+    """Sensitivity example, not a calibration of sustained motion or game hits."""
+    from control import horizontal
+    from forecast import turning, WINDOW
+    from forecast_check import ForecastCheck
+    # D1 medians per nominal 180 ms, linearly spread over a 60 Hz sequence.
+    travel = {0:0,20:7.05,40:13.57}
+    for speed in (30,60,120):
+        errors = []
+        for side in (-1,1):
+            x = 960+side*60
+            path = deque(maxlen=WINDOW)
+            check = ForecastCheck()
+            pending = deque([0.0]*6)
+            # A fixed two seconds for BOTH controllers. Qualified target
+            # throughout. Include the initial zero commands in this window.
+            for i in range(120):
+                t = i/60
+                path.append((t,x,540))
+                prediction = turning(path,.100,paired_x=True)
+                caution = check.update(t,(x,540),prediction)
+                view = L.View(L.Frame(i,t,None),"TRACKING",(x,540),80,
+                              prediction=prediction,caution=caution)
+                gz = horizontal(view) if i>=2 else 0
+                pending.append(np.sign(gz)*travel[abs(gz)]/(60*.180))
+                x += speed*side/60+pending.popleft()
+            errors.append(round(abs(x-960),2))
+        print("model",speed,"px/s, |error| after 2 s, left/right px",errors)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats",type=int,default=10)
-    parser.add_argument("--arrival",action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--arrival",action="store_true")
+    mode.add_argument("--follow",action="store_true",help="check continuity and delayed response")
     parser.add_argument("--tree",type=Path,default=Path(__file__).resolve().parents[2])
     args = parser.parse_args()
     if not 1<=args.repeats<=100:
@@ -109,6 +161,10 @@ def main():
     import live as L
     L.cv.setNumThreads(2)
     practice = L.Practice(L.REFERENCE)
+    if args.follow:
+        follow(L,practice)
+        feedback(L)
+        return
     prefetch = getattr(L,"Prefetch",None)
     print("OpenCV",L.cv.__version__,"prefetch",bool(prefetch))
     all_track = []

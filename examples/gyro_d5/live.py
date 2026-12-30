@@ -56,13 +56,12 @@ def simulate(practice,window,point):
 
 def check(practice):
     left = simulate(practice,(21900,22164,22248,370136,371536),(981,241))
-    # The original raw near click loses the balloon after snapping. Keep
-    # this negative case; one frame later the corrected center stays visible.
-    lost = simulate(practice,(20700,20700,20734,345687,346254),(1043,478))
+    # Recheck the full fourth stripe when the initial crop cuts its end.
+    clipped = simulate(practice,(20700,20700,20734,345687,346254),(1043,478))
     right = simulate(practice,(20700,20701,20734,345703,346254),(1051,477))
-    if lost or set(left)!={0,20} or set(right)!={0,-20}:
+    if set(left)!={0,20,40} or any(set(case)!={0,-40} for case in (right,clipped)):
         raise RuntimeError("既存録画で左右の判定を確認できません。")
-    print(f"[D5] 録画確認 OK。模擬先押しと中心補正で左補正 {left.count(20)} 枚、右補正 {right.count(-20)} 枚。実機への送信なし。")
+    print(f"[D5] 録画確認 OK。上段の左補正は20が{left.count(20)}枚、40が{left.count(40)}枚。近距離の右補正は開始位置別に{clipped.count(-40)}枚と{right.count(-40)}枚。実機への送信なし。")
 
 
 def draw(view,fps,hover):
@@ -76,12 +75,13 @@ def draw(view,fps,hover):
     def text(msg,x,y,scale=.55,ink=white):
         cv.putText(canvas,msg,(x,y),cv.FONT_HERSHEY_DUPLEX,scale,ink,1,cv.LINE_AA)
     cv.rectangle(canvas,(0,0),(657,63),dark,-1)
-    text("D5   |   YELLOW   /   X ONLY   /   LOW",18,23,.48)
+    text("D5   |   YELLOW   /   X ONLY   /   20-40",18,23,.48)
     text(view.status,18,51,.70,color)
     hints = {"READY":"Hold D-pad RIGHT, then Shift + click",
              "CHECK":"Checking motion   /   Keep holding RIGHT",
              "ARMING":"Checking hold   /   Keep holding RIGHT",
-             "HELD":"Release to stop   /   max 2 s",
+             "HELD":"Release to stop   /   max 3 s",
+             "VERIFY":"Checking motion   /   Zero command",
              "STOP":"Release D-pad    "+view.reason}
     text(hints[view.status],173,50,.58,color)
     if view.status=="STOP":

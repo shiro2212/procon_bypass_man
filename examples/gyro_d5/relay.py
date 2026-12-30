@@ -88,9 +88,10 @@ class Relay:
                 self.idle = self.press = self.wait_edge = 0
             else:
                 raw,out = map(bytes.fromhex,row[10:12])
+                pi._need(row[9] in ("-40","-20","0","20","40"))
                 gz = int(row[9])
                 pi._need(len(raw) in (49,64) and len(raw)==len(out)==int(row[5])
-                         and raw[0]==out[0]==48 and row[8]=="0" and gz in (-20,0,20)
+                         and raw[0]==out[0]==48 and row[8]=="0"
                          and pi._imu(raw,out,gz))
                 if gap:
                     self.press = 0
@@ -149,7 +150,7 @@ class Relay:
                 self.state = "hold"
 
     def accept(self,line):
-        pi._need(re.fullmatch(rb"F2 (?:[1-9]\d{0,18} ){4}(?:-20|0|20)\n",line))
+        pi._need(re.fullmatch(rb"F2 (?:[1-9]\d{0,18} ){4}(?:-40|-20|0|20|40)\n",line))
         index,seq,expiry,click,gz = map(int,line.split()[1:])
         self.scan()
         self.pipe._verify(self.pipe._fifo())

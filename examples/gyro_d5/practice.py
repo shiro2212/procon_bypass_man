@@ -8,6 +8,8 @@ import cv2 as cv
 import numpy as np
 
 from follow import recording
+from cover import features
+from near_pose import four_bands
 
 
 # Only the exact decoded Japanese prompts from the local yellow trial.
@@ -44,6 +46,25 @@ def _stripes(ink,g,top):
             &(widths.min(axis=1)>=2)&(widths.max(axis=1)<=10)
             &(dark.sum(axis=1)>=3))
     return np.count_nonzero(good)>=4
+
+
+def verify_clipped(image,center,height,patch):
+    """Check a cropped last band at the same measured position and full height."""
+    black = patch[:,10:18,0].mean(axis=1)<.22
+    edges = np.flatnonzero(np.diff(black.astype(int)))
+    spacing = np.diff(edges[::2])
+    if (height<120 or black[0] or not black[-1] or len(edges)!=7
+            or not np.all((spacing>=6)&(spacing<=12))):
+        return False
+    # The raw match can truncate the bottom band before the feet are
+    # measured. Require the entire stripe pattern in a new sample. Do not
+    # move the center, search other heights or infer a missing stripe.
+    x,y = center
+    s = height/80
+    m = np.array([[s,0,x-30*s],[0,s,y-43*s]])
+    tile = cv.warpAffine(image,m,(61,87),flags=cv.INTER_LINEAR|cv.WARP_INVERSE_MAP)
+    return (four_bands(features(tile)[17:59,16:44])
+            and Practice.yellow(image,center,height))
 
 
 class Practice:

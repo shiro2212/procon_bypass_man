@@ -167,7 +167,7 @@ class WireTest(unittest.TestCase):
                     stream.write(f"D0,session,31,{press},{press},49,ok,follow_wait,0,0,{raw.hex()},{out},0,1,-,direct\n")
                 time.sleep(.006)
                 start = time.monotonic()
-                self.assertEqual(wire.grant(1,start,20,clicked_at=start),"wait")
+                self.assertEqual(wire.grant(1,start,40,clicked_at=start),"wait")
                 self.assertTrue(select.select([wire.link.process.stdout],[],[],1)[0])
                 wire.poll()
                 self.assertIsNone(wire.pending)
@@ -186,7 +186,8 @@ class WireTest(unittest.TestCase):
     @patch("link.os.write")
     @patch("link.time.monotonic",return_value=1.1)
     def test_expired_frame_no_send_no_arbitrary_strength(self,clock,write):
-        for received,gz in [(1.01,20),(1.12,0),(1.09,21),(1.09,-60),(1.09,True)]:
+        for received,gz in [(1.064999,40),(1.12,0),(1.09,21),(1.09,-39),(1.09,41),
+                            (1.09,-60),(1.09,True),(1.09,False),(1.09,40.0),(1.09,"40")]:
             self.assertEqual(self.wire.grant(1,received,gz,clicked_at=1.01),"stop")
         write.assert_not_called()
 
@@ -199,14 +200,14 @@ class WireTest(unittest.TestCase):
             packets.append(data)
             return len(data)
         with patch("link.os.write",side_effect=collect):
-            w.grant(1,1.07,20,clicked_at=1.02)
+            w.grant(1,1.07,-40,clicked_at=1.02)
             w.grant(1,1.08,20,clicked_at=1.02)
             self.assertEqual(len(packets),1)
             w.link.process.stdout.read.side_effect = [b'[1,1,"wa', b'it",1098000000]\n',
                                                       b'[1,2,"hold",1099000000]\n',b'[1,3,"stop",1099999999]\n']
             w.poll()
             self.assertIsNotNone(w.pending)
-            self.assertEqual(w.grant(1,1.08,20,clicked_at=1.02),"wait")
+            self.assertEqual(w.grant(1,1.08,40,clicked_at=1.02),"wait")
             self.assertEqual(w.grant(1,1.09,-20,clicked_at=1.02),"hold")
             self.assertEqual(w.grant(1,1.10,20,clicked_at=1.02),"stop")
         self.assertEqual([int(p.split()[5]) for p in packets],[0,0,-20])
@@ -250,6 +251,11 @@ class WireTest(unittest.TestCase):
         w.link.process.stdout.read.return_value = b'[1,1,"hold",1099000000]\n'
         with self.assertRaises(ValueError):
             w.poll()
+
+    def test_relay_rejects_noncanonical_strengths_before_any_io(self):
+        for bad in ("21","-39","41","-60","-0","+40","040","40.0","40 ","-40 0","40\n"):
+            with self.subTest(gz=bad),self.assertRaises(ValueError):
+                Relay.accept(None,f"F2 1 2 550000 490000 {bad}\n".encode("ascii"))
 
     def test_relay_rejects_invalid_lines_before_any_io(self):
         for line in (b"F1 1 1 120 21\n",b"F1 1 1 123 -20 20\n",b"F1 0 1 10 0\n",

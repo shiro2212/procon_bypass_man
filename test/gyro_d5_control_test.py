@@ -23,13 +23,24 @@ def tracked(i,x,flow=(0,0),forecast=None):
 
 class FeedbackTests(unittest.TestCase):
     def test_zero_on_caution_or_reversal_never_reverse_on_prediction_alone(self):
-        self.assertEqual(horizontal(tracked(0,900)),20)
-        self.assertEqual(horizontal(tracked(0,1000)),-20)
+        self.assertEqual(horizontal(tracked(0,900)),40)
+        self.assertEqual(horizontal(tracked(0,1000)),-40)
         self.assertEqual(horizontal(tracked(0,1000,forecast=959)),0)
         self.assertEqual(horizontal(tracked(0,960,forecast=1060)),0)
         self.assertEqual(horizontal(tracked(0,964,forecast=1800)),0)
         self.assertEqual(horizontal(tracked(0,949,forecast=958)),0)
         self.assertEqual(horizontal(replace(tracked(0,911),caution=True)),0)
+
+    def test_boost_needs_both_offsets_and_no_warning(self):
+        for sign in (1,-1):
+            for offset,lead,expected in ((24,24,40),(23,90,20),(50,23,20),
+                                         (30,0,0),(40,-60,0),(5,30,0)):
+                view = tracked(0,960+offset*sign,forecast=960+lead*sign)
+                self.assertEqual(horizontal(view),-expected*sign)
+                self.assertEqual(horizontal(replace(view,caution=True)),0)
+        for x in (float("nan"),float("inf")):
+            self.assertEqual(horizontal(tracked(0,x,forecast=1050)),0)
+            self.assertEqual(horizontal(tracked(0,1050,forecast=x)),0)
 
     def test_delayed_simulated_response_both_directions(self):
         for sign in (-1,1):
@@ -84,7 +95,7 @@ class TrialTests(unittest.TestCase):
         self.link.grant.assert_not_called()
         self.assertEqual(self.step(5).status,"ARMING")
         self.assertEqual(self.link.grant.call_args.kwargs["clicked_at"],tracked(0,990).frame.received)
-        self.assertEqual(self.link.grant.call_args.args[2],-20)
+        self.assertEqual(self.link.grant.call_args.args[2],-40)
         self.link.grant.return_value = "hold"
         self.assertEqual(self.step(6).status,"HELD")
         self.link.grant.return_value = "stop"
@@ -92,6 +103,74 @@ class TrialTests(unittest.TestCase):
         stopped = self.step(7)
         self.assertEqual((stopped.status,stopped.reason),("STOP","RELEASE"))
         self.assertFalse(self.trial.preview.tracking)
+
+    def feed(self,i,x,flow=(0,0),age=.008):
+        view = tracked(i,x,flow=flow)
+        self.clock = view.frame.received+age
+        with patch.object(self.trial.preview,"feed",return_value=view):
+            return self.trial.step(view.frame,live.Click(i,(x,540),True) if not i else None)
+
+    def test_wider_radius_only_after_hold_and_never_after_reset(self):
+        self.assertEqual(self.feed(0,1281).reason,"TARGET")
+        for i in range(7):
+            self.feed(i,1274+i)
+        self.assertEqual(self.feed(7,1281).reason,"TARGET")  # still ARMING
+        self.link.grant.return_value = "hold"
+        for i in range(7):
+            self.feed(i,1274+i)
+        for i in range(7,167):
+            self.assertEqual(self.feed(i,1274+i).status,"HELD")
+        self.assertEqual(self.feed(167,1441).reason,"TARGET")
+        self.assertEqual(self.feed(0,1281).reason,"TARGET")
+
+    def test_pan_verification_never_moves_and_is_bounded(self):
+        self.link.grant.return_value = "hold"
+        for i in range(7):
+            self.feed(i,900+i)
+        seen = 0
+        for i in range(7,45):
+            v = self.feed(i,906+6*(i-6),(5,0))
+            if v.status=="VERIFY":
+                seen += 1
+                self.assertEqual(self.link.grant.call_args.args[2],0)
+            elif v.status=="STOP":
+                self.assertEqual(v.reason,"MOTION")
+                break
+        self.assertTrue(0<seen<=13)
+        self.assertLess(i,37)
+        self.assertFalse(self.trial.held)
+
+    def test_no_verification_on_missing_flow_reversal_loss_or_stale_frame(self):
+        for mode in ("missing","reverse","target","stale","release"):
+            self.setUp()
+            self.link.grant.return_value = "hold"
+            for i in range(7):
+                self.feed(i,900+i)
+            for i in range(7,25):
+                v = self.feed(i,906+6*(i-6),(5,0))
+            self.assertEqual(v.status,"VERIFY")
+            if mode=="target":
+                self.practice.yellow.return_value = False
+            if mode=="release":
+                self.link.grant.return_value = "stop"
+                self.link.stop_reason = "RELEASE"
+            self.link.grant.reset_mock()
+            v = self.feed(25,1020 if mode!="reverse" else 1018,
+                          None if mode=="missing" else (5,0),.035001 if mode=="stale" else .008)
+            self.assertEqual(v.status,"STOP",mode)
+            if mode!="release":
+                self.link.grant.assert_not_called()
+            else:
+                self.assertEqual(self.link.grant.call_args.args[2],0)
+
+    def test_three_seconds_is_also_a_mac_limit(self):
+        self.link.grant.return_value = "hold"
+        for i in range(185):
+            v = self.feed(i,850+i)
+        self.assertEqual(v.status,"HELD")
+        self.link.grant.reset_mock()
+        self.assertEqual(self.feed(185,1035).reason,"LIMIT")
+        self.link.grant.assert_not_called()
 
     def test_label_or_shape_lost_stale_video_or_gui_never_renews(self):
         for failure in ("lobby","yellow","stale","gui"):

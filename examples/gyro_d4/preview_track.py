@@ -60,7 +60,8 @@ class Preview:
     A short history ties asynchronous clicks to the pixels the user saw.
     Only consecutive frames of that history can reach the same tracker.
     """
-    def __init__(self,clock=monotonic,*,match_pool=None,allow_purple=True):
+    def __init__(self,clock=monotonic,*,match_pool=None,allow_purple=True,verify_clipped=None):
+        self.verify_clipped = verify_clipped
         self.clock = clock
         self.match_pool = match_pool
         self.allow_purple = allow_purple
@@ -173,7 +174,8 @@ class Preview:
                     self.rows = self.prefetch.take(self.history,point,images)
                 if self.rows is None:
                     self.rows = observe(images,first.index,Seed(*point),
-                                        match_pool=self.match_pool,target_image=transform)
+                                        match_pool=self.match_pool,target_image=transform,
+                                        verify_clipped=self.verify_clipped)
                 view = self._advance(self.history.popleft(),start)
             except ValueError as exc:
                 return self._stop(frame,"REJECTED",str(exc))

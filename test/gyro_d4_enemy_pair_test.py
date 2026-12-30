@@ -107,6 +107,69 @@ class PairTest(unittest.TestCase):
         provenance = json.loads((self.out / "provenance.json").read_text())
         self.assertEqual(provenance["models"]["v29"], pair.digest(self.old))
 
+    def prepare_v30(self):
+        self.prepare_previous()
+        self.v30 = self.root / "v30"
+        self.third = self.v30 / "training" / "candidate.onnx"
+        self.third.parent.mkdir(parents=True)
+        self.third.write_bytes(b"v30")
+        with patch.object(pair.OnnxEnemy, "load", side_effect=self.detectors), \
+                patch.object(pair.cv, "imdecode", return_value=self.image):
+            pair.evaluate(self.root, self.images, self.baseline, self.third,
+                          self.v30 / "evaluation", previous=self.previous)
+        self.detectors.append(lambda _: [Detection(SMALL, .2), Detection(LARGE, .15)])
+
+    def four_models(self):
+        return pair.evaluate(self.root, self.images, self.baseline, self.candidate, self.out,
+                             previous=self.previous, v30=self.v30)
+
+    def test_four_models_replay_and_report_in_order(self):
+        self.prepare_v30()
+        with patch.object(pair.OnnxEnemy, "load", side_effect=self.detectors) as load, \
+                patch.object(pair.cv, "imdecode", return_value=self.image) as decode:
+            totals = self.four_models()
+        paths = [self.baseline, self.old, self.third, self.candidate]
+        self.assertEqual([c.args[0] for c in load.call_args_list], paths)
+        self.assertEqual(decode.call_count, 96)
+        self.assertEqual(len(totals), 48)
+        self.assertEqual(len(pair.read(self.out / "frames.csv")), 1152)
+        summary = [(r["model"], r["hits"], r["unmatched"]) for r in totals
+                   if r["threshold"] == .15 and r["alias"] == "all"]
+        self.assertEqual(summary, [("baseline", 12, 84), ("v29", 0, 0),
+                                   ("v30", 0, 0), ("candidate", 12, 180)])
+        provenance = json.loads((self.out / "provenance.json").read_text())
+        self.assertEqual(provenance["models"]["v30"], pair.digest(self.third))
+
+    def test_v30_requires_v29_and_verified_weights_before_inference(self):
+        self.prepare_v30()
+        with patch.object(pair.OnnxEnemy, "load") as load:
+            with self.assertRaisesRegex(ValueError, "requires --previous"):
+                pair.evaluate(self.root, self.images, self.baseline, self.candidate, self.out,
+                              v30=self.v30)
+            self.third.write_bytes(b"different v30")
+            with self.assertRaisesRegex(ValueError, "Previous model mismatch"):
+                self.four_models()
+            load.assert_not_called()
+        self.assertFalse(self.out.exists())
+
+    def test_reject_drift_in_v30_frame_or_aggregate_before_publishing(self):
+        self.prepare_v30()
+        for table in ("frames", "totals"):
+            path = self.v30 / "evaluation" / (table + ".csv")
+            original = path.read_bytes()
+            rows = pair.read(path)
+            row = next(r for r in rows if r["model"] == "candidate" and r["threshold"] == "0.025")
+            row["unmatched"] = "1"
+            path.unlink()
+            pair.write(path, rows)
+            with self.subTest(table=table), \
+                    patch.object(pair.OnnxEnemy, "load", side_effect=self.detectors), \
+                    patch.object(pair.cv, "imdecode", return_value=self.image), \
+                    self.assertRaisesRegex(ValueError, table + " results not reproduced"):
+                self.four_models()
+            self.assertFalse(self.out.exists())
+            path.write_bytes(original)
+
     def test_previous_hashes_and_protocol_checked_before_inference(self):
         self.prepare_previous()
         info = self.previous / "evaluation" / "provenance.json"

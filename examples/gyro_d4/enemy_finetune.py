@@ -84,13 +84,23 @@ def save_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
 
 
-def train_head(checkpoint, batch, selected, out, negatives=()):
+def chunks(rows, count):
+    """Evenly distribute all rows, including a non-divisible final group."""
+    return [rows[i*len(rows)//count:(i+1)*len(rows)//count] for i in range(count)]
+
+
+def train_head(checkpoint, batch, selected, out, negatives=(), *,
+               epochs=len(WIDTHS), negatives_per_epoch=None):
     import torch
     from ultralytics import YOLO
     from ultralytics.cfg import get_cfg
 
     rng = random.Random(SEED)
-    visits = schedule(negatives, len(selected), len(WIDTHS), SEED) if negatives else None
+    require(1 <= epochs <= len(WIDTHS) and selected, "Invalid training plan")
+    count = len(selected) if negatives_per_epoch is None else negatives_per_epoch
+    visits = schedule(negatives, count, epochs, SEED) if negatives else None
+    steps = (len(selected)+BATCH-1)//BATCH
+    require(not visits or steps <= count <= BATCH*steps, "Expected 1 to 3 negatives per step")
     if visits:
         save_json(out / "visits.json", [[dict(filename=r["filename"], flip=f) for r, f in epoch]
                                         for epoch in visits])
@@ -111,18 +121,18 @@ def train_head(checkpoint, batch, selected, out, negatives=()):
             layer.requires_grad_(False)
     params = [p for p in model.parameters() if p.requires_grad]
     original = [p.detach().clone() for p in params]
-    model.args = get_cfg(overrides=dict(epochs=len(WIDTHS), imgsz=640, batch=BATCH*(2 if negatives else 1),
+    model.args = get_cfg(overrides=dict(epochs=epochs, imgsz=640, batch=BATCH*(2 if negatives else 1),
                                        device="cpu",
                                        seed=SEED, lr0=LR, optimizer="AdamW", amp=False))
     criterion = model.init_criterion()
     optimizer = torch.optim.AdamW(params, lr=LR, weight_decay=.0005)
     log = []
-    for epoch in range(len(WIDTHS)):
+    for epoch in range(epochs):
         rows = rng.sample(selected, len(selected))
         losses = []
-        for start in range(0, len(rows), BATCH):
-            extra = visits[epoch][start:start+BATCH] if visits else ()
-            data = minibatch(batch, rows[start:start+BATCH], epoch, rng, extra)
+        extras = chunks(visits[epoch], steps) if visits else [()] * steps
+        for group, extra in zip(chunks(rows, steps), extras):
+            data = minibatch(batch, group, epoch, rng, extra)
             optimizer.zero_grad(set_to_none=True)
             loss, _ = criterion(model(data["img"]), data)
             objective = loss.sum()/len(data["img"])

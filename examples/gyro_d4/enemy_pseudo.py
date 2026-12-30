@@ -51,11 +51,11 @@ def teacher(path, side, plan):
     return model
 
 
-def views(image, boxes, full, patch):
+def views(image, boxes, full, patch, *, widths=(320, 576, 896)):
     """Detect in the whole frame and label-centered patches, including mirrored inputs."""
-    regions = [(0, 0, 1920, 1080)]
+    regions = [(0, 0, 1920, 1080)] if full is not None else []
     for x, y, u, v in boxes:
-        for w in (320, 576, 896):
+        for w in widths:
             left = max(0, min(1920 - w, round((x + u - w)/2)))
             top = max(0, min(1080 - w, round((y + v - w)/2)))
             if left + 8 <= x and u <= left + w - 8 and top + 8 <= y and v <= top + w - 8:

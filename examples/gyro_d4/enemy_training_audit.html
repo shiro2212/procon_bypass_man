@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>敵の高さと明るさを比べる｜D4 第36版</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f4f8;color:#19263d;font:15px/1.65 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif}
+main{max-width:1080px;margin:auto;padding:32px 18px 60px}
+h1{font-size:clamp(23px,4vw,33px);letter-spacing:.02em;margin:5px 0 10px}
+h2{font-size:18px;margin:0 0 10px}p{margin:7px 0}small,.hint,footer{color:#536078;font-size:13px}
+.tag{font-weight:750;color:#6344ab;letter-spacing:.1em}section{background:white;border:1px solid #dfe2ec;border-radius:16px;padding:20px;margin:18px 0}
+.controls,.key{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px}
+.controls{margin-top:20px}select{font:inherit;font-weight:550;margin-left:5px;padding:6px 9px;background:white;border:1px solid #acb3c7;border-radius:8px;color:inherit}
+.key{font-size:13px}b.dot{font-size:18px;margin-right:4px}svg{display:block;width:100%;min-width:590px}text{fill:#526279;font-size:14px}
+.plot,.table{overflow:auto}circle{cursor:pointer;stroke:white;stroke-width:.8}
+circle:hover,circle:focus{stroke:#07243f;stroke-width:2.6;outline:none}
+output{display:block;padding:9px 12px;background:#f2f5fb;font-size:14px;border-radius:9px;min-height:41px}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px;font-variant-numeric:tabular-nums}
+td,th{text-align:right;border-bottom:1px solid #e3e7f1;padding:9px 11px}th:first-child,td:first-child{text-align:left}
+th{font-size:13px;background:#f5f7fb}a{color:#4935a1}footer a{display:inline-block;margin:5px 12px 3px 0}
+@media(max-width:640px){main{padding:18px 10px}section{padding:14px}.controls{gap:9px}}
+</style></head>
+<body><main>
+<div class="tag">D4　／　第36版　　学習データの点検</div>
+<h1>敵の高さと明るさを比べる</h1>
+<p>元の学習データで紫の敵は最小51.4px。第31版で加えた29枠はすべて黄色でした。検証では50px未満の紫9枠がすべて見逃されています。</p>
+<div class="controls">
+<label>敵色<select id="ink"><option value="purple">紫</option><option value="yellow">黄</option><option value="all">両方</option></select></label>
+<label>高さ<select id="size"><option value="all">すべて</option><option value="tiny">28px未満</option><option value="small">50px未満</option><option value="mid">28〜74px</option><option value="upper">50〜74px</option><option value="large">75px以上</option></select></label>
+<label>明るい画素の割合<select id="cut"><option value="all">すべて</option><option value="low">20%未満</option><option value="high">20%以上</option></select></label>
+</div>
+<section><h2>学習と検証の分布</h2>
+<div class="key" id="legend"></div>
+<div class="plot"><svg id="scatter" viewBox="0 0 920 314" role="group" aria-label="横軸は敵の高さ、縦軸は明るい画素の割合"></svg></div>
+<output id="detail" aria-live="polite"></output>
+<p id="note" class="hint"></p></section>
+<section><h2>選んだ条件の内訳</h2>
+<div class="table"><table><thead><tr><th>対象</th><th>枠数</th><th>最小の高さ</th><th>明るい画素の割合<br>中央値</th><th>YOLO基準到達</th><th>最終検出</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p class="hint">試合別の行は検証の内訳です。学習データには採点結果がありません。検証のYOLO基準は信頼度0.15以上、IoU 0.50以上です。</p></section>
+<footer>
+<p>高さは元の1920×1080画面で測り、丸める前に区分しました。明るい画素はHSVのVが175を超える画素です。20%は集計用の目安です。枠内には背景や発光も含まれます。</p>
+<p>元の学習データは画像拡張前のラベル、第31版は疑似ラベル、検証は第35版の人手未確認の参照枠です。同じ試合内の枠は独立した試合数として数えられません。</p>
+<a href="boxes.csv">全枠の明細</a><a href="recordings.csv">配色の根拠</a><a href="coverage.csv">大きさと明るさの内訳</a><a href="sizes.csv">録画別の内訳</a>
+</footer></main>
+<script>
+const data=__BOX_DATA__;
+const el=id=>document.getElementById(id);
+const keys={base:["元の学習データ","#78859f"],v31:["第31版の追加学習","#187296"],
+    H:["検証 H チョウザメ造船","#8745c5"],I:["検証 I クサヤ温泉","#d55532"],rest:["検証 C〜G","#a57308"]};
+const result={detected:"検出",weak:"信頼度不足",no_candidate:"一致候補なし",d4:"D4で除外",assignment:"割当競合"};
+const group=r=>r.split==="v35"?(r.ink==="yellow"?"rest":r.source):r.split;
+const pct=x=>x==null?"—":(x*100).toFixed(1)+"%";
+const label=r=>[keys[group(r)][0],r.ink==="yellow"?"黄":"紫",r.filename+" #"+r.target,
+    r.height.toFixed(1)+"px",pct(r.bright),result[r.result]||""].filter(Boolean).join("　");
+function median(a){
+    a.sort((a,b)=>a-b);
+    return a.length?(a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2:null;
+}
+function show(){
+    const choice=el("ink").value,cut=el("cut").value,size=el("size").value;
+    const ranges={all:[0,1081],tiny:[0,28],small:[0,50],mid:[28,75],upper:[50,75],large:[75,1081]};
+    const [min,max]=ranges[size];
+    const rows=data.filter(r=>(choice==="all"||r.ink===choice)&&min<=r.height&&r.height<max&&
+        (cut==="all"||(r.bright!=null&&(cut==="low"?r.bright<.2:r.bright>=.2))));
+    const draw=rows.filter(r=>r.bright!=null);
+    const right=max<=75?max:Math.max(125,Math.ceil(Math.max(0,...rows.map(r=>r.height))/25)*25);
+    const px=x=>70+(x-min)*818/(right-min),py=y=>253-y*224;
+    let chart="";
+    for(let i=0;i<=5;i++){
+        const y=py(i/5),x=px(min+i*(right-min)/5);
+        chart+='<path d="M70 '+y+'H888" stroke="#e1e6ef"/><text x="60" y="'+(y+5)+'" text-anchor="end">'+(20*i)+'%</text>';
+        chart+='<text x="'+x+'" y="275" text-anchor="middle">'+Number((min+i*(right-min)/5).toFixed(1))+'</text>';
+    }
+    chart+='<text x="70" y="17">明るい画素の割合</text><text x="478" y="303" text-anchor="middle">高さ（px）</text>';
+    for(let x of [50,75])if(min<x&&x<right)chart+='<path d="M'+px(x)+' 29V253" stroke="#adb6c7" stroke-dasharray="4 5"/>';
+    draw.forEach((r,i)=>{
+        chart+='<circle tabindex="0" data-i="'+i+'" cx="'+px(r.height)+'" cy="'+py(r.bright)+'" r="'+(r.split==="v35"?6:4.5)+'" fill="'+keys[group(r)][1]+'" fill-opacity="'+(r.split==="v35"?1:.62)+'"><title>'+label(r)+'</title></circle>';
+    });
+    el("legend").innerHTML=Object.entries(keys).filter(([k])=>rows.some(r=>group(r)===k))
+       .map(([,v])=>'<span><b class="dot" style="color:'+v[1]+'">●</b>'+v[0]+'</span>').join("");
+    el("scatter").innerHTML=chart;
+    el("detail").textContent=draw.length?"点にカーソルを合わせるかタップすると、画像名・高さ・明るさ・判定が表示されます。":"表示できる点がありません。";
+    for(let p of el("scatter").querySelectorAll("circle")){
+        p.onmouseenter=p.onfocus=p.onclick=()=>{el("detail").textContent=label(draw[+p.dataset.i]);};
+    }
+    el("note").textContent="該当 "+rows.length+"枠のうち "+draw.length+"枠を表示。明るさが未計測の枠は散布図と中央値から除外します。点が重なる場合があります。";
+    let html="";
+    function add(name,rs,test){
+        const n=rs.length, ratio=count=>test&&n?count+"/"+n:"—";
+        let cells=[name,n,n?Math.min(...rs.map(r=>r.height)).toFixed(1)+"px":"—",
+            pct(median(rs.map(r=>r.bright).filter(v=>v!=null))),ratio(rs.filter(r=>r.raw15).length),
+            ratio(rs.filter(r=>r.result==="detected").length)];
+        html+="<tr>"+cells.map(x=>"<td>"+x+"</td>").join("")+"</tr>";
+    }
+    for(let k of ["base","v31","v35"])add(k==="v35"?"検証合計":keys[k][0],rows.filter(r=>r.split===k),k==="v35");
+    for(let s of "CDEFGHI")if(choice==="all"||(choice==="purple")==="HI".includes(s)){
+        add("　"+(keys[s]?keys[s][0]:"検証 "+s),rows.filter(r=>r.source===s),true);
+    }
+    el("rows").innerHTML=html;
+}
+for(let s of document.querySelectorAll("select"))s.onchange=show;
+show();
+</script></body></html>

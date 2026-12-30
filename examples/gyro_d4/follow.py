@@ -8,7 +8,7 @@ from time import perf_counter
 import cv2 as cv
 import numpy as np
 
-from camera import displacement
+from camera import displacement, prepare
 from forecast import estimate, linear, WINDOW, damped, turning
 
 from appearance import Target, outlines
@@ -72,14 +72,19 @@ def observe(images, first, seed, *, match_pool=None, target_image=None):
     # Color conversion is local to the selected target. Background motion,
     # shelf references and duplicate checks must always see the raw pixels.
     reference = prev if target_image is None else target_image(prev,(seed.x,seed.y))
+    split = False
     if seed.h is None:
         height,split = initial_height(reference,(seed.x,seed.y))
         seed = Seed(seed.x,seed.y,height)
-        ref = Target(reference,seed,measured_split=split,match_pool=match_pool)
-    else:
-        ref = Target(reference,seed,match_pool=match_pool)
+    # Only jobs that read immutable pixels use the match pool. These jobs
+    # never wait for another job on that pool, even with one worker.
+    pending = shelf = None
+    if match_pool is not None:
+        pending = match_pool.submit(prepare,prev,seed.x,seed.y,seed.h)
+        shelf = match_pool.submit(Shelf,prev,seed)
+    ref = Target(reference,seed,measured_split=split,match_pool=match_pool)
     del reference
-    wall = Shelf(prev,seed)
+    wall = shelf.result() if shelf else Shelf(prev,seed)
     shelf_reference = ref.initial<120 and bool(wall.posts)
     pos = seed.x,seed.y
     yield Row(first,pts,pos,height=seed.h)
@@ -100,11 +105,20 @@ def observe(images, first, seed, *, match_pool=None, target_image=None):
         elif np.array_equal(prev[::64,::64],image[::64,::64]) and np.array_equal(prev,image):
             stop = "同一画像"
         else:
-            flow = displacement(prev,image,*pos,ref.height)
+            candidate = None
+            if pending is None:
+                flow = displacement(prev,image,*pos,ref.height)
+                support = wall.step(image,pos)
+            else:
+                if target_image is None and not ref.check_pose and ref.side is None:
+                    candidate = match_pool.submit(ref.anticipate,image,pos,ref.height)
+                # Independent shelf templates can run during optical flow.
+                posts = match_pool.submit(wall.step,image,pos) if wall.posts else None
+                flow = displacement(prev,image,*pos,ref.height,prepared=pending.result())
+                support = posts.result() if posts else wall.step(image,pos)
             # With no general background estimate, search around the
             # previous center. Relative speed still needs a valid reference.
             anchor = pos if flow is None else (pos[0]+flow[0],pos[1]+flow[1])
-            support = wall.step(image,pos)
             pan = None
             blocked = False
             if wall.disagreement and flow is None and shelf_reference:
@@ -133,7 +147,9 @@ def observe(images, first, seed, *, match_pool=None, target_image=None):
                 search = pos[0]+pan[0],pos[1]+pan[1]
             before = ref.height
             target = image if target_image is None else target_image(image,search)
-            hit = None if blocked else ref.locate(target,search)
+            if not blocked:
+                hit = (ref.locate(target,search,candidate.result()) if candidate is not None
+                       else ref.locate(target,search))
             if not blocked and hit is None and not ref.scale_stop and len(steps)>=3:
                 check = support
                 if check is None and shelf_reference and not wall.posts:
@@ -168,6 +184,10 @@ def observe(images, first, seed, *, match_pool=None, target_image=None):
             hit = None
             recent.clear()
         else:
+            # Start with the accepted position only. No future image, click,
+            # motion decision or permission participates in this work.
+            if match_pool is not None:
+                pending = match_pool.submit(prepare,image,*hit,ref.height)
             steps.append((hit[0]-pos[0],hit[1]-pos[1]))
             recent.append(speed)
             velocity = relative_speed(recent)

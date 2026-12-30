@@ -64,6 +64,8 @@ class Trial:
         self.reset()
 
     def reset(self):
+        if self.preview.prefetch is not None:
+            self.preview.prefetch.clear()
         self.preview.clear()
         self.preview.previous = None  # no continuity across stopped sessions
         self.motion = Motion()
@@ -81,6 +83,8 @@ class Trial:
         if not self.practice.lobby(frame.image):
             return self.stop(frame,"LOBBY")
         view = self.preview.feed(frame,click)
+        if click is not None and self.preview.prefetch is not None:
+            self.preview.prefetch.clear()
         if view.status!="TRACKING":
             if view.status=="READY":
                 return view

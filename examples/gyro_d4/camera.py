@@ -1,4 +1,5 @@
 """Local background flow for two consecutive 1080p frames."""
+from collections import namedtuple
 from functools import lru_cache
 from math import isfinite
 from numbers import Real
@@ -36,20 +37,45 @@ def _grid(left,top,wall):
     return _background(u,v,wall)
 
 
-def _flow(prev, curr, x, y, h):
+_Prepared = namedtuple("_Prepared", "frame position data")
+
+
+def prepare(prev, x, y, h):
+    """Prepare just the previous frame while waiting for its successor.
+
+    This is a one-pair snapshot. The source pixels must remain unchanged.
+    A failed OpenCV operation remains a missing measurement for that pair.
+    """
+    position = tuple(map(float,(x,y,h)))
+    try:
+        data = _features(prev,*position)
+    except cv.error:
+        data = None
+    return _Prepared(prev,position,data)
+
+
+def _features(prev, x, y, h):
     wall = y<=340 and h<=130
     left = max(0,min(960,round(x)-480))
     top = max(0,min(360,round(y)-360))
     roi = np.s_[top:top+720,left:left+960]
-    patch,next_patch = (cv.resize(im[roi],(480,360),interpolation=cv.INTER_AREA)
-                        for im in (prev,curr))
-    a,b = (cv.cvtColor(im,cv.COLOR_BGR2GRAY) for im in (patch,next_patch))
+    patch = cv.resize(prev[roi],(480,360),interpolation=cv.INTER_AREA)
+    a = cv.cvtColor(patch,cv.COLOR_BGR2GRAY)
     yy,xx = np.ogrid[top:top+720:2,left:left+960:2]
     grid = _grid(left%2,top%2,wall)
     mask = grid[top//2:top//2+360,left//2:left//2+480] & _outside(xx,yy,x,y,h)
     pts = cv.goodFeaturesToTrack(a,200 if wall else 160,.002,12,mask=mask.astype(np.uint8),blockSize=5)
     if pts is None or len(pts)<12:
         return None
+    return wall,left,top,roi,patch,a,pts
+
+
+def _flow(curr, x, y, h, data):
+    if data is None:
+        return None
+    wall,left,top,roi,patch,a,pts = data
+    next_patch = cv.resize(curr[roi],(480,360),interpolation=cv.INTER_AREA)
+    b = cv.cvtColor(next_patch,cv.COLOR_BGR2GRAY)
     opts = dict(winSize=(15,15),maxLevel=3,
                 criteria=(cv.TERM_CRITERIA_EPS|cv.TERM_CRITERIA_COUNT,18,.012))
     q,status,err = cv.calcOpticalFlowPyrLK(a,b,pts,None,**opts)
@@ -131,7 +157,7 @@ def _fit(old, new, x, y, *, wall=False):
     return tuple(map(float,delta))
 
 
-def displacement(prev, curr, x, y, h):
+def displacement(prev, curr, x, y, h, *, prepared=None):
     """Return local background (new minus old) in full pixels, or None.
 
     A rejected pair is missing data, never a zero-motion observation. The
@@ -145,6 +171,9 @@ def displacement(prev, curr, x, y, h):
         raise ValueError("前フレームの位置と高さを確認してください。")
     try:
         x,y,h = map(float,(x,y,h))
-        return _flow(prev,curr,x,y,h)
+        if (prepared is None or prepared.frame is not prev
+                or prepared.position!=(x,y,h)):
+            prepared = prepare(prev,x,y,h)
+        return _flow(curr,x,y,h,prepared.data)
     except cv.error:
         return None

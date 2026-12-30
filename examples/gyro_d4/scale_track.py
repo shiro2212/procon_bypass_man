@@ -7,6 +7,7 @@ import numpy as np
 
 
 SCALE_STEP = .045
+_COLUMNS = np.linspace(-.23,.23,23)
 
 
 def _band_edges(image, center, height, core=False):
@@ -18,7 +19,7 @@ def _band_edges(image, center, height, core=False):
     """
     x,y = map(round,center)
     dy = round(.36*height)
-    cols = x+np.rint(np.linspace(-.23,.23,23)*height).astype(int)
+    cols = x+np.rint(_COLUMNS*height).astype(int)
     if y<dy or y+dy>=1080 or cols[0]<0 or cols[-1]>=1920:
         return None
     b,g,r = image[y-dy:y+round(.26*height)+1,cols].astype(np.int16).transpose(2,0,1)

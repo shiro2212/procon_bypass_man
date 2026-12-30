@@ -2,12 +2,13 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 import cv2 as cv
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d4"))
-from camera import displacement
+from camera import displacement, prepare
 
 
 def texture(seed):
@@ -36,6 +37,22 @@ class CameraTest(unittest.TestCase):
                     self.assertIsNotNone(found)
                     np.testing.assert_allclose(found,delta,atol=.16)
         np.testing.assert_array_equal(before,self.a)
+
+    def test_preparation_matches_inline_and_does_not_leak_across_pairs(self):
+        b = shift(self.a,3.5,-4)
+        expected = displacement(self.a,b,*self.pos)
+        ready = prepare(self.a,*self.pos)
+        with patch.object(cv,"goodFeaturesToTrack",side_effect=AssertionError):
+            self.assertEqual(displacement(self.a,b,*self.pos,prepared=ready),expected)
+        for stale in (prepare(self.b,*self.pos),prepare(self.a,550,410,180)):
+            with patch("camera.prepare",wraps=prepare) as again:
+                self.assertEqual(displacement(self.a,b,*self.pos,prepared=stale),expected)
+                again.assert_called_once()
+
+    def test_failed_preparation_is_missing_even_if_next_frame_is_good(self):
+        with patch.object(cv,"goodFeaturesToTrack",side_effect=cv.error("no features")):
+            failed = prepare(self.a,*self.pos)
+        self.assertIsNone(displacement(self.a,self.a,*self.pos,prepared=failed))
 
     def test_moving_balloon_hud_and_avatar_do_not_steer_the_fit(self):
         b = shift(self.a,-3,4)

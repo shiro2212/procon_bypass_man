@@ -66,6 +66,7 @@ class Preview:
         self.allow_purple = allow_purple
         self.previous = None
         self.rows = None
+        self.prefetch = None
         self.history = deque(maxlen=5)
         self.inbox = deque()
         self.path = deque(maxlen=WINDOW)
@@ -167,8 +168,12 @@ class Preview:
                     selection = first.image if transform is None else transform(first.image,point)
                     point = snap_center(selection,point)
                     self.snapped = True
-                self.rows = observe(iter(self.inbox.popleft,None),first.index,Seed(*point),
-                                    match_pool=self.match_pool,target_image=transform)
+                images = iter(self.inbox.popleft,None)
+                if self.prefetch is not None and transform is None:
+                    self.rows = self.prefetch.take(self.history,point,images)
+                if self.rows is None:
+                    self.rows = observe(images,first.index,Seed(*point),
+                                        match_pool=self.match_pool,target_image=transform)
                 view = self._advance(self.history.popleft(),start)
             except ValueError as exc:
                 return self._stop(frame,"REJECTED",str(exc))

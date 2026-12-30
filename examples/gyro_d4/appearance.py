@@ -24,11 +24,17 @@ def _components(image, anchor, height, *, coarse=False):
     if not (0<=x<1920 and 0<=y<1080):
         return
     crop = image[top:y+r+1,left:x+r+1]
-    b,g,red = crop.astype(np.int16).transpose(2,0,1)
-    mask = ((np.minimum(g,red)-b>24) & (g>60)).astype(np.uint8)
+    b,g,red = cv.split(crop)
+    # Unsigned saturated subtraction preserves the >24 test.
+    mask = cv.bitwise_and(cv.compare(cv.subtract(cv.min(g,red),b),24,cv.CMP_GT),
+                          cv.compare(g,60,cv.CMP_GT))
     _,labels,boxes,_ = cv.connectedComponentsWithStats(mask)
     minimum = .25 if height is None else .29
-    for k,(i,j,w,h,area) in enumerate(boxes[1:],1):
+    # Skip tiny flecks before entering the Python loop. The same height
+    # test remains below together with all shape and ambiguity checks.
+    low = 60 if height is None else .82*height
+    for k in np.flatnonzero(boxes[1:,3]>=low)+1:
+        i,j,w,h,area = boxes[k]
         if (i*j==0 or i+w>=crop.shape[1] or j+h>=crop.shape[0]
                 or not .42*h<=w<=1.05*h or not minimum*h*h<=area<=.82*h*h):
             continue
@@ -126,12 +132,14 @@ def _stripe_stack(image,anchor,height,previous=None,*,allow_offset=True):
         return
     left,top = max(0,ax-r),max(0,ay-r)
     rx,ry = ax-left,ay-top
-    b,g,red = image[top:ay+r+1,left:ax+r+1].astype(np.int16).transpose(2,0,1)
+    b,g,red = cv.split(image[top:ay+r+1,left:ax+r+1].astype(np.int16))
     mask = (g<75)&(red<85)&(b>=g+4)&(b<138)
     _,_,boxes,_ = cv.connectedComponentsWithStats(mask.astype(np.uint8))
-    bars = [(l+w/2,t+h/2,w) for l,t,w,h,a in boxes[1:]
-            if .15*height<w<.40*height and .025*height<h<.16*height and
-            a>.003*height**2 and abs(l+w/2-rx)<.24*height+24 and abs(t+h/2-ry)<.26*height+24]
+    widths = boxes[1:,2]
+    possible = boxes[1:][(widths>.15*height)&(widths<.40*height)]
+    bars = [(l+w/2,t+h/2,w) for l,t,w,h,a in possible
+            if .025*height<h<.16*height and a>.003*height**2
+            and abs(l+w/2-rx)<.24*height+24 and abs(t+h/2-ry)<.26*height+24]
     bars.sort(key=lambda p:p[1])
     groups = []
     if len(bars)>8:
@@ -220,15 +228,23 @@ class Target:
         # smaller sizes too. Never treat the detached torso as full height.
         normalized_body = seed.h>=120 or (measured_split and seed.h>=90)
         self.unit = 80. if normalized_body else seed.h
+        stripes = None
+        if match_pool is not None and seed.h>=120:
+            stripes = match_pool.submit(_stripe_stack,image,(seed.x,seed.y),seed.h,
+                                        allow_offset=not measured_split)
         base = seed
+        centered = seed.h>self.unit and float(seed.h).is_integer()
         if seed.h>self.unit:
+            # Only the central search window enters the reference and the
+            # first match. Its widest half-extent is 43 + 13 pixels.
             scale = self.unit/seed.h
-            m = np.array([[scale,0,960-seed.x*scale],[0,scale,540-seed.y*scale]])
-            normalized = cv.warpAffine(image,m,(1920,1080))
+            w,h = (80,80) if centered else (960,540)
+            m = np.array([[scale,0,w-seed.x*scale],[0,scale,h-seed.y*scale]])
+            normalized = cv.warpAffine(image,m,(2*w,2*h))
             base = replace(seed,x=960,y=540,h=self.unit)
         else:
             normalized = image
-        self.ref = Reference(normalized,base)
+        self.ref = Reference(normalized,base,centered=centered)
         self.ref.span = 13
         self.height = self.initial = seed.h
         # In the 80px-high coordinate system, the four bands span
@@ -241,10 +257,11 @@ class Target:
         if seed.h>=120:
             # A gap below a frontal torso can displace its stripe axis.
             # On such a click require actual tilt to enter the side view.
-            found = _stripe_stack(image,(seed.x,seed.y),seed.h,allow_offset=not measured_split)
+            found = (stripes.result() if stripes is not None else
+                     _stripe_stack(image,(seed.x,seed.y),seed.h,allow_offset=not measured_split))
             if found and dist(found[0],(seed.x,seed.y))<=6:
                 self.side = found[2]
-        if not self.ref.valid or self.ref.locate(normalized,base.x,base.y) is None:
+        if not self.ref.valid or self.ref.locate(normalized,base.x,base.y,centered=centered) is None:
             raise ValueError("選択対象の位置、大きさ、外観を確認してください。")
         self.check_pose = False
         short = False
@@ -293,11 +310,28 @@ class Target:
                 and b[20:64,15:46].mean()>=.4
                 and cv.matchTemplate(current,original,cv.TM_CCOEFF_NORMED)[0,0]>=.32)
 
-    def locate(self,image,anchor):
+    def _tile_match(self,image,x,y,h):
+        scale = h/self.unit
+        # Translate the horizontal origin by a whole template period.
+        # This shifts the source by an integer number of pixels, keeping
+        # OpenCV's separate rounding of the horizontal affine offsets.
+        radius = 200-int(self.unit) if float(self.unit).is_integer() else 200
+        a = np.array([[scale,0,x-radius*scale],[0,scale,y-radius*scale]])
+        tile = cv.warpAffine(image,a,(2*radius,2*radius),flags=cv.INTER_LINEAR|cv.WARP_INVERSE_MAP)
+        return self.ref.locate(tile,centered=True)
+
+    def anticipate(self,image,previous,height):
+        # Read only immutable template data. No tracking state is updated.
+        bodies = list(_components(image,previous,height))
+        if len(bodies)==1:
+            (x,y),h = bodies[0][:2]
+            return x,y,h,self._tile_match(image,x,y,h)
+
+    def locate(self,image,anchor,candidate=None):
         self.scale_stop = ""
         previous = self.height,self.side,self.previous_shift,self.rim_steps
         split = self.scale.fast_split(image,anchor)
-        center = self._match(image,anchor,split)
+        center = self._match(image,anchor,split,candidate)
         if center is None:
             return None
         self.scale_stop = self.scale.accept(image,center,self.height,self.ref,self.unit,split)
@@ -306,7 +340,7 @@ class Target:
             return None
         return center
 
-    def _match(self,image,anchor,split):
+    def _match(self,image,anchor,split,candidate):
         rim_allowed = (self.initial>=120 and self.height>=120 and self.rim_steps<3
                        and len(self.scale.recent)>=3
                        and max(self.scale.recent)<=1.06*min(self.scale.recent))
@@ -354,11 +388,12 @@ class Target:
         (x,y),h = candidates[0][:2]
         body = _body(candidates[0],self.height,image,self.body) if self.body is not None else None
         scale = h/self.unit
-        # Normalize only the search crop. D3 accepts a centered 400px patch.
-        # Padding is outside the template search, never sampled.
-        a = np.array([[scale,0,x-200*scale],[0,scale,y-200*scale]])
-        tile = cv.warpAffine(image,a,(400,400),flags=cv.INTER_LINEAR|cv.WARP_INVERSE_MAP)
-        match = self.ref.locate(tile)
+        # The actual flow-guided search must still find exactly one outline.
+        # Share only its pure template result, keyed by the complete crop.
+        if candidate is None or candidate[:3]!=(x,y,h):
+            match = self._tile_match(image,x,y,h)
+        else:
+            match = candidate[3]
         steady = (body is not None and previous_shift is not None
                   and abs(body[2]-previous_shift)<=3)
         if match is None:

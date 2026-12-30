@@ -14,15 +14,28 @@ import numpy as np
 import marker
 
 
+_BYTE = np.arange(256,dtype=np.float32)
+_YELLOW = np.clip((_BYTE-6)/38,0,1)
+_LIGHT = np.clip((_BYTE-90)/90,-1,1)
+
+
 def features(patch):
-    b,g,r = patch.astype(np.float32).transpose(2,0,1)
-    yellow = np.clip((np.minimum(g,r)-b-6)/38,0,1)
+    # LUTs cover all byte inputs. Negative chroma and zero both map to 0.
+    if patch.dtype==np.uint8:
+        b,g,r = cv.split(patch)
+        yellow = cv.LUT(cv.subtract(cv.min(g,r),b),_YELLOW)
+        contrast = cv.LUT(g,_LIGHT)
+        g = g.astype(np.float32)
+    else:
+        b,g,r = cv.split(patch.astype(np.float32))
+        yellow = np.clip((np.minimum(g,r)-b-6)/38,0,1)
+        contrast = np.clip((g-90)/90,-1,1)
     body = cv.GaussianBlur(yellow,(3,3),.7)
     light = cv.GaussianBlur(g,(3,3),.9)
     dx = cv.Sobel(light,cv.CV_32F,1,0)
     dy = cv.Sobel(light,cv.CV_32F,0,1)
-    return np.stack([body*.5,(body-.5)*np.clip((g-90)/90,-1,1)*.25,
-                     np.clip(dx/240,-1,1)*.6,np.clip(dy/240,-1,1)*.6],2)
+    return cv.merge([body*.5,(body-.5)*contrast*.25,
+                     np.clip(dx/240,-1,1)*.6,np.clip(dy/240,-1,1)*.6])
 
 
 def _patch(image,x,y,u,v):
@@ -36,12 +49,13 @@ class Reference:
     """Fixed size and appearance. A poor fit always returns no measurement."""
     span = 18
 
-    def __init__(self,frame,box):
-        if (frame.shape!=(1080,1920,3) or frame.dtype!=np.uint8 or
+    def __init__(self,frame,box,*,centered=False):
+        shape = (160,160,3) if centered else (1080,1920,3)
+        if (frame.shape!=shape or frame.dtype!=np.uint8 or
                 not 60<=box.h<=330 or not all(isfinite(x) for x in (box.x,box.y))):
             raise ValueError("参照画像かバルーンの大きさが不正です。")
         self.u,self.v = round(.37*box.h),round(.54*box.h)
-        tile = _patch(frame,box.x,box.y,self.u,self.v)
+        tile = _patch(frame,box.x-960+shape[1]//2,box.y-540+shape[0]//2,self.u,self.v)
         if tile is None:
             raise ValueError("バルーンの外周が画面からはみ出しています。")
         self.target = features(tile)
@@ -49,9 +63,14 @@ class Reference:
         self.valid = (np.mean(self.target[:,:,0]>.25)>.15
                       and self.target[:,:,0].std()>.10)
 
-    def locate(self, image, x=960., y=540.):
-        """Input is a full frame or its centered 400px square. Return full pixels."""
-        if image.dtype!=np.uint8 or image.shape not in ((1080,1920,3),(400,400,3)):
+    def locate(self, image, x=960., y=540.,*,centered=False):
+        """Return full pixels for a full frame or a centered search crop."""
+        if centered:
+            size = image.shape[0]
+            shape_ok = image.shape==(size,size,3) and 160<=size<=400 and size%2==0
+        else:
+            shape_ok = image.shape in ((1080,1920,3),(400,400,3))
+        if image.dtype!=np.uint8 or not shape_ok:
             raise ValueError("照合画像のサイズを確認してください。")
         k,u,v = self.span,self.u,self.v
         tile = _patch(image,x-960+image.shape[1]//2,y-540+image.shape[0]//2,u+k,v+k)

@@ -18,6 +18,7 @@ from control import Trial
 from follow import recording
 from link import FollowLink
 from practice import Practice
+from prefetch import Prefetch
 import preview
 from preview_track import Click, Frame, View, stale
 
@@ -117,10 +118,11 @@ class Live:
         self.lock = Lock()
         self.last_ui = monotonic()
         self.reset = False
-        self.click = self.latest = None
+        self.click = self.latest = self.hover = None
 
-    def worker(self,source,practice,link,matches):
+    def worker(self,source,practice,link,matches,workers):
         trial = Trial(practice,link,matches)
+        trial.preview.prefetch = Prefetch(workers,matches)
         rate = preview.Rate()
         index,paused,last = 0,0,None
         reason = ""
@@ -131,7 +133,7 @@ class Live:
                 frame = Frame(index,pts,image,received,source.dropped)
                 index += 1
                 with self.lock:
-                    click,reset = self.click,self.reset
+                    click,reset,hover = self.click,self.reset,self.hover
                     self.click,self.reset = None,False
                 def healthy():
                     return (not self.done.is_set() and not self.reset
@@ -148,6 +150,8 @@ class Live:
                     view = trial.step(frame,click,healthy=grant_ready)
                     if not healthy():
                         view = trial.stop(frame,"STALE")
+                if view.status=="READY":
+                    trial.preview.prefetch.ready(frame,hover)
                 if view.status=="STOP" and monotonic()>=paused:
                     reason = view.reason
                     paused = monotonic()+.5
@@ -170,13 +174,15 @@ class Live:
         ui.reset = False
         displayed = None
         cv.setMouseCallback(TITLE,ui.mouse)
-        with ThreadPoolExecutor(3) as matches, ThreadPoolExecutor(1) as pool:
-            task = pool.submit(self.worker,source,practice,link,matches)
+        with (ThreadPoolExecutor(4) as matches, ThreadPoolExecutor(3) as workers,
+              ThreadPoolExecutor(1) as pool):
+            task = pool.submit(self.worker,source,practice,link,matches,workers)
             try:
                 while not task.done():
                     ui.poll()
                     with self.lock:
                         self.last_ui = monotonic()
+                        self.hover = ui.hover
                         if ui.reset:
                             self.latest = self.click = None
                             self.reset = True

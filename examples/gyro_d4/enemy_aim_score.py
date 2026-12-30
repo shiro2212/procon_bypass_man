@@ -59,7 +59,7 @@ def follow(frames, start, end, measurements, *, tracker=None):
     for i in range(start-STEP, end):
         pts = frames.times[i][1]
         boxes = [Detection(tuple(d[:4]), d[4]) for d in measurements.get(i, [])]
-        image = frames[i] if boxes or target.item is not None else None
+        image = frames[i] if boxes or target.needs_frame() else None
         identity, item, event, forecast = target.update(image, pts, boxes)
         tracks.append(dict(frame=i, pts=pts, dt=frames.times[i+1][1]-pts,
                            id=identity, event=event, count=len(boxes),

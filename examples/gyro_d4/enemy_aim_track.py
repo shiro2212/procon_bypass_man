@@ -75,6 +75,9 @@ class Target:
         self.velocity = (0., 0.)
         self.history = deque(maxlen=9)
 
+    def needs_frame(self):
+        return self.item is not None
+
     def project(self, image, stamp, fresh):
         return match(image, self.item, self.template, self.velocity, audit=self.audit)
 

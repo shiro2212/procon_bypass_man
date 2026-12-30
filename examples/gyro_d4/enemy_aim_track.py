@@ -32,27 +32,36 @@ def patch(image, item):
     return cv.getRectSubPix(image, size, tuple(t/2 for t in item.center))
 
 
-def match(image, previous, template, velocity):
+def match(image, previous, template, velocity, *, audit=None, floor=.55, margin=.035, wide=False):
     """Forward-only local template search, validated against a fixed measurement."""
+    def reject(reason):
+        if audit is not None:
+            audit["stop"] = reason
+        return None
+
     h, w = template.shape
     if template.std() < 10:
-        return None
+        return reject("contrast")
     radius = max(10, min(28, h//2))
+    if wide:
+        radius = max(radius, min(32, max(18, h)))
     cx, cy = ((x+dx)/2 for x, dx in zip(previous.center, velocity))
     area = cv.getRectSubPix(image, (w+2*radius, h+2*radius), (cx, cy))
     scores = cv.matchTemplate(area, template, cv.TM_CCOEFF_NORMED)
     _, peak, _, (i, j) = cv.minMaxLoc(scores)
-    if peak < .55:
-        return None
+    if audit is not None:
+        audit["peak"] = peak
+    if peak < floor:
+        return reject("correlation")
     cv.circle(scores, (i, j), max(3, min(w, h)//4), -1, -1)
-    if peak-scores.max() < .035:
-        return None
+    if peak-scores.max() < margin:
+        return reject("ambiguous")
     dx, dy = velocity[0]+2*(i-radius), velocity[1]+2*(j-radius)
     if hypot(dx, dy) > max(45, min(112, previous.height)):
-        return None
+        return reject("motion")
     x, y, u, v = previous.box
     if not (0 <= x+dx < u+dx <= 1920 and 0 <= y+dy < v+dy <= 1080):
-        return None
+        return reject("edge")
     return Detection((x+dx, y+dy, u+dx, v+dy), None)
 
 
@@ -66,12 +75,21 @@ class Target:
         self.velocity = (0., 0.)
         self.history = deque(maxlen=9)
 
+    def project(self, image, stamp, fresh):
+        return match(image, self.item, self.template, self.velocity, audit=self.audit)
+
     def update(self, image, stamp, detections):
         fresh = candidates(detections, .15)
         old = self.item
         projected = None
-        if old is not None and 0 < stamp-self.previous_time <= .05 and stamp-self.measured <= MAX_COAST:
-            projected = match(image, old, self.template, self.velocity)
+        self.audit = {}
+        if old is not None:
+            if not 0 < stamp-self.previous_time <= .05:
+                self.audit["stop"] = "gap"
+            elif stamp-self.measured > MAX_COAST:
+                self.audit["stop"] = "timeout"
+            else:
+                projected = self.project(image, stamp, fresh)
         self.previous_time = stamp
         consistent = [] if projected is None else [d for d in fresh if agrees(projected, d)]
         event, item = "idle", projected

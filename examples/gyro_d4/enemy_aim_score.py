@@ -52,10 +52,10 @@ class Frames:
         return im
 
 
-def follow(frames, start, end, measurements):
+def follow(frames, start, end, measurements, *, tracker=None):
     """No reference labels available to the selector or simulated actuator."""
     require(sorted(measurements) == list(range(start-STEP, end, STEP)), "Incomplete detector output")
-    target, tracks = Target(), []
+    target, tracks = Target() if tracker is None else tracker, []
     for i in range(start-STEP, end):
         pts = frames.times[i][1]
         boxes = [Detection(tuple(d[:4]), d[4]) for d in measurements.get(i, [])]
@@ -65,6 +65,9 @@ def follow(frames, start, end, measurements):
                            id=identity, event=event, count=len(boxes),
                            box=item.box if item else None, center=item.center if item else None,
                            score=item.score if item else None, forecast=forecast))
+        if tracker is not None:
+            tracks[-1].update(audit=target.audit, method="idle" if item is None else
+                              "measure" if item.score is not None else target.audit.get("method", "fixed"))
     positions = dict(delayed=cursor(tracks, LATENCY), lead=cursor(tracks, LATENCY, predict=True),
                      short=cursor(tracks, .1), instant=cursor(tracks, 0))
     for row in tracks:

@@ -89,7 +89,7 @@ def generate(plan, root, work):
     return events
 
 
-def review(root, events, decisions=()):
+def review(root, events, decisions=(), *, version=40):
     """Decisions are independent observations for a frozen run. Never feed back into selection."""
     from html import escape
     from enemy_validation import unique
@@ -114,7 +114,7 @@ def review(root, events, decisions=()):
     options = "".join(f'<option value="{k}">{label}　{counts[k]}件</option>' for k, label in LABELS.items())
     page = """<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>追跡IDの変更前後｜D4 第40版</title>
+<title>追跡IDの変更前後｜D4 第""" + str(int(version)) + """版</title>
 <style>
 body{background:#f1f4f8;color:#17243a;font:15px/1.6 -apple-system,'Hiragino Sans',sans-serif;
 margin:auto;max-width:1360px;padding:18px}article,section{background:white;border:1px solid #dbe2ef;

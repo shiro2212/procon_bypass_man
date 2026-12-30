@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>敵の追跡と照準の比較｜D4 第40版・第41版</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f4f8;color:#17243a;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1360px;margin:auto;padding:20px 22px 36px}
+h1,h2,p,figure,dl,dd{margin:0}
+header,.bar,.controls,.legend,.transport,.clip{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.bar{justify-content:space-between}
+header{margin-bottom:16px}
+.tag{color:#5c3aa5;font-size:13px;font-weight:700;letter-spacing:.08em}
+h1{font-size:clamp(21px,2.8vw,29px);letter-spacing:.02em}
+h2{font-size:16px}
+small,dt,footer,#hint{font-size:13px;color:#50617a}
+section{border:1px solid #dce1ed;background:white;border-radius:16px;padding:16px}
+.clip label,button,select{font-size:14px;font-weight:600}
+select,button{color:inherit;border:1px solid #abb6c8;background:white;border-radius:8px;min-height:38px;cursor:pointer;padding:6px 12px}
+select{font-family:inherit;max-width:100%}
+.clip select{width:clamp(215px,26vw,340px);text-overflow:ellipsis}
+button:enabled:hover,select:hover{border-color:#6749af;background:#f8f6fc}
+button:disabled{cursor:default;opacity:.43}
+:focus-visible{outline:3px solid #427bd1;outline-offset:3px}
+#play{background:#523590;color:white;border-color:#523590;min-width:92px}
+#play:enabled:hover{background:#412675}
+.view{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,290px);gap:20px}
+.screen{position:relative;aspect-ratio:16/9;overflow:hidden;background:#0a1626;border-radius:9px}
+video,#overlay{display:block;position:absolute;inset:0;width:100%;height:100%}
+#overlay{pointer-events:none}
+#overlay g{filter:drop-shadow(0 0 2px #000) drop-shadow(0 1px 1px #000)}
+#notice{position:absolute;left:0;bottom:0;right:0;text-align:center;padding:10px;background:#17243ae8;color:white;font-size:14px}
+#notice.error{background:#763b0c}
+.legend{background:#1b2941;color:white;font-size:13px;padding:9px 12px;border-radius:8px;gap:9px 15px}
+.legend label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+input{margin:0;accent-color:#6446ad;cursor:pointer}
+.legend input{width:15px;height:15px;accent-color:#b89cff}
+.swatch{display:inline-block;width:13px;height:13px;border:2px solid currentColor}
+#seek{width:100%;display:block;height:22px}
+#ticks{display:block;width:100%;height:10px}
+.rail{margin:10px 0 4px;padding:0 7px}
+.transport{gap:6px}
+.controls{justify-content:space-between;margin:12px 0}
+#time{font-weight:650;white-space:nowrap;font-size:14px}
+aside{min-width:0}
+.number{display:flex;align-items:baseline;justify-content:space-between;gap:6px;background:#f3f1fa;padding:10px 12px;border-radius:8px;color:#573695}
+#frame{font-size:22px}
+.clip a{color:#51399c;font-size:14px;font-weight:600;text-underline-offset:3px}
+.legend{margin-top:6px}
+.legend .swatch{margin:0 2px}
+#ticks{height:19px}
+.rail{margin-top:13px}
+.controls{gap:10px;margin-bottom:0}
+.transport button,.transport select{font-size:13px;padding:6px 10px}
+#nextExtend{color:#00617e;background:#e9f9ff;border-color:#5599ac}
+#nextExtend:enabled:hover{background:#d9f3fc}
+#state{font-size:14px;margin:10px auto;text-align:center;color:#384865;font-weight:600}
+.old{color:#924500}
+.new{color:#006884}
+.scored{color:#006c4a}
+.track{border-radius:9px;padding:10px 12px;margin-bottom:10px}
+.track.old{background:#fff3e7}
+.track.new{background:#e6f7fc}
+.track h2{display:flex;justify-content:space-between;gap:8px}
+.track p{color:#18283e;padding:4px 0;font-size:14px}
+.track .bar{gap:3px;font-size:14px;font-weight:600}
+.track b{color:#42516b;padding:1px 7px;border-radius:5px;background:#ffffffab;font-size:13px}
+.track b.hit{color:#fff;background:#006848}
+aside>h2{padding-top:12px;margin-top:3px;border-top:1px solid #dee4ed}
+#reference{list-style:none;padding:0;margin:8px 0;font-size:13px}
+#reference li{padding:8px 10px;border-left:3px solid #158362;background:#eff9f5;margin-bottom:6px;overflow-wrap:anywhere}
+#reference li.estimate{border-left-style:dashed;background:#f3f6fa}
+#reference span{display:block;font-size:12px;color:#43526a}
+#hint{margin-top:8px}
+footer{margin:14px 4px;line-height:1.8}
+footer p+p{margin-top:4px}
+@media(max-width:980px){
+ .view{grid-template-columns:1fr;gap:14px}
+ aside{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:8px}
+ aside>*:not(.track){grid-column:1/-1}
+}
+@media(max-width:670px){
+ main{padding:12px 9px 30px}
+ section{padding:9px;border-radius:10px}
+ .clip{width:100%;gap:6px}
+ .clip a{width:100%}
+ .clip select{min-width:0;flex:1;width:auto}
+ button,select{padding:6px 8px}
+ .transport{gap:5px}
+ .transport button,.transport select{padding:6px 8px}
+ #play{min-width:74px}
+ .legend{gap:8px 12px;padding:8px}
+ .track{padding:8px}
+ .track h2{font-size:14px;gap:2px;flex-wrap:wrap}
+ .track .bar{font-size:13px}
+}
+@media(max-width:360px){
+ .track{grid-column:1/-1}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><div class="tag">D4　／　検証録画7本　・　28区間</div><h1>第40版と第41版の追跡を見比べる</h1></div>
+<div class="clip">
+<a href="extensions.html">追跡延長の一覧</a>
+<a href="changes.html">ID変更の一覧</a>
+<label for="clip">区間</label>
+<button id="prevClip" aria-label="前の区間">‹</button>
+<select id="clip"></select>
+<button id="nextClip" aria-label="次の区間">›</button>
+</div>
+</header>
+<section aria-label="録画と照準の比較">
+<div class="view">
+<figure>
+<div class="screen">
+<video id="video" muted playsinline preload="auto" aria-label="検証用の無音録画"></video>
+<svg id="overlay" viewBox="0 0 1920 1080" fill="none" stroke-linecap="round" aria-label="照準と追跡枠">
+<g id="refLayer" stroke="#73ff94" stroke-width="4"></g>
+<g id="boxLayer" stroke="#4bddff" stroke-width="5"><rect id="targetBox"/></g>
+<g id="boxLayer40" stroke="#ffac4a" stroke-width="5" stroke-dasharray="16 11"><rect id="targetBox40"/></g>
+<g id="centerLayer" stroke="white" stroke-width="4"><path d="M941 540h38 M960 521v38"/></g>
+<g id="aimLayer40" stroke="#ffac4a" stroke-width="5"><path d="M0 -26L26 0 0 26 -26 0Z"/></g>
+<g id="aimLayer" stroke="#4bddff" stroke-width="5"><circle r="14"/></g>
+</svg>
+<div id="notice" role="status">動画を読み込んでいます</div>
+</div>
+<figcaption class="legend">
+<label><input id="v40" type="checkbox" checked><span class="swatch" style="color:#ffac4a;transform:rotate(45deg)"></span>第40版</label>
+<label><input id="v41" type="checkbox" checked><span class="swatch" style="color:#4bddff;border-radius:50%"></span>第41版</label>
+<label><input id="aim" type="checkbox" checked>仮想照準</label>
+<label><input id="box" type="checkbox" checked>選択枠</label>
+<label><input id="center" type="checkbox" checked>＋ 中央</label>
+<label><input id="refs" type="checkbox" checked><span class="swatch" style="color:#73ff94"></span>参照点の枠</label>
+<label><input id="estimates" type="checkbox" checked><span class="swatch" style="color:#73ff94;border-style:dashed"></span>推定枠</label>
+</figcaption>
+<div class="rail">
+<svg id="ticks" preserveAspectRatio="none" aria-hidden="true"></svg>
+</div>
+<input id="seek" type="range" min="0" max="899" value="0" step="1" aria-label="フレーム位置">
+<div class="bar"><small>上から <b class="old">第40版の選択</b>・<b class="new">第41版の選択</b>・<b class="scored">採点区間</b></small><span id="time"></span></div>
+<div class="controls">
+<div class="transport">
+<button id="play">再生</button>
+<button id="back" aria-label="1フレーム戻る">−1F</button>
+<button id="forward" aria-label="1フレーム進む">＋1F</button>
+<select id="speed" aria-label="再生速度"><option value="0.25">0.25倍</option><option value="0.5">0.5倍</option><option value="1" selected>1倍</option><option value="2">2倍</option></select>
+</div>
+<div class="transport" role="group" aria-label="この区間の次の場面へ">
+<button id="nextLock">次の選択</button>
+<button id="nextExtend" title="第41版で選択が続き、第40版で選択が途切れた場面">次の延長候補</button>
+<button id="nextRef">次の参照点</button>
+<button id="nextSpan">次の採点区間</button>
+<button id="nextExtra">次の追加区間</button>
+</div>
+</div>
+</figure>
+<aside aria-label="現在のフレーム">
+<div class="number"><strong id="frame"></strong><span id="pts"></span></div>
+<div id="state"></div>
+<div class="track old">
+<h2><span>◇ 第40版</span><span id="target40"></span></h2>
+<p id="event40"></p>
+<div class="bar"><span id="coords40"></span><b id="hit40"></b></div>
+</div>
+<div class="track new">
+<h2><span>○ 第41版</span><span id="target"></span></h2>
+<p id="event"></p>
+<div class="bar"><span id="coords"></span><b id="hit"></b></div>
+</div>
+<h2>この場面の参照枠</h2>
+<ul id="reference"></ul>
+<p id="hint">緑の実線が参照点の枠、破線が前後の画像から推定した枠です。枠の表示を消しても採点は変わりません。</p>
+</aside>
+</div>
+</section>
+<footer>
+<p>橙のひし形と水色の輪が仮想照準です。両版とも269.3msの遅れと毎秒720pxの移動上限を設定しています。枠内表示は、仮想照準の中心がいずれかの参照枠に入ったことを表します。録画の視点は変わりません。実際の着弾は測定していません。</p>
+<p>延長候補は、第40版で選択が途切れ、第41版では同じIDで選択が続いた場面です。両版のIDは別々に付けています。実際に同じ敵を追えているかは映像で確認してください。参照枠には人手未確認の推定が含まれます。参照枠のない時間は採点対象外です。</p>
+<p>再生は毎秒60フレームです。詳細欄には元の録画のフレーム番号・時刻と1920×1080での仮想照準の座標を表示します。各「次の」ボタンは表示中の区間内を移動します。映像をクリックしてから、左右キーで1フレームずつ移動し、スペースキーで再生と一時停止を切り替えられます。</p>
+</footer>
+</main>
+<script>
+"use strict";
+const data=__DATA__;
+const clips=data.clips;
+const $=id=>document.getElementById(id);
+const video=$("video"), fps=60;
+let clipIndex=0, frames=[], pos=0, pending=null, callback=null, failed=false;
+const jumps={nextLock:[],nextExtend:[],nextRef:[],nextSpan:[],nextExtra:[]};
+const clamp=i=>Math.max(0,Math.min(frames.length-1,i));
+const upcoming=list=>list.find(i=>i>pos);
+const point=(x,y)=>"("+Math.round(x)+", "+Math.round(y)+")";
+const events=new Map([
+  ["acquire","選択開始"],["switch","選択IDの変更"],["lost","見失い"],
+  ["reacquire","再選択"],["track","画像追跡"],["measure","位置更新"],["idle","未選択"]
+]);
+const methods=new Map([["local","局所照合"],["fixed","固定画像の照合"],["measure","検出"]]);
+const isExtra=r=>r.ref.startsWith("extra-");
+const selected=(f,s="")=>f["id"+s]!=null&&Array.isArray(f["box"+s]);
+const extendsAt=i=>i>0&&selected(frames[i])&&frames[i-1].id===frames[i].id&&
+                    selected(frames[i-1],"40")&&!selected(frames[i],"40");
+function shape(name,attrs){
+  const node=document.createElementNS("http://www.w3.org/2000/svg",name);
+  for(const [key,value] of Object.entries(attrs))node.setAttribute(key,value);
+  return node;
+}
+function bounds([x,y,u,v]){
+  return {x,y,width:Math.max(0,u-x),height:Math.max(0,v-y)};
+}
+function notice(text,error=false){
+  $("notice").hidden=!text;
+  $("notice").classList.toggle("error",error);
+  $("notice").textContent=text;
+}
+function draw(f){
+  $("centerLayer").style.display=$("center").checked?"":"none";
+  for(const s of ["40",""]){
+    const visible=$(s?"v40":"v41").checked;
+    const layer=$("aimLayer"+s), x=f["x"+s], y=f["y"+s];
+    const showAim=visible&&$("aim").checked&&Number.isFinite(x)&&Number.isFinite(y);
+    layer.style.display=showAim?"":"none";
+    if(showAim)layer.setAttribute("transform","translate("+x+" "+y+")");
+    const showBox=visible&&$("box").checked&&selected(f,s);
+    $("boxLayer"+s).style.display=showBox?"":"none";
+    if(showBox)for(const [k,v] of Object.entries(bounds(f["box"+s])))$("targetBox"+s).setAttribute(k,v);
+  }
+  $("refLayer").replaceChildren();
+  for(const r of f.refs){
+    const exact=r.offset===0;
+    if(!$(exact?"refs":"estimates").checked)continue;
+    $("refLayer").append(shape("rect",{...bounds(r.box),"stroke-dasharray":exact?"none":"8 7"}));
+  }
+}
+function describe(f){
+  $("reference").replaceChildren();
+  if(!f.refs.length){
+    const li=document.createElement("li");
+    li.className="estimate";
+    li.textContent="このフレームの参照枠はありません";
+    $("reference").append(li);
+  }
+  for(const r of f.refs){
+    const li=document.createElement("li"), info=document.createElement("span");
+    const [x,y,u,v]=r.box;
+    if(r.offset!==0)li.className="estimate";
+    li.textContent=(isExtra(r)?"追加 ":"")+r.ref+"　"+(r.offset===0?"参照点":"推定");
+    info.textContent="中心 "+point((x+u)/2,(y+v)/2)+"　高さ "+Math.round(v-y)+"px";
+    li.append(info);
+    $("reference").append(li);
+  }
+}
+function detail(f,s){
+  const x=f["x"+s], y=f["y"+s], event=f["event"+s];
+  const valid=Number.isFinite(x)&&Number.isFinite(y);
+  const hit=valid&&f.refs.some(({box:[l,t,r,b]})=>l<=x&&x<r&&t<=y&&y<b);
+  const method=!s&&methods.get(f.method);
+  $("target"+s).textContent=selected(f,s)?"ID "+f["id"+s]:"—";
+  $("coords"+s).textContent=valid?point(x,y):"—";
+  $("event"+s).textContent=(events.get(event)||event)+(method?" ・ "+method:"");
+  $("hit"+s).textContent=!f.refs.length||!valid?"採点外":hit?"枠内":"枠外";
+  $("hit"+s).classList.toggle("hit",hit);
+}
+function show(i){
+  pos=clamp(i);
+  const f=frames[pos];
+  $("seek").value=String(pos);
+  $("frame").textContent="#"+f.frame;
+  $("time").textContent=(pos+1)+" / "+frames.length+" F";
+  $("pts").textContent=f.pts.toFixed(3)+" 秒";
+  const old=selected(f,"40"), current=selected(f);
+  $("state").textContent=extendsAt(pos)?"第41版の追跡延長候補":old&&current?"両版で選択中":
+    old?"第40版のみ選択中":current?"第41版のみ選択中":"両版で未選択";
+  detail(f,"40");
+  detail(f,"");
+  $("back").disabled=pos===0;
+  $("forward").disabled=pos===frames.length-1;
+  for(const [id,list] of Object.entries(jumps))$(id).disabled=upcoming(list)===undefined;
+  draw(f);
+  describe(f);
+}
+function timeline(){
+  const ticks=$("ticks");
+  for(const list of Object.values(jumps))list.length=0;
+  ticks.replaceChildren();
+  ticks.setAttribute("viewBox","0 0 "+frames.length+" 19");
+  function intervals(y,fill,check){
+    ticks.append(shape("rect",{x:0,y,width:frames.length,height:5,fill:"#e6eaf1"}));
+    let start=null;
+    for(let i=0;i<=frames.length;i++){
+      if(i<frames.length&&check(frames[i])){
+        if(start===null)start=i;
+      }else if(start!==null){
+        ticks.append(shape("rect",{x:start,y,width:i-start,height:5,fill}));
+        start=null;
+      }
+    }
+  }
+  intervals(0,"#ba5800",f=>selected(f,"40"));
+  intervals(7,"#007797",f=>selected(f));
+  intervals(14,"#158362",f=>f.refs.length);
+  frames.forEach((f,i)=>{
+    const prior=frames[i-1];
+    if(selected(f)&&(!prior||prior.id!==f.id))jumps.nextLock.push(i);
+    if(extendsAt(i))jumps.nextExtend.push(i);
+    if(f.refs.some(r=>r.offset===0))jumps.nextRef.push(i);
+    if(f.refs.length&&(!prior||!prior.refs.length))jumps.nextSpan.push(i);
+    if(f.refs.some(isExtra)&&(!prior||!prior.refs.some(isExtra)))jumps.nextExtra.push(i);
+  });
+}
+function stopClock(){
+  if(callback===null)return;
+  if(video.requestVideoFrameCallback)video.cancelVideoFrameCallback(callback);
+  else cancelAnimationFrame(callback);
+  callback=null;
+}
+function clock(){
+  if(callback!==null||video.paused||video.ended||failed)return;
+  const tick=(_,meta)=>{
+    callback=null;
+    if(video.paused||video.ended||failed)return;
+    if(!video.seeking&&pending===null){
+      const i=meta?Math.round(meta.mediaTime*fps):Math.floor(video.currentTime*fps);
+      if(i!==pos)show(i);
+    }
+    clock();
+  };
+  callback=video.requestVideoFrameCallback?video.requestVideoFrameCallback(tick):requestAnimationFrame(tick);
+}
+function seek(i){
+  if(!Number.isInteger(i))return;
+  video.pause();
+  stopClock();
+  show(i);
+  if(failed)return;
+  const when=(pos+.5)/fps;
+  pending=pos;
+  if(video.readyState>=1){
+    if(!video.seeking&&Math.abs(video.currentTime-when)<.0001)pending=null;
+    else video.currentTime=when;
+  }
+}
+function loadClip(i){
+  video.pause();
+  stopClock();
+  clipIndex=Math.max(0,Math.min(clips.length-1,i));
+  const current=clips[clipIndex];
+  frames=current.frames;
+  $("clip").value=String(clipIndex);
+  $("prevClip").disabled=clipIndex===0;
+  $("nextClip").disabled=clipIndex===clips.length-1;
+  $("seek").max=String(frames.length-1);
+  $("play").disabled=true;
+  $("play").textContent="再生";
+  pending=null;
+  failed=false;
+  timeline();
+  show(0);
+  notice("動画を読み込んでいます");
+  video.removeAttribute("src");
+  if(!/^clips\/[A-Za-z0-9_-]+\.mp4$/i.test(current.src)){
+    video.load();
+    fail();
+    return;
+  }
+  video.src=current.src;
+  video.load();
+}
+function fail(){
+  failed=true;
+  stopClock();
+  $("play").disabled=true;
+  notice("動画を読み込めません。HTMLと clips フォルダの配置、MP4の再生環境をご確認ください。",true);
+}
+video.onloadedmetadata=()=>{
+  video.playbackRate=Number($("speed").value);
+  if(pending!==null)video.currentTime=(pending+.5)/fps;
+};
+video.onloadeddata=()=>{
+  if(failed)return;
+  notice("");
+  $("play").disabled=false;
+};
+video.onerror=fail;
+video.onseeked=()=>{
+  if(!video.seeking)pending=null;
+  clock();
+};
+video.onplay=()=>{$("play").textContent="一時停止";clock();};
+video.onpause=()=>{
+  $("play").textContent="再生";
+  stopClock();
+  if(!failed&&pending===null&&video.readyState>=2)show(Math.floor(video.currentTime*fps));
+};
+video.onended=()=>{stopClock();show(frames.length-1);};
+$("play").onclick=async()=>{
+  if(!video.paused){video.pause();return;}
+  if(pos===frames.length-1)seek(0);
+  const index=clipIndex;
+  try{await video.play();}
+  catch(e){if(index===clipIndex && e.name!=="AbortError")notice("動画を再生できません。",true);}
+};
+$("seek").oninput=()=>seek(Number($("seek").value));
+$("back").onclick=()=>seek(pos-1);
+$("forward").onclick=()=>seek(pos+1);
+for(const [id,list] of Object.entries(jumps))$(id).onclick=()=>seek(upcoming(list));
+video.tabIndex=0;
+video.addEventListener("click",()=>video.focus());
+video.addEventListener("keydown",e=>{
+  if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+  if(e.key==="ArrowLeft")seek(pos-1);
+  else if(e.key==="ArrowRight")seek(pos+1);
+  else if(e.key===" "){if(!e.repeat)$("play").click();}
+  else return;
+  e.preventDefault();
+});
+$("speed").onchange=()=>{video.playbackRate=Number($("speed").value);};
+for(const key of ["center","aim","box","refs","estimates","v40","v41"])$(key).onchange=()=>draw(frames[pos]);
+clips.forEach((c,i)=>$("clip").add(new Option(c.window+"　"+c.stage,i)));
+$("clip").onchange=()=>loadClip(Number($("clip").value));
+$("prevClip").onclick=()=>loadClip(clipIndex-1);
+$("nextClip").onclick=()=>loadClip(clipIndex+1);
+const query = new URLSearchParams(location.search);
+loadClip(Math.max(0,clips.findIndex(c=>c.window===query.get('window'))));
+const requested=frames.findIndex(f=>f.frame===Number(query.get("frame")));
+if(requested>=0)seek(requested);
+</script>
+</body>
+</html>

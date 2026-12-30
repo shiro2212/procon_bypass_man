@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import sys
 import time
 
@@ -45,9 +46,27 @@ class Relay:
         self.state = "wait"
         self.sent = {}
         self.session = None
+        self.last_event = "-"
+        # _snapshot fixes its end position before parsing. On the Pi even
+        # a healthy log can take longer to validate than one 50 ms lease.
         self.scan(initial=True)
-        pi._need(self.idle>=25 and 0<=clock()-self.last<=50000,
-                 "PiでD5を起動し、十字キーを離して平置きで2秒待ってください。")
+        self.wait_idle()
+
+    def wait_idle(self):
+        """Catch up without skipping any reports, issuing commands or changing TTL."""
+        limit = time.monotonic()+2
+        while True:
+            self.scan(initial=True)
+            age = self.clock()-self.last
+            pi._need(age>=0,"Piの入力時刻が現在時刻より先です。")
+            if self.idle>=25 and age<=50000:
+                return
+            if time.monotonic()>=limit:
+                detail = f"連続待機 {self.idle}/25件、直近 {self.last_event}、最終入力から {age/1000:.3f}ms"
+                if age>50000:
+                    raise ValueError(f"Piの入力が50ms以内に更新されません。{detail}。USB接続とPiの試験表示を確認してください。")
+                raise ValueError(f"Piの連続待機が不足しています。{detail}。十字キーを離してプロコンを平置きにしてください。")
+            time.sleep(.010)
 
     def scan(self, initial=False):
         for offset,row in pi._snapshot(self.pipe.stream,self.offset,2*1024*1024):
@@ -81,6 +100,7 @@ class Relay:
                         self.state = "stop"
                 if self.index and self.state!="stop" and self.last and read-self.last>50000:
                     self.state = "stop"
+            self.last_event = row[7] if re.fullmatch(r"[a-z_]{1,24}",row[7]) else "other"
             self.offset,self.last,self.count = offset,write,self.count+1
 
     def mark(self,row,raw,out,gz,read,write):
@@ -137,13 +157,18 @@ def serve(root=None):
         print(json.dumps(data,separators=(",",":")),flush=True)
     reply({"ready":1})
     try:
-        for line in sys.stdin.buffer:
+        while True:
+            # Drain new USB records even during camera setup and target
+            # selection. Never write the FIFO or renew permission on a timer.
+            if relay is not None and not select.select([sys.stdin.buffer],[],[],.050)[0]:
+                relay.scan()
+                continue
+            # The Mac waits for each response before sending the next line.
+            line = sys.stdin.buffer.readline(128)
             received = time.monotonic_ns()
+            if not line:
+                break
             if line==b"CLOCK\n":
-                # The Mac resynchronizes between trials. Consume intervening
-                # USB records here so the first grant never replays a long log.
-                if relay is not None:
-                    relay.scan()
                 reply([received,time.monotonic_ns()])
             elif line==b"ATTACH\n" and stream is None:
                 stream = pi.open_current(root)

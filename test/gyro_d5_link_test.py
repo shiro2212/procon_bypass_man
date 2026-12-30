@@ -1,4 +1,5 @@
 """Exercise the Mac wire and the exact foreground relay locally. No SSH."""
+import io
 import os
 from pathlib import Path
 import select
@@ -11,7 +12,77 @@ from unittest.mock import Mock,patch
 examples = Path(__file__).resolve().parents[1]/"examples"
 sys.path[:0] = [str(examples/d) for d in ("gyro_d1","gyro_d2","gyro_d5")]
 import link
+import relay
 from relay import Relay
+
+
+class AttachTest(unittest.TestCase):
+    @staticmethod
+    def record(seq,event="idle",down=False):
+        stamp = seq*15000
+        raw = bytearray(49)
+        raw[0],raw[5] = 48,4 if down else 0
+        packet = raw.hex()
+        return f"D0,session,{seq},{stamp},{stamp},49,ok,{event},0,0,{packet},{packet},0,1,-,direct\n".encode()
+
+    def setUp(self):
+        self.pipe = Mock()
+        self.pipe.stream = io.BytesIO(b"".join(self.record(i) for i in range(1,31)))
+
+    def append(self,*rows):
+        self.pipe.stream.seek(0,2)
+        self.pipe.stream.writelines(rows)
+
+    def test_catch_up_after_slow_initial_snapshot(self):
+        snapshot = relay.pi._snapshot
+        def while_scanning(stream,offset,budget):
+            yield from snapshot(stream,offset,budget)
+            if offset==0:
+                self.append(*(self.record(i) for i in range(31,37)))
+        with patch.object(relay.pi,"_snapshot",while_scanning),patch("relay.os.write") as write:
+            reader = Relay(self.pipe,clock=lambda:36*15000+4000)
+            self.assertEqual((reader.count,reader.idle,reader.last),(36,36,36*15000))
+            self.assertFalse(reader.sent)
+            write.assert_not_called()
+
+    def test_partial_line_and_release_require_25_new_reports(self):
+        self.append(self.record(31,"held",True),self.record(32)[:20])
+        def finish(_):
+            self.append(self.record(32)[20:],*(self.record(i) for i in range(33,57)))
+        with patch("relay.time.sleep",side_effect=finish) as sleep:
+            reader = Relay(self.pipe,clock=lambda:56*15000)
+            self.assertEqual(reader.idle,25)
+            sleep.assert_called_once()
+
+    def test_stopped_source_and_held_button_are_distinct(self):
+        with patch("relay.time.monotonic",side_effect=[0.,2.1]):
+            with self.assertRaisesRegex(ValueError,r"50ms.*50\.001ms"):
+                Relay(self.pipe,clock=lambda:30*15000+50001)
+        self.append(self.record(31,"held",True))
+        with patch("relay.time.monotonic",side_effect=[0.,2.1]):
+            with self.assertRaisesRegex(ValueError,"連続待機.*0/25.*held"):
+                Relay(self.pipe,clock=lambda:31*15000)
+
+    def test_selection_wait_consumes_logs_but_never_grants(self):
+        incoming = Mock(buffer=io.BytesIO(b"ATTACH\nCLOCK\n"))
+        replies = io.StringIO()
+        with (patch.object(relay.sys,"stdin",incoming),patch.object(relay.sys,"stdout",replies),
+              patch.object(relay.pi,"open_current"),patch.object(relay,"FollowPipe"),
+              patch.object(relay,"Relay") as reader,patch("relay.os.write") as write,
+              patch.object(relay.select,"select",side_effect=[([],[],[]),([1],[],[]),([1],[],[])])):
+            relay.serve()
+            reader.return_value.scan.assert_called_once_with()
+            reader.return_value.accept.assert_not_called()
+            write.assert_not_called()
+            self.assertEqual(len(replies.getvalue().splitlines()),3)
+
+    def test_no_skips_or_future_timestamps(self):
+        self.assertEqual(Relay(self.pipe,clock=lambda:30*15000+50000).idle,30)
+        with self.assertRaisesRegex(ValueError,"現在時刻より先"):
+            Relay(self.pipe,clock=lambda:30*15000-1)
+        self.append(self.record(32))
+        with self.assertRaises(ValueError):
+            Relay(self.pipe,clock=lambda:32*15000)
 
 
 class WireTest(unittest.TestCase):

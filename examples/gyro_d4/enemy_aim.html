@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>仮想照準と敵の追跡｜D4 第40版</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f4f8;color:#17243a;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1360px;margin:auto;padding:20px 22px 36px}
+h1,h2,p,figure,dl,dd{margin:0}
+header,.bar,.controls,.legend,.transport,.clip{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.bar{justify-content:space-between}
+header{margin-bottom:16px}
+.tag{color:#5c3aa5;font-size:13px;font-weight:700;letter-spacing:.08em}
+h1{font-size:clamp(21px,2.8vw,29px);letter-spacing:.02em}
+h2{font-size:16px}
+small,dt,footer,#hint{font-size:13px;color:#50617a}
+section{border:1px solid #dce1ed;background:white;border-radius:16px;padding:16px}
+.clip label,button,select{font-size:14px;font-weight:600}
+select,button{color:inherit;border:1px solid #abb6c8;background:white;border-radius:8px;min-height:38px;cursor:pointer;padding:6px 12px}
+select{font-family:inherit;max-width:100%}
+.clip select{width:clamp(215px,26vw,340px);text-overflow:ellipsis}
+button:enabled:hover,select:hover{border-color:#6749af;background:#f8f6fc}
+button:disabled{cursor:default;opacity:.43}
+:focus-visible{outline:3px solid #427bd1;outline-offset:3px}
+#play{background:#523590;color:white;border-color:#523590;min-width:92px}
+#play:enabled:hover{background:#412675}
+.view{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,290px);gap:20px}
+.screen{position:relative;aspect-ratio:16/9;overflow:hidden;background:#0a1626;border-radius:9px}
+video,#overlay{display:block;position:absolute;inset:0;width:100%;height:100%}
+#overlay{pointer-events:none}
+#overlay g{filter:drop-shadow(0 0 2px #000) drop-shadow(0 1px 1px #000)}
+#notice{position:absolute;left:0;bottom:0;right:0;text-align:center;padding:10px;background:#17243ae8;color:white;font-size:14px}
+#notice.error{background:#763b0c}
+.legend{background:#1b2941;color:white;font-size:13px;padding:9px 12px;border-radius:8px;gap:9px 15px}
+.legend label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+input{margin:0;accent-color:#6446ad;cursor:pointer}
+.legend input{width:15px;height:15px;accent-color:#b89cff}
+.swatch{display:inline-block;width:13px;height:13px;border:2px solid currentColor}
+#seek{width:100%;display:block;height:22px}
+#ticks{display:block;width:100%;height:10px}
+.rail{margin:10px 0 4px;padding:0 7px}
+.transport{gap:6px}
+.controls{justify-content:space-between;margin:12px 0}
+#time{font-weight:650;white-space:nowrap;font-size:14px}
+aside{min-width:0}
+.number{display:flex;align-items:baseline;justify-content:space-between;gap:6px;background:#f3f1fa;padding:10px 12px;border-radius:8px;color:#573695}
+#frame{font-size:22px}
+.metrics{display:grid;grid-template-columns:1fr 1fr;gap:12px 9px;padding:12px 2px}
+.metrics dd{font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.wide{grid-column:1/-1}
+aside h2{padding-top:12px;margin-top:3px;border-top:1px solid #dee4ed}
+#reference{list-style:none;padding:0;margin:8px 0;font-size:13px}
+#reference li{padding:8px 10px;border-left:3px solid #158362;background:#eff9f5;margin-bottom:6px;overflow-wrap:anywhere}
+#reference li.estimate{border-left-style:dashed;background:#f3f6fa}
+#reference span{display:block;font-size:12px;color:#43526a}
+#hint{margin-top:8px}
+footer{margin:14px 4px;line-height:1.8}
+@media(max-width:980px){
+ .view{grid-template-columns:1fr;gap:14px}
+ .metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .wide{grid-column:span 2}
+}
+@media(max-width:590px){
+ main{padding:12px 9px 30px}
+ section{padding:9px;border-radius:10px}
+ .clip{width:100%;gap:6px}
+ .clip select{min-width:0;flex:1;width:auto}
+ button,select{padding:6px 8px}
+ .transport{gap:5px}
+ .transport button,.transport select{font-size:13px}
+ #play{min-width:74px}
+ .legend{gap:8px 12px;padding:8px}
+ .metrics{grid-template-columns:1fr 1fr}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><div class="tag">D4　／　第40版　　検証録画</div><h1>仮想照準と敵の追跡を見比べる</h1></div>
+<div class="clip">
+<a href="changes.html" style="color:#51399c">ID変更の一覧</a>　<label for="clip">区間</label>
+<button id="prevClip" aria-label="前の区間">‹</button>
+<select id="clip"></select>
+<button id="nextClip" aria-label="次の区間">›</button>
+</div>
+</header>
+<section aria-label="録画と照準の比較">
+<div class="view">
+<figure>
+<div class="screen">
+<video id="video" muted playsinline preload="auto" aria-label="検証用の無音録画"></video>
+<svg id="overlay" viewBox="0 0 1920 1080" fill="none" stroke-linecap="round" aria-label="照準と追跡枠">
+<g id="refLayer" stroke="#5bff96" stroke-width="4"></g>
+<g id="boxLayer" stroke="#49baff" stroke-width="5"><rect id="targetBox"/></g>
+<g id="centerLayer" stroke="white" stroke-width="4"><path d="M941 540h38 M960 521v38"/></g>
+<g id="aimLayer" stroke="#ff9a35" stroke-width="5">
+<circle r="14"/><path d="M-27 0h10 M17 0h10 M0 -27v10 M0 17v10"/>
+</g>
+</svg>
+<div id="notice" role="status">動画を読み込んでいます</div>
+</div>
+<div class="rail">
+<svg id="ticks" preserveAspectRatio="none" aria-hidden="true"></svg>
+</div>
+<input id="seek" type="range" min="0" max="899" value="0" step="1" aria-label="フレーム位置">
+<div class="bar"><small>青は選択開始、緑は参照枠の起点</small><span id="time"></span></div>
+<div class="controls">
+<div class="transport">
+<button id="play">再生</button>
+<button id="back" aria-label="1フレーム戻る">−1F</button>
+<button id="forward" aria-label="1フレーム進む">＋1F</button>
+<select id="speed" aria-label="再生速度"><option value="0.25">0.25倍</option><option value="0.5">0.5倍</option><option value="1" selected>1倍</option><option value="2">2倍</option></select>
+</div>
+<div class="transport">
+<button id="nextLock">次の選択</button>
+<button id="nextRef">次の参照</button>
+</div>
+</div>
+<figcaption class="legend">
+<label><input id="center" type="checkbox" checked><b aria-hidden="true">＋</b>中央固定</label>
+<label><input id="aim" type="checkbox" checked><span class="swatch" style="color:#ff9a35;border-radius:50%"></span>仮想照準</label>
+<label><input id="box" type="checkbox" checked><span class="swatch" style="color:#49baff"></span>選択中</label>
+<label><input id="refs" type="checkbox" checked><span class="swatch" style="color:#5bff96"></span>参照枠</label>
+<label><input id="estimates" type="checkbox" checked><span class="swatch" style="color:#5bff96;border-style:dashed"></span>推定枠</label>
+</figcaption>
+</figure>
+<aside aria-label="現在のフレーム">
+<div class="number"><span>元のフレーム</span><strong id="frame"></strong></div>
+<dl class="metrics">
+<div><dt>元の時刻</dt><dd id="pts"></dd></div>
+<div><dt>選択したID</dt><dd id="target"></dd></div>
+<div class="wide"><dt>仮想照準の座標</dt><dd id="coords"></dd></div>
+<div class="wide"><dt>選択の動き</dt><dd id="event"></dd></div>
+</dl>
+<h2>この場面の参照枠</h2>
+<ul id="reference"></ul>
+<p id="hint">緑の実線は起点の参照枠、破線は前後の画像から推定した枠です。参照枠がない場面でも、敵が映っている可能性があります。</p>
+</aside>
+</div>
+</section>
+<footer>
+<p>映像は各区間を毎秒60フレームで再生します。元の時刻は録画内の秒数、座標は1920×1080画面上の位置です。正確に見比べるときは一時停止し、1フレームずつ移動してください。</p>
+<p>白い十字は画面中央、橙の輪は仮想照準です。青い枠は現在の画像で選択した対象です。仮想照準には269.3msの遅れと毎秒720pxの移動上限を設けています。録画の視点は変わりません。参照枠と照準の重なりはゲーム内の命中を保証しません。IDの変化だけでは別の敵に切り替わったとは判断できません。</p>
+</footer>
+</main>
+<script>
+"use strict";
+const data=__DATA__;
+const clips=data.clips;
+const $=id=>document.getElementById(id);
+const video=$("video"), fps=60;
+let clipIndex=0, frames=[], pos=0, locks=[], anchors=[], pending=null, callback=null, failed=false;
+const hasTarget=f=>f.id!==null && f.id!==undefined;
+const hasAim=f=>Number.isFinite(f.x)&&Number.isFinite(f.y);
+const clamp=i=>Math.max(0,Math.min(frames.length-1,i));
+const upcoming=list=>list.find(i=>i>pos);
+const point=(x,y)=>"("+Math.round(x)+", "+Math.round(y)+")";
+const events=new Map([
+  ["acquire","選択開始"],["switch","選択IDの変更"],["lost","見失い"],
+  ["reacquire","再選択"],["track","画像追跡"],["measure","検出位置を更新"],["idle","未選択"]
+]);
+function shape(name,attrs){
+  const node=document.createElementNS("http://www.w3.org/2000/svg",name);
+  for(const [key,value] of Object.entries(attrs))node.setAttribute(key,value);
+  return node;
+}
+function bounds([x,y,u,v]){
+  return {x,y,width:Math.max(0,u-x),height:Math.max(0,v-y)};
+}
+function notice(text,error=false){
+  $("notice").hidden=!text;
+  $("notice").classList.toggle("error",error);
+  $("notice").textContent=text;
+}
+function draw(f){
+  $("centerLayer").style.display=$("center").checked?"":"none";
+  $("aimLayer").style.display=$("aim").checked&&hasAim(f)?"":"none";
+  if(hasAim(f))$("aimLayer").setAttribute("transform","translate("+f.x+" "+f.y+")");
+  const selected=$("box").checked&&hasTarget(f)&&Array.isArray(f.box);
+  $("boxLayer").style.display=selected?"":"none";
+  if(selected)for(const [k,v] of Object.entries(bounds(f.box)))$("targetBox").setAttribute(k,v);
+  $("refLayer").replaceChildren();
+  for(const r of f.refs){
+    const exact=r.offset===0;
+    if(!$(exact?"refs":"estimates").checked)continue;
+    $("refLayer").append(shape("rect",{...bounds(r.box),"stroke-dasharray":exact?"none":"8 7"}));
+  }
+}
+function describe(f){
+  $("reference").replaceChildren();
+  if(!f.refs.length){
+    const li=document.createElement("li");
+    li.className="estimate";
+    li.textContent="このフレームの参照枠はありません";
+    $("reference").append(li);
+  }
+  for(const r of f.refs){
+    const li=document.createElement("li"), info=document.createElement("span");
+    const [x,y,u,v]=r.box;
+    const delta=r.offset>0?"+"+r.offset:String(r.offset);
+    if(r.offset!==0)li.className="estimate";
+    li.textContent=r.ref+"　"+(r.offset===0?"起点":"推定 "+delta+"F");
+    info.textContent="中心 "+point((x+u)/2,(y+v)/2)+"　高さ "+Math.round(v-y)+"px";
+    li.append(info);
+    $("reference").append(li);
+  }
+}
+function show(i){
+  pos=clamp(i);
+  const f=frames[pos];
+  $("seek").value=String(pos);
+  $("frame").textContent="#"+f.frame;
+  $("time").textContent=(pos+1)+" / "+frames.length+" F";
+  $("pts").textContent=f.pts.toFixed(3)+" 秒";
+  $("target").textContent=hasTarget(f)?"ID "+f.id:"なし";
+  $("coords").textContent=hasAim(f)?point(f.x,f.y):"—";
+  $("event").textContent=events.get(f.event)||f.event||(hasTarget(f)?"追跡中":"未選択");
+  $("back").disabled=pos===0;
+  $("forward").disabled=pos===frames.length-1;
+  $("nextLock").disabled=upcoming(locks)===undefined;
+  $("nextRef").disabled=upcoming(anchors)===undefined;
+  draw(f);
+  describe(f);
+}
+function timeline(){
+  locks=[];anchors=[];
+  const ticks=$("ticks");
+  ticks.replaceChildren();
+  ticks.setAttribute("viewBox","0 0 "+frames.length+" 10");
+  frames.forEach((f,i)=>{
+    if(hasTarget(f)&&(!i||frames[i-1].id!==f.id||["acquire","switch","reacquire"].includes(f.event))){
+      locks.push(i);
+      ticks.append(shape("rect",{x:i,y:0,width:2,height:5,fill:"#1470bd"}));
+    }
+    if(f.refs.some(r=>r.offset===0)){
+      anchors.push(i);
+      ticks.append(shape("rect",{x:i,y:5,width:2,height:5,fill:"#078653"}));
+    }
+  });
+}
+function stopClock(){
+  if(callback===null)return;
+  if(video.requestVideoFrameCallback)video.cancelVideoFrameCallback(callback);
+  else cancelAnimationFrame(callback);
+  callback=null;
+}
+function clock(){
+  if(callback!==null||video.paused||video.ended||failed)return;
+  const tick=(_,meta)=>{
+    callback=null;
+    if(video.paused||video.ended||failed)return;
+    if(!video.seeking&&pending===null){
+      const i=meta?Math.round(meta.mediaTime*fps):Math.floor(video.currentTime*fps);
+      if(i!==pos)show(i);
+    }
+    clock();
+  };
+  callback=video.requestVideoFrameCallback?video.requestVideoFrameCallback(tick):requestAnimationFrame(tick);
+}
+function seek(i){
+  if(!Number.isInteger(i))return;
+  video.pause();
+  stopClock();
+  show(i);
+  if(failed)return;
+  const when=(pos+.5)/fps;
+  pending=pos;
+  if(video.readyState>=1){
+    if(!video.seeking&&Math.abs(video.currentTime-when)<.0001)pending=null;
+    else video.currentTime=when;
+  }
+}
+function loadClip(i){
+  video.pause();
+  stopClock();
+  clipIndex=Math.max(0,Math.min(clips.length-1,i));
+  const current=clips[clipIndex];
+  frames=current.frames;
+  $("clip").value=String(clipIndex);
+  $("prevClip").disabled=clipIndex===0;
+  $("nextClip").disabled=clipIndex===clips.length-1;
+  $("seek").max=String(frames.length-1);
+  $("play").disabled=true;
+  $("play").textContent="再生";
+  pending=null;
+  failed=false;
+  timeline();
+  show(0);
+  notice("動画を読み込んでいます");
+  video.removeAttribute("src");
+  if(!/^clips\/[A-Za-z0-9_-]+\.mp4$/i.test(current.src)){
+    video.load();
+    fail();
+    return;
+  }
+  video.src=current.src;
+  video.load();
+}
+function fail(){
+  failed=true;
+  stopClock();
+  $("play").disabled=true;
+  notice("動画を読み込めません。HTMLと clips フォルダの配置、MP4の再生環境をご確認ください。",true);
+}
+video.onloadedmetadata=()=>{
+  video.playbackRate=Number($("speed").value);
+  if(pending!==null)video.currentTime=(pending+.5)/fps;
+};
+video.onloadeddata=()=>{
+  if(failed)return;
+  notice("");
+  $("play").disabled=false;
+};
+video.onerror=fail;
+video.onseeked=()=>{
+  if(!video.seeking)pending=null;
+  clock();
+};
+video.onplay=()=>{$("play").textContent="一時停止";clock();};
+video.onpause=()=>{
+  $("play").textContent="再生";
+  stopClock();
+  if(!failed&&pending===null&&video.readyState>=2)show(Math.floor(video.currentTime*fps));
+};
+video.onended=()=>{stopClock();show(frames.length-1);};
+$("play").onclick=async()=>{
+  if(!video.paused){video.pause();return;}
+  if(pos===frames.length-1)seek(0);
+  const index=clipIndex;
+  try{await video.play();}
+  catch(e){if(index===clipIndex && e.name!=="AbortError")notice("動画を再生できません。",true);}
+};
+$("seek").oninput=()=>seek(Number($("seek").value));
+$("back").onclick=()=>seek(pos-1);
+$("forward").onclick=()=>seek(pos+1);
+$("nextLock").onclick=()=>seek(upcoming(locks));
+$("nextRef").onclick=()=>seek(upcoming(anchors));
+$("speed").onchange=()=>{video.playbackRate=Number($("speed").value);};
+for(const key of ["center","aim","box","refs","estimates"])$(key).onchange=()=>draw(frames[pos]);
+clips.forEach((c,i)=>$("clip").add(new Option(c.window+"　"+c.stage,i)));
+$("clip").onchange=()=>loadClip(Number($("clip").value));
+$("prevClip").onclick=()=>loadClip(clipIndex-1);
+$("nextClip").onclick=()=>loadClip(clipIndex+1);
+const query = new URLSearchParams(location.search);
+loadClip(Math.max(0,clips.findIndex(c=>c.window===query.get('window'))));
+const requested=frames.findIndex(f=>f.frame===Number(query.get("frame")));
+if(requested>=0)seek(requested);
+</script>
+</body>
+</html>

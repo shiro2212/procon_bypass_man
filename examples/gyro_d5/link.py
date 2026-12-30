@@ -1,0 +1,114 @@
+"""One foreground SSH connection. No queued commands or background refresh."""
+import json
+import os
+from pathlib import Path
+import shlex
+import time
+
+import clock_bounds
+import latency_link
+import pi_times
+from point_link import _deadline, _lease_probe
+
+
+def worker_source():
+    # Send fixed local source only. The Pi worker cannot start a PBM session.
+    source = Path(__file__).with_name("relay.py").read_text(encoding="utf-8")
+    return (Path(pi_times.__file__).read_text(encoding="utf-8")+"\n"+
+            source.replace("import pi_times as pi","pi = sys.modules[__name__]")+"\nserve()\n")
+
+
+class FollowLink:
+    def __init__(self,host):
+        command = latency_link.command(host)
+        command[-1] = "python3 -I -B -u -c "+shlex.quote(worker_source())
+        self.link = latency_link.Link(command)
+        self.pending = None
+        self.buffer = b""
+        self.probe = None
+        self.index = self.seq = 0
+        self.phase = "wait"
+
+    def __enter__(self):
+        self.link.__enter__()
+        try:
+            self.calibrate()
+            return self
+        except BaseException:
+            self.link.__exit__(None,None,None)
+            raise
+
+    def __exit__(self,*args):
+        self.link.__exit__(*args)
+
+    def calibrate(self):
+        rows = self.link.probes(8)
+        self.rtt = clock_bounds.preflight(rows)
+        self.bound = self.probe = min(rows,key=lambda row: row[3]-row[0])
+
+    def attach(self):
+        self.calibrate()
+        p = self.link.process
+        p.stdin.write(b"ATTACH\n")
+        if self.link.receive(5)!={"attached":1}:
+            raise ValueError("D5試験の接続を確認できません。")
+        os.set_blocking(p.stdin.fileno(),False)
+        os.set_blocking(p.stdout.fileno(),False)
+
+    def poll(self):
+        p = self.link.process
+        if p.poll() is not None:
+            raise RuntimeError("Piとの接続が切れました。")
+        if self.pending is None:
+            return
+        if time.monotonic()-self.pending[2]>.100:
+            raise TimeoutError("Piからの応答が途切れました。")
+        data = p.stdout.read(2048)
+        if data is None:
+            return
+        self.buffer += data
+        if not data or len(self.buffer)>2048:
+            raise RuntimeError("Piの応答が不正です。")
+        if b"\n" not in self.buffer:
+            return
+        result = json.loads(self.buffer)
+        self.buffer = b""
+        if isinstance(result,dict) and "error" in result:
+            raise ValueError(str(result["error"])[:180])
+        if (not isinstance(result,list) or len(result)!=4
+                or result[:2]!=list(self.pending[:2])
+                or result[2] not in ("wait","press","hold","stop")):
+            raise ValueError("Piの試行番号または状態が不正です。")
+        self.bound = _lease_probe(self.probe,self.bound,result[3],time.monotonic_ns())
+        self.phase = result[2]
+        self.pending = None
+
+    def idle(self):
+        # Recalibrate only while waiting for a new manual selection.
+        if self.pending is None and time.monotonic()-self.probe[3]/1e9>20:
+            self.calibrate()
+
+    def grant(self,index,received,gz):
+        """At most one outstanding message. Never resend a previous frame."""
+        # An acknowledgment can arrive during this frame's optical flow.
+        if self.pending is not None:
+            self.poll()
+        now = time.monotonic()
+        if (not 0<=now-received<=.035 or now-self.probe[3]/1e9>30
+                or type(gz) is not int or gz not in (-20,0,20)):
+            return "stop"
+        if index!=self.index:
+            if index<=self.index or self.pending is not None:
+                return "stop"
+            self.index,self.seq,self.phase = index,0,"wait"
+        if self.pending is not None or self.phase=="stop":
+            return self.phase
+        self.seq += 1
+        deadline = _deadline(self.bound,received)
+        # A zero command is sufficient for an up/press handshake.
+        delta = gz if self.phase=="hold" else 0
+        line = f"F1 {index} {self.seq} {deadline} {delta}\n".encode("ascii")
+        if os.write(self.link.process.stdin.fileno(),line)!=len(line):
+            raise RuntimeError("Piへの指令を送れません。")
+        self.pending = index,self.seq,now
+        return self.phase

@@ -1,0 +1,163 @@
+"""D5 unprivileged Pi relay. Only CLOCK, ATTACH and bounded horizontal leases."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+import pi_times as pi
+
+
+def now_us():
+    return time.monotonic_ns()//1000
+
+
+class FollowPipe(pi.GatePipe):
+    def __init__(self, stream, root):
+        self.stream = stream
+        self.fd = None
+        self.directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            identity = os.fstat(stream.fileno())
+            self.name, = [n for n in os.listdir(self.directory)
+                          if re.fullmatch(r"d0-[a-zA-Z0-9]{8}", n)
+                          and os.path.samestat(identity, os.stat(n, dir_fd=self.directory,
+                                                                 follow_symlinks=False))]
+            self.endpoint = self.name + ".follow"
+            before = self._fifo()
+            self.fd = os.open(self.endpoint, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
+                              dir_fd=self.directory)
+            self._verify(before)
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BaseException:
+            self.close()
+            raise
+
+
+class Relay:
+    """Observe actual USB reports. Never infer a press from a successful FIFO write."""
+    def __init__(self, pipe, clock=now_us):
+        self.pipe, self.clock = pipe, clock
+        self.offset = self.last = self.count = self.idle = 0
+        self.index = self.seq = self.expiry = 0
+        self.state = "wait"
+        self.sent = {}
+        self.session = None
+        self.scan(initial=True)
+        pi._need(self.idle>=25 and 0<=clock()-self.last<=50000,
+                 "PiでD5を起動し、十字キーを離して平置きで2秒待ってください。")
+
+    def scan(self, initial=False):
+        for offset,row in pi._snapshot(self.pipe.stream,self.offset,2*1024*1024):
+            pi._need(len(row) in (16,17) and row[0]=="D0" and row[12]=="0"
+                     and row[2]==str(self.count+1) and row[7]!="fault")
+            if self.session is None:
+                self.session = row[1]
+            pi._need(row[1]==self.session)
+            read,write = map(int,row[3:5])
+            pi._need(self.last<=read<=write)
+            if row[6]!="ok":
+                # The Ruby gate independently limits transient USB startup errors.
+                pi._need(initial and row[6]=="error" and row[7]=="idle"
+                         and row[14] in pi._AGAIN and row[15]=="timeout")
+                self.idle = 0
+            else:
+                raw,out = map(bytes.fromhex,row[10:12])
+                gz = int(row[9])
+                pi._need(len(raw) in (49,64) and len(raw)==len(out)==int(row[5])
+                         and raw[0]==out[0]==48 and row[8]=="0" and gz in (-20,0,20)
+                         and pi._imu(raw,out,gz))
+                if row[7]=="idle" and not raw[5]&4:
+                    self.idle = self.idle+1 if read-self.last<=50000 else 1
+                else:
+                    self.idle = 0
+                if len(row)==17:
+                    self.mark(row,raw,out,gz,read,write)
+                else:
+                    pi._need(not gz and row[7] not in ("start","active","follow_ready"))
+                    if self.state in ("press","hold"):
+                        self.state = "stop"
+                if self.index and self.state!="stop" and self.last and read-self.last>50000:
+                    self.state = "stop"
+            self.offset,self.last,self.count = offset,write,self.count+1
+
+    def mark(self,row,raw,out,gz,read,write):
+        token = re.fullmatch(r"F([1-9]\d*)\.([1-9]\d*)\.([1-9]\d*)",row[16])
+        pi._need(token is not None)
+        index,seq,expiry = map(int,token.groups())
+        event = row[7]
+        pi._need(index==self.index and self.sent.get(seq,(None,))[0]==expiry)
+        if event in ("release","follow_stop"):
+            pi._need(gz==0)
+            self.state = "stop"
+        elif event=="follow_ready":
+            pi._need(gz==0 and not raw[5]&4)
+            if self.state=="wait":
+                self.state = "press"
+        else:
+            pi._need(event in ("start","active") and pi._tabletop(raw,out)
+                     and row[13:16]==["1","-","direct"] and write<expiry
+                     and write-read<=10000 and gz==self.sent[seq][1])
+            if self.state!="stop":
+                pi._need(self.state==("press" if event=="start" else "hold"))
+                self.state = "hold"
+
+    def accept(self,line):
+        pi._need(re.fullmatch(rb"F1 (?:[1-9]\d{0,18} ){3}(?:-20|0|20)\n",line))
+        index,seq,expiry,gz = map(int,line.split()[1:])
+        self.scan()
+        self.pipe._verify(self.pipe._fifo())
+        now = self.clock()
+        pi._need(0<=now-self.last<=50000,"Piの入力更新が停止しました。")
+        if index!=self.index:
+            pi._need(index>self.index and seq==1 and gz==0)
+            self.index,self.seq = index,0
+            self.sent.clear()
+            self.state = "wait" if self.idle>=2 and now>self.expiry else "stop"
+        pi._need(seq==self.seq+1 and expiry>self.expiry and expiry<=now+50000)
+        if expiry<=now or (self.seq and now>=self.expiry):
+            self.state = "stop"
+        # Never queue movement before the first physically held report.
+        if self.state!="hold" and gz:
+            self.state = "stop"
+        self.seq,self.expiry = seq,expiry
+        if self.state!="stop":
+            pi._need(os.write(self.pipe.fd,line)==len(line))
+            self.sent[seq] = (expiry,gz)
+            self.sent.pop(seq-32,None)
+        return [index,seq,self.state,time.monotonic_ns()]
+
+
+def serve(root=None):
+    root = Path.home()/"pbm-gyro-logs" if root is None else root
+    stream = pipe = relay = None
+    def reply(data):
+        print(json.dumps(data,separators=(",",":")),flush=True)
+    reply({"ready":1})
+    try:
+        for line in sys.stdin.buffer:
+            received = time.monotonic_ns()
+            if line==b"CLOCK\n":
+                # The Mac resynchronizes between trials. Consume intervening
+                # USB records here so the first grant never replays a long log.
+                if relay is not None:
+                    relay.scan()
+                reply([received,time.monotonic_ns()])
+            elif line==b"ATTACH\n" and stream is None:
+                stream = pi.open_current(root)
+                pipe = FollowPipe(stream,root)
+                relay = Relay(pipe)
+                reply({"attached":1})
+            elif relay is not None:
+                reply(relay.accept(line))
+            else:
+                break
+    except (OSError,ValueError) as exc:
+        reply({"error":str(exc) if isinstance(exc,ValueError) else "PiのD5専用ログまたは通信を確認してください。"})
+    finally:
+        if pipe is not None:
+            pipe.close()
+        if stream is not None:
+            stream.close()

@@ -1,0 +1,142 @@
+"""No device imports. Verify visual gating and a closed loop with delayed response."""
+from dataclasses import replace
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock,patch
+
+import cv2 as cv
+import numpy as np
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"examples"/"gyro_d5"))
+import live
+from control import Trial, horizontal, Motion
+from preview_track import Frame, View
+from gyro_d4_scale_test import scene
+
+
+def tracked(i,x,flow=(0,0),forecast=None):
+    t = 5+i/60
+    return View(Frame(i,t,None,t+.005),"TRACKING",(x,540),100,
+                prediction=(x if forecast is None else forecast,540),flow=flow)
+
+
+class FeedbackTests(unittest.TestCase):
+    def test_zero_on_caution_or_reversal_never_reverse_on_prediction_alone(self):
+        self.assertEqual(horizontal(tracked(0,900)),20)
+        self.assertEqual(horizontal(tracked(0,1000)),-20)
+        self.assertEqual(horizontal(tracked(0,1000,forecast=959)),0)
+        self.assertEqual(horizontal(tracked(0,960,forecast=1060)),0)
+        self.assertEqual(horizontal(tracked(0,964,forecast=1800)),0)
+        self.assertEqual(horizontal(tracked(0,949,forecast=958)),0)
+        self.assertEqual(horizontal(replace(tracked(0,911),caution=True)),0)
+
+    def test_delayed_simulated_response_both_directions(self):
+        for sign in (-1,1):
+            pending = [0]*6
+            x = 960+20*sign
+            moves = []
+            for i in range(110):
+                x += sign*.25+pending.pop(0)
+                cmd = horizontal(tracked(i,x,forecast=x+sign*1.5))
+                moves.append(cmd)
+                pending.append(cmd/20*.72)
+            self.assertEqual(set(moves),{0,-20*sign})
+            self.assertLess(abs(x-960),12)
+
+    def test_slow_stepped_motion_but_not_oscillation(self):
+        a,b = Motion(),Motion()
+        for i in range(13):
+            a.update(tracked(i,960+i//2))
+            b.update(tracked(i,960+i%2))
+        self.assertIsNotNone(a.moving)
+        self.assertIsNone(b.moving)
+
+    def test_motion_requires_background_relative_evidence(self):
+        for flow in (None,(2,0),(12,1)):
+            m = Motion()
+            self.assertFalse(any(m.update(tracked(i,960+2*i,flow)) for i in range(30)))
+        m = Motion()
+        for i in range(6):
+            self.assertEqual(m.update(tracked(i,960+2*i)),i==5)
+        for i in range(6,30):
+            moved = m.update(tracked(i,970))
+        self.assertFalse(moved)
+
+
+class TrialTests(unittest.TestCase):
+    def setUp(self):
+        self.practice,self.link = Mock(),Mock()
+        self.practice.lobby.return_value = self.practice.yellow.return_value = True
+        self.link.grant.return_value = "press"
+        self.trial = Trial(self.practice,self.link,clock=lambda: self.clock)
+
+    def step(self,i,*,healthy=True,late=False,static=False):
+        view = tracked(i,990 if static else 990+i)
+        self.clock = view.frame.received+(.040 if late else .008)
+        with patch.object(self.trial.preview,"feed",return_value=view):
+            return self.trial.step(view.frame,healthy=lambda:healthy)
+
+    def test_only_fresh_verified_motion_can_request_a_lease(self):
+        for i in range(5):
+            self.assertEqual(self.step(i).status,"CHECK")
+        self.link.grant.assert_not_called()
+        self.assertEqual(self.step(5).status,"PRESS")
+        self.assertEqual(self.link.grant.call_args.args[2],-20)
+        self.link.grant.return_value = "hold"
+        self.assertEqual(self.step(6).status,"HELD")
+        self.link.grant.return_value = "stop"
+        self.assertEqual(self.step(7).status,"STOP")
+        self.assertFalse(self.trial.preview.tracking)
+
+    def test_label_or_shape_lost_stale_video_or_gui_never_renews(self):
+        for failure in ("lobby","yellow","stale","gui"):
+            self.setUp()
+            for i in range(6):
+                self.step(i)
+            self.link.grant.reset_mock()
+            if failure in ("lobby","yellow"):
+                getattr(self.practice,failure).return_value = False
+            self.assertEqual(self.step(6,late=failure=="stale",healthy=failure!="gui").status,"STOP")
+            self.link.grant.assert_not_called()
+
+    def test_static_target_never_arms(self):
+        for i in range(95):
+            self.step(i,static=True)
+        self.link.grant.assert_not_called()
+
+    def test_stop_clears_history_across_pause_and_requires_new_click(self):
+        cv.setNumThreads(2)
+        self.clock = 5.01
+        frame = Frame(1,5,scene("front",160,960,540),5.005)
+        self.assertEqual(self.trial.step(frame,(1,(960,540))).status,"CHECK")
+        self.trial.stop(frame,"CLEAR")
+        self.clock = 5.71
+        new = replace(frame,index=43,pts=5.7,received=5.705)
+        self.assertEqual(self.trial.step(new).status,"READY")
+        self.link.grant.assert_not_called()
+
+    def test_never_selects_a_purple_balloon(self):
+        self.clock = 5.01
+        image = scene("front",160,960,540)
+        image[image[:,:,1]==186] = (68,7,39)
+        frame = Frame(1,5,image,5.005)
+        self.assertEqual(self.trial.step(frame,(1,(960,540))).reason,"REJECTED")
+        self.link.grant.assert_not_called()
+
+    def test_click_on_displayed_frame_never_leaks_into_new_selection(self):
+        ui = live.Screen()
+        frame = replace(tracked(0,960).frame,image=np.zeros((1080,1920,3),np.uint8),received=None)
+        with patch.object(cv,"imshow"),patch("live.preview.visible",return_value=True),patch.object(cv,"waitKey",return_value=-1):
+            ui.show(View(frame,"READY"),60)
+            ui.poll()
+            ui.mouse(cv.EVENT_LBUTTONDOWN,640,424,0,None)
+            self.assertEqual(ui.click.index,0)
+            ui.clear()
+            ui.show(replace(tracked(0,960),frame=frame,status="HELD"),60)
+            ui.mouse(cv.EVENT_LBUTTONDOWN,640,424,0,None)
+            self.assertIsNone(ui.click)
+
+
+if __name__=="__main__":
+    unittest.main()

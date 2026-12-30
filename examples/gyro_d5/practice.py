@@ -1,0 +1,103 @@
+"""Visual interlocks for D5. All decisions use unmodified BU113 pixels."""
+from contextlib import closing
+from hashlib import sha256
+from math import isfinite
+from pathlib import Path
+
+import cv2 as cv
+import numpy as np
+
+from follow import recording
+
+
+# Only the exact decoded Japanese prompts from the local yellow trial.
+# Never learn a new "practice" screen from the current video input.
+_LABELS = ("c99134107645520b118aded4e35c7186a7746688070605b18b5f34dca2bec074",
+           "59151da17ffb6e88881ad4b0b4160023218469e33d6be68cdf1be8f95e2db60e")
+
+
+def _labels(image):
+    # Exclude the controller button hints, team colors and panel edges.
+    return (cv.cvtColor(image[932:978,1728:1848],cv.COLOR_BGR2GRAY),
+            cv.cvtColor(image[1004:1052,1684:1804],cv.COLOR_BGR2GRAY))
+
+
+def _valid(image):
+    return (isinstance(image,np.ndarray) and image.shape==(1080,1920,3)
+            and image.dtype==np.uint8)
+
+
+def _stripes(ink,g,top):
+    # At the edge of a tilted balloon a stripe may not be enclosed at
+    # both sides. Count four gaps bounded vertically by yellow instead.
+    strip = ink[top+10:top+63,32:80]
+    edges = np.diff(strip,axis=0)
+    columns = np.flatnonzero((np.count_nonzero(edges,axis=0)==8)&(strip[0]==1)&(strip[-1]==1))
+    if len(columns)<4:
+        return False
+    gaps = np.nonzero(edges[:,columns].T)[1].reshape(-1,4,2)+1
+    widths = gaps[:,:,1]-gaps[:,:,0]
+    bands = gaps.mean(axis=2)
+    period = np.diff(bands,axis=1)
+    dark = g[top+10+bands.astype(int),32+columns[:,None]]<100
+    good = ((period.min(axis=1)>=6)&(period.max(axis=1)<=13)
+            &(widths.min(axis=1)>=2)&(widths.max(axis=1)<=10)
+            &(dark.sum(axis=1)>=3))
+    return np.count_nonzero(good)>=4
+
+
+class Practice:
+    def __init__(self,reference_path: Path):
+        with closing(recording(Path(reference_path),20628,20652,20730,344887,346187)) as images:
+            self.labels = _labels(next(images)[1])
+        if tuple(sha256(t.tobytes()).hexdigest() for t in self.labels)!=_LABELS:
+            raise ValueError("試し撃ち録画のロビーメニューとカスタマイズを確認できません。")
+
+    def lobby(self,bgr):
+        """Require BOTH labels on this frame. Missing or covered means stop."""
+        if not _valid(bgr):
+            return False
+        for crop,template in zip(_labels(bgr),self.labels):
+            # Correlation alone can survive a fade to black.
+            if cv.meanStdDev(crop)[1][0,0]<35 or not cv.computeECC(crop,template)>=.88:
+                return False
+        return True
+
+    @staticmethod
+    def yellow(bgr,center,height):
+        """Accept a single frontal yellow body with four visible stripe gaps."""
+        if not _valid(bgr) or center is None or height is None:
+            return False
+        x,y = center
+        if (not all(isfinite(n) for n in (x,y,height)) or not 60<=height<=330
+                or min(x,y,1919-x,1079-y)<.70*height):
+            return False
+        # Normalize the tracked area to 80px height. Use the original color
+        # even if a preview elsewhere has mapped a purple balloon to yellow.
+        s = height/80
+        m = np.array([[s,0,x-56*s],[0,s,y-52*s]])
+        tile = cv.warpAffine(bgr,m,(112,104),flags=cv.INTER_LINEAR|cv.WARP_INVERSE_MAP)
+        b,g,r = cv.split(tile.astype(np.int16))
+        ink = ((np.minimum(g,r)-b>24)&(g>60)).astype(np.uint8)
+        _,labels,boxes,_ = cv.connectedComponentsWithStats(ink)
+        bodies = np.flatnonzero(boxes[1:,4]>=800)+1
+        if len(bodies)!=1:
+            return False
+        k = int(bodies[0])
+        i,j,w,h,area = map(int,boxes[k])
+        if (i==0 or j==0 or i+w>=112 or j+h>=104
+                or not 62<=h<=90 or not .42*h<=w<=1.05*h
+                or not .25*h*h<=area<=.76*h*h
+                or abs(i+w/2-56)>12 or abs(j+h/2-52)>11):
+            return False
+        body = labels[j:j+h,i:i+w]
+        if (body[:round(.10*h)]==k).mean()>.50:
+            return False
+        # Yellow should dominate the selected component. A bright green
+        # or orange shape can also pass the loose outline threshold.
+        selected = labels==k
+        chroma = np.maximum(g,r)-b
+        golden = (chroma>40)&(2*np.abs(g-r)<=chroma)
+        if np.count_nonzero(selected&golden)<.45*area:
+            return False
+        return _stripes(selected.astype(np.uint8),g,j)

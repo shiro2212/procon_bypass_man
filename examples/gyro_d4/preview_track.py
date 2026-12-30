@@ -47,6 +47,7 @@ class View:
     reason: str = ""
     snapped: bool = False
     caution: bool = False
+    flow: tuple | None = None
 
 
 def stale(frame,now):
@@ -59,9 +60,10 @@ class Preview:
     A short history ties asynchronous clicks to the pixels the user saw.
     Only consecutive frames of that history can reach the same tracker.
     """
-    def __init__(self,clock=monotonic,*,match_pool=None):
+    def __init__(self,clock=monotonic,*,match_pool=None,allow_purple=True):
         self.clock = clock
         self.match_pool = match_pool
+        self.allow_purple = allow_purple
         self.previous = None
         self.rows = None
         self.history = deque(maxlen=5)
@@ -132,7 +134,7 @@ class Preview:
         prediction = turning(self.path,.100,paired_x=True)
         caution = self.forecast_check.update(row.pts,row.center,prediction)
         return View(sample,"TRACKING",row.center,row.height,velocity,prediction,cost,
-                    snapped=self.snapped,caution=caution)
+                    snapped=self.snapped,caution=caution,flow=row.flow)
 
     def feed(self,frame,click=None):
         """Click(index, (x,y), snap) in source pixels. A pair means exact."""
@@ -159,6 +161,8 @@ class Preview:
             start = perf_counter()
             try:
                 transform = purple_target if purple_at(first.image,point) else None
+                if transform is not None and not self.allow_purple:
+                    raise ValueError("黄色のバルーンを選択してください。")
                 if snap:
                     selection = first.image if transform is None else transform(first.image,point)
                     point = snap_center(selection,point)

@@ -14,7 +14,7 @@ module GyroD0
 
   def self.options(args)
     # A missing coordinate receiver can only observe, never emit a default pulse.
-    return Plan.new(observe: true) if args == ["--aim-point"]
+    return Plan.new(observe: true) if args == ["--aim-point"] || args == ["--follow-yellow"]
     %w[--gate-test --trim-test --trim-duo].each do |flag|
       next unless args.include?(flag)
       raise ArgumentError, "#{flag} は単独で使用してください" unless args == [flag]

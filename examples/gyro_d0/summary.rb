@@ -50,7 +50,18 @@ class GyroD0Summary
     return invalid unless raw.size == out.size && valid_write?(len, out.size / 2, status)
     down = (raw[10, 2].to_i(16) & 4) != 0
     point = pitch&.match?(/\AA\d/) || false
-    if point
+    follow = pitch&.start_with?("F")
+    if follow
+      match = /\AF([1-9]\d{0,18})\.([1-9]\d{0,18})\.([1-9]\d{0,18})\z/.match(pitch)
+      return invalid unless match && dy.zero? && [-20, 0, 20].include?(dz)
+      if %w[start active].include?(event)
+        return invalid unless down && attempts == "1" && (status != "ok" || disposition == "direct") &&
+                              write < match[3].to_i && write - read <= 10_000
+      else
+        return invalid unless dz.zero? && %w[follow_ready release follow_stop].include?(event)
+        return invalid if down && event != "follow_stop"
+      end
+    elsif point
       require_relative "../gyro_d2/point_audit"
       @points ||= GyroD2::PointAudit.new
       return invalid unless down && attempts == "1" && (status != "ok" || disposition == "direct")
@@ -187,7 +198,7 @@ class GyroD0Summary
             press[:interrupted] = true
           end
         end
-      elsif pitch && !point
+      elsif pitch && !point && !follow
         press[:pitch] = pitch[0]
       end
       press[:interrupted] = true if status != "ok" || %w[manual stale gap conflict imu fault].include?(event)

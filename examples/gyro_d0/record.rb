@@ -12,10 +12,11 @@ end
 
 # A separate unprivileged consumer. Never persist unrelated PBM messages.
 STDOUT.sync = true
+follow = ARGV[1] == "--follow-yellow"
 point = ARGV[1] == "--aim-point"
 duo = ARGV[1] == "--trim-duo"
 trim = duo || ARGV[1] == "--trim-test"
-gate = point || trim || ARGV[1] == "--gate-test"
+gate = follow || point || trim || ARGV[1] == "--gate-test"
 require_relative "../gyro_d2/gate" if gate
 horizontal = gate || ARGV[1] == "--horizontal"
 series = GyroD0::SERIES_BY_FLAG[ARGV[1]]
@@ -79,10 +80,15 @@ File.open(ARGV.fetch(0), "ab") do |log|
       announced = true
       prompt_at = read.to_i + 2_000_000 if series || horizontal || %w[--pitch-ab --d0-check].include?(ARGV[1])
     end
+    if follow && event == "follow_stop"
+      puts "[D5] 追従停止。十字右を離して選択し直してください。"
+    end
     if prompt_at && read.to_i >= prompt_at && status == "ok" &&
        (event == "idle" || (gate && event == "gate_ready")) &&
        !gate_blocked && (!boot["errors"] || boot["ready"])
-      if point
+      if follow
+        puts "[D5] 準備完了。試し撃ち場で黄色のバルーンを選び、Macの合図を待ってください。"
+      elsif point
         puts "[D2] 座標試験の準備完了。Macの合図に合わせて十字右だけを操作してください。"
       elsif series
         prompt = vertical ? series::PROMPT : "毎回Macの合図を待ち、十字キー右だけを約0.4秒押して離します。"
@@ -108,7 +114,9 @@ File.open(ARGV.fetch(0), "ab") do |log|
 
     edge = down && !held
     if held && !down
-      if point
+      if follow
+        puts "[D5] ##{seq} 解放。水平補正 #{corrections} 件。"
+      elsif point
         puts "[D2] ##{seq} #{name} 解放。初回補正 #{corrections} 件。"
       elsif series && current
         note = tagged < series.limit(current) ? (timed_out ? " 時間上限" : " 不足・中断") : ""
@@ -165,7 +173,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
     corrections += 1 if down && success && !trimming && (dy.to_i != 0 || dz.to_i != 0)
 
     if pitch
-      if point
+      if point || follow
         label = pitch.split(".").first
       elsif series
         begin
@@ -195,7 +203,7 @@ File.open(ARGV.fetch(0), "ab") do |log|
         label = pitch[0]
       end
     end
-    if pitch && success
+    if pitch && success && !follow
       prompt_at = nil
       current = (series || pitch.start_with?("C")) ? trial : nil
       name = label

@@ -1,0 +1,242 @@
+"""Opt-in yellow practice balloon trial. Default to no device access."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+import shlex
+import sys
+from threading import Event, Lock
+from time import monotonic
+
+import cv2 as cv
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path[1:1] = [str(HERE.parent/name) for name in ("gyro_d4","gyro_d1","gyro_d2")]
+from control import Trial
+from follow import recording
+from link import FollowLink
+from practice import Practice
+import preview
+from preview_track import Click, Frame, View, stale
+
+REFERENCE = Path.home()/"Documents/Codex/splatoon3-yolo-enemy-detection/videos/20260511-233633.mp4"
+TITLE = "D5  |  Practice only  |  Horizontal gyro"
+
+
+class Simulation:
+    """Use only in the bounded offline self-test. No SSH or camera imports."""
+    def __init__(self):
+        self.decisions = []
+
+    def poll(self):
+        pass
+
+    def idle(self):
+        pass
+
+    def grant(self,index,received,gz):
+        self.decisions.append(gz if len(self.decisions)>=2 else 0)
+        return ("wait","press","hold")[min(len(self.decisions)-1,2)]
+
+
+def simulate(practice,window,point):
+    link = Simulation()
+    with (closing(recording(REFERENCE,*window)) as frames,
+          ThreadPoolExecutor(3) as matches):
+        trial = Trial(practice,link,matches,clock=lambda: pts+.015)
+        for i,(pts,image) in enumerate(frames):
+            view = trial.step(Frame(i,pts,image,pts+.005),Click(0,point) if i==0 else None)
+            if view.status=="STOP":
+                break
+    return link.decisions
+
+
+def check(practice):
+    left = simulate(practice,(21900,22164,22248,370136,371536),(981,241))
+    right = simulate(practice,(20700,20700,20734,345687,346254),(1043,478))
+    if set(left)!={0,20} or set(right)!={0,-20}:
+        raise RuntimeError("既存録画で左右の判定を確認できません。")
+    print(f"[D5] 録画確認 OK。仮の押下で左補正 {left.count(20)} 枚、右補正 {right.count(-20)} 枚。実機への送信なし。")
+
+
+def draw(view,fps,hover):
+    # Keep the original captured pixels and D4 symbols, replace its preview-only headers.
+    active = view.center is not None
+    base = replace(view,status="TRACKING" if active else "READY")
+    canvas = preview.draw(base,fps,hover if view.status=="READY" else None)
+    dark,white = (32,21,13),(251,246,237)
+    color = ((125,243,100) if view.status=="PRESS" else
+             (65,183,255) if view.status=="HELD" else
+             (130,130,255) if view.status=="STOP" else (255,225,66))
+    def text(msg,x,y,scale=.55,ink=white):
+        cv.putText(canvas,msg,(x,y),cv.FONT_HERSHEY_DUPLEX,scale,ink,1,cv.LINE_AA)
+    cv.rectangle(canvas,(0,0),(657,63),dark,-1)
+    text("D5   |   YELLOW   /   X ONLY   /   LOW",18,23,.48)
+    text(view.status,18,51,.70,color)
+    hints = {"READY":"Click one moving yellow balloon",
+             "CHECK":"Check motion   /   Keep D-pad released",
+             "ARMING":"Keep D-pad released",
+             "PRESS":"Hold D-pad RIGHT only",
+             "HELD":"Release to stop   /   max 2 s",
+             "STOP":"Release D-pad    "+view.reason}
+    text(hints[view.status],173,50,.58,color)
+    if view.status=="STOP":
+        cv.rectangle(canvas,(0,784),(860,847),dark,-1)
+        text("No renewal   /   Wait for READY",20,824)
+    return canvas
+
+
+class Screen(preview.Window):
+    def blank(self):
+        self.clear()
+        canvas = np.empty((848,1280,3),np.uint8)
+        canvas[:] = (32,21,13)
+        cv.putText(canvas,"D5    WAIT FOR VIDEO    /    RELEASE D-PAD",(240,426),
+                   cv.FONT_HERSHEY_DUPLEX,1,(255,225,66),2,cv.LINE_AA)
+        cv.imshow(TITLE,canvas)
+
+    def show(self,view,fps):
+        canvas = draw(view,fps,self.hover)
+        if stale(view.frame,monotonic()):
+            self.blank()
+            return
+        cv.imshow(TITLE,canvas)
+        if view.status!="READY":
+            self.selectable = self.arm = None
+        elif self.selectable is None:
+            self.arm = view.frame.index
+        else:
+            self.selectable = view.frame.index
+
+
+class Live:
+    def __init__(self):
+        self.done = Event()
+        self.lock = Lock()
+        self.last_ui = monotonic()
+        self.reset = False
+        self.click = self.latest = None
+
+    def worker(self,source,practice,link,matches):
+        trial = Trial(practice,link,matches)
+        rate = preview.Rate()
+        index,paused,last = 0,0,None
+        reason = ""
+        try:
+            while not self.done.is_set():
+                pts,received,_,image = source.read_color(timeout=.2 if index else 2.,
+                                                        latest=not trial.preview.tracking)
+                frame = Frame(index,pts,image,received,source.dropped)
+                index += 1
+                with self.lock:
+                    click,reset = self.click,self.reset
+                    self.click,self.reset = None,False
+                def healthy():
+                    return (not self.done.is_set() and not self.reset
+                            and monotonic()-self.last_ui<=.1 and source.dropped==frame.drops)
+                if reset:
+                    view = trial.stop(frame,"CLEAR")
+                elif monotonic()<paused:
+                    link.poll()
+                    view = View(frame,"STOP",reason=reason)
+                else:
+                    def grant_ready():
+                        return healthy() and source.trim_ready(
+                            received,monotonic(),dropped_at_start=frame.drops)
+                    view = trial.step(frame,click,healthy=grant_ready)
+                    if not healthy():
+                        view = trial.stop(frame,"STALE")
+                if view.status=="STOP" and monotonic()>=paused:
+                    reason = view.reason
+                    paused = monotonic()+.5
+                key = view.status,view.reason
+                if key!=last:
+                    print("[D5]",*key)
+                    last = key
+                with self.lock:
+                    if not self.reset:
+                        self.latest = view,rate.tick()
+        finally:
+            trial.reset()
+
+    def run(self,source,practice,link):
+        ui = Screen()
+        # Window.poll on macOS uses the exact Cocoa title for close events.
+        preview.TITLE = TITLE
+        cv.namedWindow(TITLE,cv.WINDOW_AUTOSIZE)
+        ui.blank()
+        ui.reset = False
+        displayed = None
+        cv.setMouseCallback(TITLE,ui.mouse)
+        with ThreadPoolExecutor(3) as matches, ThreadPoolExecutor(1) as pool:
+            task = pool.submit(self.worker,source,practice,link,matches)
+            try:
+                while not task.done():
+                    ui.poll()
+                    with self.lock:
+                        self.last_ui = monotonic()
+                        if ui.reset:
+                            self.latest = self.click = None
+                            self.reset = True
+                        elif ui.click and not self.reset and self.click is None:
+                            self.click = ui.click
+                        ui.reset,ui.click = False,None
+                        result,self.latest = self.latest,None
+                    if result:
+                        displayed = result[0].frame
+                        ui.show(*result)
+                    if displayed is not None and (stale(displayed,monotonic()) or
+                                                  source.dropped!=displayed.drops):
+                        ui.blank()
+                        displayed = None
+                task.result()
+            finally:
+                self.done.set()
+                cv.destroyAllWindows()
+
+
+def run(practice,host):
+    from capture import LiveCapture
+    with FollowLink(host) as link:
+        print(f"[D5] SSH時刻照合 OK（最短往復 {link.rtt:.1f}ms）。別のターミナルで次の1行を実行してください。")
+        print(shlex.join(["bash",str(HERE/"run.sh"),"pi",host]))
+        print("[D5] Piの準備完了後、試し撃ち場でプロコンを2秒平置き。十字キーは離してください。")
+        if input("[D5] 試し撃ち場にいることを確認し、半角で D5 と入力してReturn > ").strip()!="D5":
+            return
+        link.attach()
+        print("[D5] 黄色の移動バルーンを選択。PRESSで十字キー右だけを押す。離すと解除。終了はEsc。")
+        with LiveCapture(color=True) as source:
+            Live().run(source,practice,link)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check",action="store_true")
+    mode.add_argument("--practice",action="store_true")
+    parser.add_argument("--ssh")
+    args = parser.parse_args(argv)
+    if bool(args.ssh)!=args.practice or (args.check and args.ssh is not None):
+        parser.error("録画確認は --check のみ、試し撃ちは --practice --ssh user@host を指定してください。")
+    cv.setNumThreads(2)
+    try:
+        practice = Practice(REFERENCE)
+        if args.check:
+            check(practice)
+        else:
+            run(practice,args.ssh)
+    except (KeyboardInterrupt,preview.Quit):
+        pass
+    except (ValueError,RuntimeError,ImportError,EOFError,OSError,cv.error) as exc:
+        print(f"[D5] {exc}",file=sys.stderr)
+        return 1
+    finally:
+        if args.practice:
+            print("[D5] 十字キーを離し、別端末のPi試験をCtrl+Cで終了してサービスの復帰を確認してください。")
+    return 0
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

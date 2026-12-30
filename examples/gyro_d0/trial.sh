@@ -23,6 +23,9 @@ if [[ ${1:-} == summary ]]; then
 fi
 
 "$ruby" test/gyro_d0_test.rb
+if [[ ${1:-} == --follow-yellow ]]; then
+  "$ruby" test/gyro_d5_follow_test.rb
+fi
 exec 9>"$HOME/.pbm-zl-deploy.lock"
 flock -n 9 || die "別のPBM試験または切り替え中です。"
 # Validate the actual gems, hook, options and calibration before
@@ -77,9 +80,10 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-if [[ ( ${1:-} == --aim-point || ${1:-} == --gate-test || ${1:-} == --trim-test || ${1:-} == --trim-duo ) && $# == 1 ]]; then
+if [[ ( ${1:-} == --follow-yellow || ${1:-} == --aim-point || ${1:-} == --gate-test || ${1:-} == --trim-test || ${1:-} == --trim-duo ) && $# == 1 ]]; then
   # Only the unprivileged owner creates or removes the sibling FIFO.
   suffix=gate
+  if [[ $1 == --follow-yellow ]]; then suffix=follow; fi
   if [[ $1 == --aim-point ]]; then suffix=point; fi
   if [[ $1 == --trim-test ]]; then suffix=trim; fi
   if [[ $1 == --trim-duo ]]; then suffix=duo; fi

@@ -4,13 +4,17 @@ require_relative "setup"
 mode, profile = ARGV.shift(2)
 abort "trial.sh から起動してください。" unless %w[--check --run].include?(mode) && profile&.start_with?("/")
 begin
+  follow = ARGV.first == "--follow-yellow"
   point_test = ARGV.first == "--aim-point"
   duo = ARGV.first == "--trim-duo"
   trim_test = duo || ARGV.first == "--trim-test"
   gate_test = trim_test || ARGV.first == "--gate-test"
-  gate_path = ARGV.pop if (gate_test || point_test) && mode == "--run" && ARGV.size == 2
+  gate_path = ARGV.pop if (follow || gate_test || point_test) && mode == "--run" && ARGV.size == 2
   plan = GyroD0.options(ARGV)
-  if point_test
+  if follow
+    require_relative "../gyro_d5/follow"
+    point = GyroD5::Follow.open(gate_path) if mode == "--run"
+  elsif point_test
     require_relative "../gyro_d2/point"
     point = GyroD2::Point.open(gate_path) if mode == "--run"
   elsif gate_test
@@ -47,7 +51,8 @@ abort "[D0] 設定復旧ファイルが残っています。" if File.exist?(Pro
   end
 end
 
-settings = GyroD0.settings(profile)
+# D5 has no macro actions, even when the normal deployment is calibrated.
+settings = follow ? File.join(__dir__, "manual.yml") : GyroD0.settings(profile)
 GyroD0.build = -> { GyroD0::Bridge.new(plan, gate: gate, point: point) }
 ProconBypassMan::Bypass::ProconToSwitch.prepend(GyroD0::Hook)
 if mode == "--check"
@@ -60,7 +65,10 @@ else
   abort "[D0] trial.sh を通常ユーザーで実行してください。" unless Process.euid.zero?
   ShellRunner.singleton_class.prepend(GyroD0::PreservePermissions)
   abort "[D0] サービス稼働中" if system("systemctl", "is-active", "--quiet", "pbm.service")
-  if point_test
+  if follow
+    puts "[D5] 試し撃ち専用。プロコンは平置き。黄色いバルーンを選び、合図後に十字右だけを押します。"
+    puts "[D5] 水平 ±20 のみ、最長2秒。離すと停止し、次は選択から。射撃なし。"
+  elsif point_test
     puts "[D2] 指定座標。平置きでMacの緑で十字右を押し、黄で離す。異常時はすぐ離す。"
     puts "[D2] 保持は最大1.6秒。初回移動の後に水平微調整が最大1件。射撃なし。"
   elsif plan.observe

@@ -37,6 +37,7 @@ class FollowLink:
         self.probe = None
         self.index = self.seq = 0
         self.phase = "wait"
+        self.stop_reason = "RELEASE"
         self.clicked_at = self.click_us = None
 
     def __enter__(self):
@@ -85,7 +86,9 @@ class FollowLink:
         self.buffer = b""
         if isinstance(result,dict) and "error" in result:
             raise ValueError(str(result["error"])[:180])
-        if (not isinstance(result,list) or len(result)!=4
+        if (not isinstance(result,list) or len(result) not in (4,5)
+                or (len(result)==5 and (result[2]!="stop" or self.seq!=1
+                    or result[4] not in ("WAIT LAG","HOLD FIRST","PRESS AGAIN","TIMING")))
                 or result[:2]!=list(self.pending[:2])
                 or result[2] not in ("wait","hold","stop")
                 or (self.seq==1 and result[2]=="hold")
@@ -93,6 +96,7 @@ class FollowLink:
             raise ValueError("Piの試行番号または状態が不正です。")
         self.bound = _lease_probe(self.probe,self.bound,result[3],time.monotonic_ns())
         self.phase = result[2]
+        self.stop_reason = result[4] if len(result)==5 else "RELEASE"
         self.pending = None
 
     def idle(self):
@@ -106,6 +110,8 @@ class FollowLink:
         if self.pending is not None:
             self.poll()
         now = time.monotonic()
+        if index!=self.index:
+            self.stop_reason = "RELEASE"
         if (not 0<=now-received<=.035 or now-self.probe[3]/1e9>30
                 or not self.probe[3]/1e9<=clicked_at<=received
                 or type(gz) is not int or gz not in (-20,0,20)):

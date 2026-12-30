@@ -33,6 +33,55 @@ class AttachTest(unittest.TestCase):
         self.pipe.stream.seek(0,2)
         self.pipe.stream.writelines(rows)
 
+    @staticmethod
+    def wait_row(seq,stamp,age=1000,transport="1,-,direct"):
+        raw = bytearray(49)
+        raw[0] = 48
+        raw[6:12] = bytes.fromhex("000880000880")
+        for off in (13,25,37):
+            raw[off+5] = 16
+        out = raw.hex()
+        raw[5] = 4
+        return (f"D0,session,{seq},{stamp},{stamp+age},49,ok,follow_wait,0,0,"
+                f"{raw.hex()},{out},0,{transport}\n").encode()
+
+    def test_slow_wait_never_preserves_a_click_across_the_stall(self):
+        reader = Relay(self.pipe,clock=lambda:450000)
+        self.append(self.wait_row(31,465000),self.wait_row(32,480000,10001),
+                    self.wait_row(33,495000,21636),self.wait_row(34,518000))
+        reader.clock = lambda:520000
+        with patch("relay.os.write") as write:
+            reply = reader.accept(b"F2 1 1 550000 519000 0\n")
+            self.assertEqual((reply[2],reply[4]),("stop","WAIT LAG"))
+            self.assertEqual((reader.press,reader.used),(465000,0))
+            write.assert_not_called()
+
+    def test_interruption_while_waiting_for_fresh_report_invalidates_edge(self):
+        for row in (self.record(33,"release"),
+                    self.wait_row(33,495000,1000,"2,IO::EAGAINWaitWritable,recovered"),
+                    self.wait_row(33,530001)):
+            self.pipe.stream = io.BytesIO(b"".join(self.record(i) for i in range(1,31)))
+            reader = Relay(self.pipe,clock=lambda:450000)
+            self.append(self.wait_row(31,465000),self.wait_row(32,480000,10001),
+                        row,self.wait_row(34,545000))
+            reader.scan()
+            self.assertNotEqual(reader.press,465000)
+            self.assertEqual(reader.wait_edge,0 if b"release" not in row else 545000)
+            self.assertFalse(reader.sent)
+
+    def test_consumed_press_cannot_requalify_on_a_good_wait(self):
+        reader = Relay(self.pipe,clock=lambda:450000)
+        self.append(self.wait_row(31,465000))
+        reader.clock = lambda:467000
+        with patch("relay.os.write",side_effect=lambda fd,msg:len(msg)) as write:
+            self.assertEqual(reader.accept(b"F2 1 1 515000 466500 0\n")[2],"wait")
+            self.append(self.wait_row(32,480000,10001),self.wait_row(33,495000),
+                        self.wait_row(34,510000),self.wait_row(35,525000))
+            reader.clock = lambda:528000
+            self.assertEqual(reader.accept(b"F2 2 1 570000 512000 0\n")[2],"stop")
+            self.assertEqual(reader.press,0)
+            self.assertEqual(write.call_count,1)
+
     def test_catch_up_after_slow_initial_snapshot(self):
         snapshot = relay.pi._snapshot
         def while_scanning(stream,offset,budget):
@@ -175,6 +224,21 @@ class WireTest(unittest.TestCase):
         self.assertEqual(w.grant(1,1.08,0,clicked_at=1.02),"wait")
         self.assertEqual(w.grant(1,1.08,0,clicked_at=1.03),"stop")
         write.assert_called_once()
+
+    @patch("link.time.monotonic_ns",return_value=1100000000)
+    @patch("link.time.monotonic",return_value=1.1)
+    def test_stop_explanation_cannot_authorize_a_command(self,*args):
+        w = self.wire
+        w.pending = (1,1,1.09)
+        w.index = w.seq = 1
+        for reply in (b'[1,1,"wait",1098000000,"WAIT LAG"]\n',
+                      b'[1,1,"stop",1098000000,"unexpected"]\n'):
+            w.link.process.stdout.read.return_value = reply
+            with self.assertRaises(ValueError):
+                w.poll()
+        w.link.process.stdout.read.return_value = b'[1,1,"stop",1098000000,"WAIT LAG"]\n'
+        w.poll()
+        self.assertEqual((w.phase,w.stop_reason),("stop","WAIT LAG"))
 
     @patch("link.time.monotonic",return_value=1.1)
     def test_abandoned_or_mismatched_reply_is_fatal(self,*args):

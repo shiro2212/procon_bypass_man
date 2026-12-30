@@ -25,6 +25,10 @@ class FakeFollowWorker < D0Test
       raise IO::EAGAINWaitReadable if self.input == :wait
       super(size)
     end
+    advance = -> { @now += @write_delay }
+    @devices.define_singleton_method(:write_nonblock) do |packet|
+      super(packet).tap { advance.call }
+    end
     plan = GyroD0.options(["--follow-yellow"])
     follow = GyroD5::Follow.open(path + ".follow")
     log = File.open(path, "ab")
@@ -34,7 +38,7 @@ class FakeFollowWorker < D0Test
     PBM::ButtonsSettingConfiguration::Loader.load(setting_path: "examples/gyro_d0/manual.yml")
     STDOUT.sync = true
     STDIN.each_line do |line|
-      @now, down = line.split.map(&:to_i)
+      @now, down, @write_delay = line.split.map(&:to_i)
       if down == -1
         @devices.input = :wait
         before = @devices.writes.size
@@ -87,10 +91,11 @@ class FollowFixture(unittest.TestCase):
         self.worker.stdout.close()
         self.assertEqual(self.worker.wait(timeout=5), 0)
 
-    def step(self, down, expected=0, at=None):
+    def step(self, down, expected=0, at=None, *, write_delay=0):
         self.now = self.now+15_000 if at is None else at
-        print(self.now, int(down), file=self.worker.stdin, flush=True)
+        print(self.now, int(down), write_delay, file=self.worker.stdin, flush=True)
         self.assertEqual(self.worker.stdout.readline().strip(), str(expected))
+        self.now += write_delay
 
     def input_wait(self, at):
         self.step(-1, "wait", at=at)
@@ -220,6 +225,42 @@ class FollowRoundTrip(FollowFixture):
         self.step(True)
         self.click = self.now+500
         self.step(True, at=self.now+50_001)
+        self.step(True)
+        self.send(1, "stop")
+        self.assertFalse(self.relay.sent)
+
+    def test_delayed_wait_needs_a_new_click_after_fresh_usb_completion(self):
+        self.step(True)
+        press = self.now
+        self.step(True, write_delay=19_942)
+        delayed = self.now
+        self.step(True, write_delay=10_000)
+        fresh = self.now
+        # Even if all reports are scanned together, a click before or during
+        # the stall, or through the end of the next direct write, is stale.
+        for index, click in enumerate((press+500, delayed-1, fresh-1, fresh), 1):
+            self.seq, self.click = 0, click
+            self.send(index, "stop")
+            for _ in range(4):
+                self.step(True)
+        self.assertFalse(self.relay.sent)
+        self.seq, self.click = 0, fresh+1
+        self.send(5, "wait")
+        self.assertEqual(self.relay.used, press)
+        self.step(True)
+        self.send(5, "hold")
+        self.step(True)
+        self.send(5, "hold", -20)
+        self.step(True, -20)
+        self.step(False)
+        self.send(5, "stop")
+
+    def test_slow_wait_alone_cannot_authorize_a_click(self):
+        self.step(True)
+        self.step(True, write_delay=21_636)
+        self.now += 1_000
+        self.click = self.now
+        self.send(1, "stop")
         self.step(True)
         self.send(1, "stop")
         self.assertFalse(self.relay.sent)

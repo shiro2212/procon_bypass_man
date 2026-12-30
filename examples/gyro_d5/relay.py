@@ -44,6 +44,7 @@ class Relay:
         self.offset = self.last = self.count = self.idle = 0
         self.index = self.seq = self.expiry = 0
         self.last_read = self.press = self.used = self.click = 0
+        self.wait_edge = self.fresh_at = 0
         self.state = "wait"
         self.sent = {}
         self.session = None
@@ -84,7 +85,7 @@ class Relay:
                 # The Ruby gate independently limits transient USB startup errors.
                 pi._need(initial and row[6]=="error" and row[7]=="idle"
                          and row[14] in pi._AGAIN and row[15]=="timeout")
-                self.idle = self.press = 0
+                self.idle = self.press = self.wait_edge = 0
             else:
                 raw,out = map(bytes.fromhex,row[10:12])
                 gz = int(row[9])
@@ -94,17 +95,28 @@ class Relay:
                 if gap:
                     self.press = 0
                 if len(row)==17:
+                    self.wait_edge = 0
                     self.mark(row,raw,out,gz,read,write)
                 else:
                     pi._need(not gz and row[7] not in ("start","active","follow_ready"))
-                    # Ruby reports follow_wait only on a continuous, validated
-                    # press. Do not mint another token until a physical release.
+                    # Only a neutral -> right edge supplies the Ruby press
+                    # token. A delayed zero write cannot authorize a click.
                     if (row[7]!="follow_wait" or gap or self.state=="hold"
-                            or not pi._tabletop(raw,out) or write-read>10000
+                            or not pi._tabletop(raw,out)
                             or row[13:16]!=["1","-","direct"]):
-                        self.press = 0
-                    elif self.idle:
-                        self.press = read
+                        self.press = self.wait_edge = 0
+                    else:
+                        if self.idle:
+                            self.wait_edge = read
+                        if write-read>10000:
+                            self.press = 0
+                            if self.wait_edge<=self.used:
+                                self.wait_edge = 0
+                        elif self.wait_edge and not self.press:
+                            # Only an unspent, uninterrupted wait may qualify
+                            # again. Require a NEW click after this good write.
+                            self.press = self.wait_edge
+                            self.fresh_at = write
                 if self.index and (not self.press or self.press!=self.used):
                     self.state = "stop"
                 neutral = row[7]=="idle" or (not initial and row[7]=="release")
@@ -143,15 +155,24 @@ class Relay:
         self.pipe._verify(self.pipe._fifo())
         now = self.clock()
         pi._need(0<=now-self.last<=50000,"Piの入力更新が停止しました。")
+        reason = None
         if index!=self.index:
             pi._need(index>self.index and seq==1 and gz==0)
             self.index,self.seq,self.click = index,0,click
             # First permit only: allow the 1.5s motion check and bounded
             # click/transport latency. A press after the click never arms.
-            ready = (self.used<self.press<click<=now and now-click<=1_750_000
-                     and now>self.expiry)
-            self.state = "wait" if ready else "stop"
-            if ready:
+            if not self.press:
+                reason = "WAIT LAG" if self.wait_edge else "HOLD FIRST"
+            elif self.press<=self.used:
+                reason = "PRESS AGAIN"
+            elif self.press>=click:
+                reason = "HOLD FIRST"
+            elif self.fresh_at>=click:
+                reason = "WAIT LAG"
+            elif not 0<=now-click<=1_750_000 or now<=self.expiry:
+                reason = "TIMING"
+            self.state = "stop" if reason else "wait"
+            if not reason:
                 self.used = self.press
         pi._need(seq==self.seq+1 and expiry>self.expiry and expiry<=now+50000)
         if click!=self.click or expiry<=now or (self.seq and now>=self.expiry):
@@ -168,7 +189,10 @@ class Relay:
             self.sent[index,seq] = (expiry,gz)
             if len(self.sent)>32:
                 self.sent.pop(next(iter(self.sent)))
-        return [index,seq,self.state,time.monotonic_ns()]
+        reply = [index,seq,self.state,time.monotonic_ns()]
+        if reason:
+            reply.append(reason)
+        return reply
 
 
 def serve(root=None):

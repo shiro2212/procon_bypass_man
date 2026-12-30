@@ -128,5 +128,5 @@ class Trial:
         self.delta = horizontal(view)
         phase = self.link.grant(self.index,frame.received,self.delta,clicked_at=self.clicked_at)
         if phase=="stop":
-            return self.stop(frame,"RELEASE")
+            return self.stop(frame,self.link.stop_reason)
         return replace(view,status={"wait":"ARMING","hold":"HELD"}[phase])

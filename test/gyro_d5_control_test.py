@@ -88,7 +88,9 @@ class TrialTests(unittest.TestCase):
         self.link.grant.return_value = "hold"
         self.assertEqual(self.step(6).status,"HELD")
         self.link.grant.return_value = "stop"
-        self.assertEqual(self.step(7).status,"STOP")
+        self.link.stop_reason = "RELEASE"
+        stopped = self.step(7)
+        self.assertEqual((stopped.status,stopped.reason),("STOP","RELEASE"))
         self.assertFalse(self.trial.preview.tracking)
 
     def test_label_or_shape_lost_stale_video_or_gui_never_renews(self):

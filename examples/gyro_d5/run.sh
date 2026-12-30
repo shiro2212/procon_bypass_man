@@ -32,7 +32,7 @@ local_git ls-files --error-unmatch -- examples/gyro_d5/{live.py,run.sh} >/dev/nu
 extra=$(local_git ls-files --others -- 'examples/*.py' 'examples/*.so')
 [[ -z $extra ]] || die "examples 内に未登録のコードがあります。"
 if [[ $1 == mac ]]; then
-  exec "$python" -Bu "$here/live.py" --practice --ssh "$login"
+  exec "$python" -Bu "$here/live.py" --practice --live --ssh "$login"
 fi
 
 # Interpolate only the checked commit hash. No reused checkout or service install.

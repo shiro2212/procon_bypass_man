@@ -1,13 +1,20 @@
 """Exercise the D5 launchers with emulated git, ssh and Python. No hardware."""
+from contextlib import redirect_stdout, redirect_stderr
+from io import StringIO
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1]/"examples"/"gyro_d5"/"run.sh"
 PIN = "f00badab"*5
+sys.path.insert(0,str(SCRIPT.parent))
+import live
+import capture
 
 
 class LaunchTest(unittest.TestCase):
@@ -82,7 +89,43 @@ fi
         result = self.launch("mac","user@local")
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(result.stdout.splitlines(),
-                         ["-Bu",str(self.script.with_name("live.py")),"--practice","--ssh","user@local"])
+                         ["-Bu",str(self.script.with_name("live.py")),"--practice","--live","--ssh","user@local"])
+
+    def test_mac_arguments_reach_real_capture_guard_with_mock_camera(self):
+        result = self.launch("mac","user@local")
+        self.assertEqual(result.returncode,0,result.stderr)
+        # Use exactly the launcher's argument vector after the Python switches.
+        argv = result.stdout.splitlines()[1:]
+        av,cv = MagicMock(),MagicMock()
+        auth = av.AVCaptureDevice
+        auth.authorizationStatusForMediaType_.return_value = av.AVAuthorizationStatusAuthorized
+        device = MagicMock()
+        device.localizedName.return_value = capture.NAME
+        auth.devicesWithMediaType_.return_value = [device]
+        av.AVCaptureDeviceInput.deviceInputWithDevice_error_.return_value = MagicMock(),None
+        cv.kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange = 1
+        av.AVCaptureVideoDataOutput.alloc().init().availableVideoCVPixelFormatTypes.return_value = [1]
+        session = av.AVCaptureSession.alloc().init()
+        with (patch.object(sys,"argv",argv),
+              patch.dict(sys.modules,AVFoundation=av,CoreMedia=MagicMock(),Quartz=cv,dispatch=MagicMock()),
+              patch.object(capture,"_delegate_class"),patch.object(live,"Practice"),
+              patch.object(live,"FollowLink") as link,patch.object(live.Live,"run") as display,
+              patch("builtins.input",return_value="D5"),redirect_stdout(StringIO())):
+            link.return_value.__enter__.return_value.rtt = 1.9
+            self.assertEqual(live.main(),0)
+            link.assert_called_once_with("user@local")
+            session.startRunning.assert_called_once()
+            display.assert_called_once()
+            session.stopRunning.assert_called_once()
+
+    def test_incomplete_live_invocation_fails_before_ssh(self):
+        with patch.object(live,"FollowLink") as link, patch.object(live,"Practice") as practice:
+            for args in (["--practice","--ssh","user@local"],["--practice","--live"],
+                         ["--check","--live"],["--live","--ssh","user@local"]):
+                with self.subTest(args=args),redirect_stderr(StringIO()),self.assertRaises(SystemExit):
+                    live.main(args)
+            link.assert_not_called()
+            practice.assert_not_called()
 
     def test_each_pi_run_uses_a_fresh_pinned_checkout(self):
         for pin in (PIN,"b"*40):

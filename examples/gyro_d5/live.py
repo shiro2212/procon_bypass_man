@@ -206,8 +206,8 @@ def run(practice,host):
         if input("[D5] 試し撃ち場にいることを確認し、半角で D5 と入力してReturn > ").strip()!="D5":
             return
         link.attach()
-        print("[D5] 黄色の移動バルーンを選択。PRESSで十字キー右だけを押す。離すと解除。終了はEsc。")
         with LiveCapture(color=True) as source:
+            print("[D5] 黄色の移動バルーンを選択。PRESSで十字キー右だけを押す。離すと解除。終了はEsc。")
             Live().run(source,practice,link)
 
 
@@ -216,10 +216,11 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check",action="store_true")
     mode.add_argument("--practice",action="store_true")
+    parser.add_argument("--live",action="store_true")
     parser.add_argument("--ssh")
     args = parser.parse_args(argv)
-    if bool(args.ssh)!=args.practice or (args.check and args.ssh is not None):
-        parser.error("録画確認は --check のみ、試し撃ちは --practice --ssh user@host を指定してください。")
+    if (args.practice and not (args.live and args.ssh)) or (args.check and (args.live or args.ssh is not None)):
+        parser.error("録画確認は --check のみ、試し撃ちは --practice --live --ssh user@host を指定してください。")
     cv.setNumThreads(2)
     try:
         practice = Practice(REFERENCE)

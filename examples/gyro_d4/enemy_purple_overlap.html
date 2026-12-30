@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>候補と検証の背景比較｜D4 第38版</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f4f8;color:#18253a;font:15px/1.65 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1396px;margin:auto;padding:26px 24px 46px}
+h1,h2,p,figure{margin:0}
+.tag{color:#6446ad;font-size:14px;font-weight:700;letter-spacing:.1em}
+h1{font-size:clamp(24px,3vw,33px);line-height:1.4;margin:6px 0}
+h2{font-size:17px}
+p{margin:6px 0}
+small,footer,.muted{font-size:13px;color:#526179}
+section{border:1px solid #dce1ed;background:white;border-radius:16px;padding:18px 20px;margin:16px 0}
+.filters,.stats{display:grid;gap:12px;grid-template-columns:repeat(4,minmax(0,1fr))}
+label{font-weight:600;font-size:14px;min-width:0}
+select,button{background:white;color:inherit;border:1px solid #afb9cf;border-radius:8px;min-height:38px;font:inherit;font-weight:500;padding:6px 9px;cursor:pointer}
+select{display:block;margin-top:4px;width:100%;text-overflow:ellipsis}
+button{padding:6px 16px}
+button:not(:disabled):hover,select:not(:disabled):hover{border-color:#6749af;background:#f8f6fc}
+button:disabled,select:disabled{opacity:.46;cursor:default}
+:focus-visible{outline:3px solid #427bd1;outline-offset:2px}
+input{accent-color:#6446ad;vertical-align:middle;width:17px;height:17px;margin:0 6px 3px 0}
+.bar,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px}
+.bar{justify-content:space-between;margin:12px 0}
+.filters+.bar{margin-bottom:0}
+#totals,#position{font-weight:650}
+#position{color:#6446ad}
+.stats{grid-template-columns:repeat(3,minmax(0,1fr));margin:12px 0 14px}
+.stats>div{background:#f1f4f9;border-radius:10px;padding:10px 14px}
+strong{display:block;font-size:23px;line-height:1.45}
+.titles{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:10px 0}
+.titles>div{padding-left:12px;border-left:4px solid #7954c4;min-width:0;overflow-wrap:anywhere}
+.titles>div:last-child{border-color:#078777}
+.titles small{display:block}
+.canvas{border-radius:8px;overflow:auto;background:#10182a}
+svg{display:block;width:100%}
+#links{stroke:#4df6ff;stroke-width:1.4;stroke-opacity:.76}
+#points{fill:#fff268;stroke:#162238;stroke-width:1.5}
+#empty,#error{margin:16px 0;text-align:center;padding:22px;border-radius:10px;background:#fff2dc;color:#7b4808}
+#caption{margin-top:10px}
+footer{padding:0 6px}
+@media(max-width:940px){.filters{grid-template-columns:1fr 1fr}main{padding:16px 12px}section{padding:14px}}
+@media(max-width:580px){.filters,.stats{gap:8px}.stats>div{padding:8px}.stats strong{font-size:17px}.stats small{font-size:12px}.titles{gap:6px}.titles>div{padding-left:6px}h2{font-size:14px}small{font-size:12px}.actions{gap:8px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="tag">D4　／　第38版　　紫の敵の学習素材候補</div>
+<h1>候補画像と検証画像の背景を比べる</h1>
+<p>同じステージの別試合でも、地形や看板、インク色が似ることがあります。対応点が多い場合や画素の差が小さい場合も、同じ場面だとは断定できません。</p>
+</header>
+<section aria-label="比較する組の絞り込み">
+<div class="filters">
+<label>表示順<select id="sort"><option value="matches">背景の対応点が多い順</option><option value="error">画素の差が小さい順</option></select></label>
+<label>候補の録画<select id="rec"><option value="all">すべての候補録画</option></select></label>
+<label>検証の録画<select id="alias"><option value="all">すべての検証録画</option></select></label>
+<label>候補の枠の高さ<select id="size"><option value="all">すべて</option><option value="small">50px未満</option><option value="large">50px以上</option></select></label>
+</div>
+<div class="bar"><span id="totals" role="status"></span><button id="reset" type="button">初期表示に戻す</button></div>
+</section>
+<section aria-label="候補と検証の画像">
+<div id="empty" hidden>条件に合う組がありません。絞り込みを変更してください。</div>
+<div id="viewer" hidden>
+<label>比較する組<select id="pick"></select></label>
+<div class="bar">
+<div class="actions">
+<label><input type="checkbox" id="dots" checked>対応点を表示</label>
+<label><input type="checkbox" id="lines" checked>線で結ぶ</label>
+</div>
+<div class="actions"><button id="prev" type="button">前へ</button><span id="position"></span><button id="next" type="button">次へ</button></div>
+</div>
+<div class="stats">
+<div><small>背景の対応点</small><strong id="inliers"></strong></div>
+<div><small>対応点のある領域</small><strong id="spread"></strong></div>
+<div><small>画素の平均絶対差</small><strong id="score"></strong></div>
+</div>
+<figure>
+<div class="titles">
+<div><h2 id="leftTitle"></h2><small id="leftInfo"></small></div>
+<div><h2 id="rightTitle"></h2><small id="rightInfo"></small></div>
+</div>
+<div class="canvas">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1296 360" role="img" aria-label="左が候補画像、右が検証画像。黄色の点は対応する位置、水色の線はその組み合わせ。">
+<image id="left" x="0" y="0" width="640" height="360"/>
+<image id="right" x="656" y="0" width="640" height="360"/>
+<g id="links"></g><g id="points"></g>
+</svg>
+</div>
+<p id="error" hidden>比較画像を読み込めません。画像フォルダと比較画面の配置を確認してください。</p>
+<figcaption id="caption" class="muted"></figcaption>
+</figure>
+</div>
+</section>
+<footer>
+<p>各候補画像と各検証録画の組み合わせについて、画素の差が最小の画像と背景の対応点が最多の画像を掲載しています。両者が同じなら1組にまとめています。組数には同じ候補画像が複数回含まれます。</p>
+<p>背景の対応点は、画像間で位置関係が整合した点です。領域数は各画面を横4列・縦3行に区切って対応点のある領域を数え、左右の少ない方を示します。少数の領域に集中すると、看板など局所的な模様だけで一致している可能性があります。</p>
+<p>画素の平均絶対差は48×24画素に縮小して比べた値です。小さいほど画面の配色や明暗が似ています。候補の高さは元の1920×1080画面で測り、表示用に丸める前の値で絞り込みます。</p>
+</footer>
+</main>
+<script>
+"use strict";
+const data=__DATA__;
+const pairs=data.pairs;
+const $=id=>document.getElementById(id);
+let group=[], pos=0;
+function options(id,key,title){
+  const names=new Map(pairs.map(p=>[p[key],title(p)]));
+  for(const key of [...names.keys()].sort())$(id).add(new Option(names.get(key),key));
+}
+options("rec","recording",p=>p.stage+"　"+p.recording);
+options("alias","alias",p=>p.alias+"　"+(p.test_stage||"ステージ不明"));
+function layers(){
+  $("points").style.display=$("dots").checked?"":"none";
+  $("links").style.display=$("lines").checked?"":"none";
+}
+function shape(kind,attrs){
+  const node=document.createElementNS("http://www.w3.org/2000/svg",kind);
+  for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
+  return node;
+}
+function render(p){
+  $("points").replaceChildren();
+  $("links").replaceChildren();
+  $("error").hidden=true;
+  for(const id of ["left","right"]){
+    const image=$(id);
+    image.removeAttribute("href");
+    const path=p[id];
+    if(typeof path!=="string"||!/^images\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:jpe?g|png)$/i.test(path)){
+      $("error").hidden=false;
+      continue;
+    }
+    image.onerror=()=>{if(group[pos]===p)$("error").hidden=false;};
+    image.setAttribute("href",path);
+  }
+  for(const [x,y,u,v] of p.links){
+    if(![x,y,u,v].every(Number.isFinite))continue;
+    $("links").append(shape("line",{x1:x,y1:y,x2:u+656,y2:v}));
+    $("points").append(shape("circle",{cx:x,cy:y,r:3.6}),shape("circle",{cx:u+656,cy:v,r:3.6}));
+  }
+  layers();
+}
+function show(i){
+  pos=Math.max(0,Math.min(group.length-1,i));
+  $("prev").disabled=pos===0;
+  $("next").disabled=pos+1>=group.length;
+  $("position").textContent=(group.length?pos+1:0)+" / "+group.length;
+  const p=group[pos];
+  if(!p)return;
+  $("pick").value=String(pos);
+  $("inliers").textContent=p.inliers+"点";
+  $("spread").textContent=p.spread+" / 12";
+  $("score").textContent=p.score.toFixed(2);
+  $("leftTitle").textContent="候補　"+p.stage;
+  $("leftInfo").textContent=p.candidate+"　"+p.height.toFixed(1)+"px";
+  $("rightTitle").textContent="検証 "+p.alias+"　"+(p.test_stage||"ステージ不明");
+  $("rightInfo").textContent=p.frame+"フレーム目";
+  $("caption").textContent=p.links.length?"黄色の点は背景の対応位置を示します。水色の線で左右の位置を結んでいます。":"この組には表示する対応点がありません。";
+  render(p);
+}
+function refresh(){
+  const size=$("size").value,rec=$("rec").value,alias=$("alias").value;
+  group=pairs.filter(p=>(rec==="all"||rec===p.recording)&&(alias==="all"||alias===p.alias)
+    &&(size==="all"||(size==="small"?p.height<50:p.height>=50)));
+  const matches=(a,b)=>b.inliers-a.inliers||b.spread-a.spread||a.score-b.score;
+  group.sort($("sort").value==="matches"?matches:(a,b)=>a.score-b.score||matches(a,b));
+  const photos=new Set(group.map(p=>p.candidate));
+  $("totals").textContent="候補 "+photos.size+"枚　／　比較 "+group.length+"組";
+  $("pick").replaceChildren();
+  group.forEach((p,i)=>{
+    const title=[i+1,p.candidate,"検証"+p.alias+" "+p.frame+"F",p.inliers+"点","差 "+p.score.toFixed(2)].join("　");
+    $("pick").add(new Option(title,i));
+  });
+  $("empty").hidden=group.length!==0;
+  $("viewer").hidden=!group.length;
+  show(0);
+}
+function reset(){
+  for(const id of ["rec","alias","size"])$(id).value="all";
+  $("sort").value="matches";
+  $("dots").checked=$("lines").checked=true;
+  refresh();
+}
+for(const id of ["rec","alias","size","sort"])$(id).onchange=refresh;
+for(const id of ["dots","lines"])$(id).onchange=layers;
+$("prev").onclick=()=>show(pos-1);
+$("next").onclick=()=>show(pos+1);
+$("reset").onclick=reset;
+$("pick").onchange=()=>show(Number($("pick").value));
+reset();
+</script>
+</body>
+</html>

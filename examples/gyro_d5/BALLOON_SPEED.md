@@ -96,3 +96,5 @@ python3 -B -m unittest discover -s test -p 'gyro_d5*_test.py'
 ```
 
 `freeze.json` はコード・計画・重み・入力のハッシュと測定条件、`summary.json` は集計値。各周の `byclip.csv` は試行別、`pairs.jsonl` はフレーム別の時刻、処理時間、位置、予測、模擬指令を含む。`lock` が比較元、`fast` が高速化版。
+
+次の比較は [追跡の高速化と視点移動中の確認](BALLOON_PURSUIT.md) を参照。

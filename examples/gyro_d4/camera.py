@@ -1,11 +1,16 @@
 """Local background flow for two consecutive 1080p frames."""
 from collections import namedtuple
+from contextvars import ContextVar
 from functools import lru_cache
 from math import isfinite
 from numbers import Real
 
 import cv2 as cv
 import numpy as np
+
+
+# Only the opt-in recording comparison sets this in the calling thread.
+parallel_motion = ContextVar("parallel_motion",default=False)
 
 
 def _background(u, v, wall):
@@ -40,7 +45,7 @@ def _grid(left,top,wall):
 _Prepared = namedtuple("_Prepared", "frame position data")
 
 
-def prepare(prev, x, y, h):
+def prepare(prev, x, y, h, *, precompute=False):
     """Prepare just the previous frame while waiting for its successor.
 
     This is a one-pair snapshot. The source pixels must remain unchanged.
@@ -49,6 +54,13 @@ def prepare(prev, x, y, h):
     position = tuple(map(float,(x,y,h)))
     try:
         data = _features(prev,*position)
+        if precompute and data is not None:
+            # No information from the current frame is needed to transform
+            # the previous feature coordinates or to test their HUD mask.
+            _,left,top,_,_,_,pts = data
+            offset = np.float32([left+.5,top+.5])
+            old = pts.reshape(-1,2)*2+offset
+            data += (offset,old,_usable(*old.T,*position))
     except cv.error:
         data = None
     return _Prepared(prev,position,data)
@@ -73,20 +85,42 @@ def _features(prev, x, y, h):
 def _flow(curr, x, y, h, data):
     if data is None:
         return None
-    wall,left,top,roi,patch,a,pts = data
+    wall,left,top,roi,patch,a,pts = data[:7]
     next_patch = cv.resize(curr[roi],(480,360),interpolation=cv.INTER_AREA)
     b = cv.cvtColor(next_patch,cv.COLOR_BGR2GRAY)
     opts = dict(winSize=(15,15),maxLevel=3,
                 criteria=(cv.TERM_CRITERIA_EPS|cv.TERM_CRITERIA_COUNT,18,.012))
     q,status,err = cv.calcOpticalFlowPyrLK(a,b,pts,None,**opts)
+    fast = parallel_motion.get()
+    if fast:
+        # Reverse photometric error is never used. Request the minimum
+        # eigenvalue already computed by LK instead of a second patch scan.
+        # Out-of-image returns still fail the 1.2px round-trip check below.
+        opts["flags"] = cv.OPTFLOW_LK_GET_MIN_EIGENVALS
     p,reverse,_ = cv.calcOpticalFlowPyrLK(b,a,q,None,**opts)
-    old,new,back = (v.reshape(-1,2)*2+np.float32([left+.5,top+.5]) for v in (pts,q,p))
+    if len(data)==7:
+        old,new,back = (v.reshape(-1,2)*2+np.float32([left+.5,top+.5]) for v in (pts,q,p))
+        source_mask = None
+    else:
+        offset,old,source_mask = data[7:]
+        new,back = q.reshape(-1,2)*2+offset,p.reshape(-1,2)*2+offset
+    visible = _usable(*new.T,x,y,h,wall)
     ok = (status[:,0].astype(bool) & reverse[:,0].astype(bool) & (err[:,0]<10)
-          & (np.linalg.norm(back-old,axis=1)<1.2) & _usable(*new.T,x,y,h,wall))
+          & (np.linalg.norm(back-old,axis=1)<1.2) & visible)
     if ok.sum()<max(12,.32*len(pts)):
         return None
     # The same forward/backward tracks supply both hypotheses.
-    primary = ok & _usable(*old.T,x,y,h) & _usable(*new.T,x,y,h)
+    if source_mask is None:
+        source_mask = _usable(*old.T,x,y,h)
+    primary = ok & source_mask
+    if fast:
+        # With identical masks the destination was already checked.
+        # The only extra condition on the general mask for wall features
+        # is its stricter top boundary. Never omit the subpixel old check.
+        if wall:
+            primary &= new[:,1]>=146
+    else:
+        primary &= _usable(*new.T,x,y,h)
     if primary.sum()>=max(12,.32*len(pts)):
         result = _fit(old[primary],new[primary],x,y)
         if result is not None:
@@ -109,14 +143,26 @@ def _split(points, vectors, center):
     # Compare each half's independent center prediction where the features
     # span enough of the image for both local fits to be informative.
     relative = points-center
+    fast = parallel_motion.get()
+    if fast:
+        # Build the same double-precision design once. Keep original order,
+        # strict half-plane boundaries, rank and SVD checks in every fit.
+        all_design = np.empty((len(relative),3))
+        all_design[:,:2] = relative
+        all_design[:,2] = 1
     for axis in (0,1):
         estimates = []
         for side in (-1,1):
             use = relative[:,axis]*side > 0
-            local = relative[use]
+            if fast:
+                design = all_design[use]
+                local = design[:,:2]
+            else:
+                local = relative[use]
             if len(local)<8 or np.min(np.ptp(local,axis=0))<100:
                 break
-            design = np.column_stack([local,np.ones(len(local))])
+            if not fast:
+                design = np.column_stack([local,np.ones(len(local))])
             coefs,_,rank,_ = np.linalg.lstsq(design,vectors[use],rcond=None)
             if rank<3 or np.linalg.norm(coefs[:2])>.08:
                 break

@@ -8,7 +8,7 @@ from time import perf_counter
 import cv2 as cv
 import numpy as np
 
-from camera import displacement, prepare
+from camera import displacement, prepare, parallel_motion
 from forecast import estimate, linear, WINDOW, damped, turning
 
 from appearance import Target, outlines, click_work
@@ -81,7 +81,8 @@ def observe(images, first, seed, *, match_pool=None, target_image=None, verify_c
     # never wait for another job on that pool, even with one worker.
     pending = shelf = None
     if match_pool is not None:
-        pending = match_pool.submit(prepare,prev,seed.x,seed.y,seed.h)
+        pending = match_pool.submit(prepare,prev,seed.x,seed.y,seed.h,
+                                    precompute=parallel_motion.get())
         work = click_work.get()
         shelf = match_pool.submit(work.shelf if work is not None else Shelf,prev,seed)
         del work
@@ -191,10 +192,14 @@ def observe(images, first, seed, *, match_pool=None, target_image=None, verify_c
             # Start with the accepted position only. No future image, click,
             # motion decision or permission participates in this work.
             if match_pool is not None:
-                pending = match_pool.submit(prepare,image,*hit,ref.height)
+                pending = match_pool.submit(prepare,image,*hit,ref.height,
+                                            precompute=parallel_motion.get())
             steps.append((hit[0]-pos[0],hit[1]-pos[1]))
             recent.append(speed)
-            velocity = relative_speed(recent)
+            # Only the opt-in D5 preview derives its own screen velocity
+            # directly from measured centers; it never reads Row.velocity.
+            if not parallel_motion.get():
+                velocity = relative_speed(recent)
         yield Row(i,stamp,hit,flow,speed,velocity,stop,(perf_counter()-start)*1000,
                   support is not None,ref.height if hit is not None else None)
         prev,pos,pts = image,hit,stamp

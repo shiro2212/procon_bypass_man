@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' file:; base-uri 'none'">
+<title>紫の敵の素材候補を調べる｜D4 第37版</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f4f9;color:#1c2943;font:15px/1.62 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif}
+main{max-width:1240px;margin:auto;padding:28px 22px 52px}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(23px,3vw,32px);letter-spacing:.025em;margin:3px 0 8px}
+h2{font-size:17px}p{margin:5px 0}.note,footer,figcaption{font-size:13px;color:#526079}
+.tag{letter-spacing:.12em;font-weight:750;color:#6940b0}
+.summary,.filters,.pictures,.stats{display:grid;gap:12px}
+.summary{grid-template-columns:repeat(3,1fr);margin:18px 0}
+.card,section{border:1px solid #dce0ec;background:#fff;border-radius:15px;padding:16px 19px}
+.card b{display:block;font-size:26px;line-height:1.45;color:#593298;letter-spacing:.015em;font-variant-numeric:tabular-nums}
+.card span{color:#51607b;font-size:13px}.card small{display:block;font-size:12px;color:#58657b}
+.filters{grid-template-columns:repeat(6,minmax(0,1fr))}
+label{font-weight:550;font-size:13px;color:#475974}
+button,select{font:inherit;color:#1c2943;background:#fff;border:1px solid #a9b3c9;border-radius:8px;padding:8px;min-height:39px;max-width:100%;cursor:pointer}
+select{margin-top:3px;display:block;width:100%;font-size:14px}
+button{font-size:14px;padding:7px 13px;font-weight:580}
+button:disabled{cursor:default;opacity:.46}
+button:enabled:hover{background:#f3effb;border-color:#7d52bf}
+:focus-visible{outline:3px solid #8966c5;outline-offset:2px}
+#next{background:#5f3c9c;border-color:#5f3c9c;color:white}
+#next:hover:enabled{background:#452678}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin:14px 0 0}
+#totals{font-size:14px;font-weight:600}
+#review{margin-top:14px}
+.nav{display:flex;gap:9px;align-items:center;font-variant-numeric:tabular-nums}
+.nav label{display:flex;align-items:center;gap:6px}input{accent-color:#623e9e}
+#status{background:#eaf5ef;color:#1a5f46;font-size:13px;font-weight:600;padding:4px 10px;border-radius:7px}
+#status.hold{background:#fff0d4;color:#7f4800}
+.pictures{grid-template-columns:1.58fr 1fr;align-items:start;margin-top:14px}
+figure{min-width:0}
+svg{display:block;width:100%;aspect-ratio:16/9;overflow:hidden;background:#111a2e;border-radius:10px}
+rect{fill:none;stroke:#44ffe1;stroke-width:2;vector-effect:non-scaling-stroke}
+figcaption{margin-top:5px}
+.stats{grid-template-columns:repeat(4,1fr);gap:7px;margin-top:14px}
+.stats div{background:#f4f6fb;border-radius:9px;padding:10px 14px;min-width:0}
+.stats small{display:block;color:#526079}.stats strong{font-size:20px;font-variant-numeric:tabular-nums}
+#file{margin:10px 0 0;overflow-wrap:anywhere}
+#pick{font-variant-numeric:tabular-nums}
+#empty{padding:24px 5px;text-align:center;color:#526079}
+#error{color:#a13c13;font-weight:600}footer{margin-top:15px}
+[hidden]{display:none!important}
+@media(max-width:1040px){.filters{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:720px){main{padding:17px 10px 32px}.pictures{grid-template-columns:1fr}.stats,.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.summary{gap:6px}.card{padding:9px}.card b{font-size:20px}.card span{font-size:12px}section{padding:12px}.nav{gap:6px}.nav button{padding:6px 9px}.bar{margin-top:10px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="tag">D4　／　第37版　　録画の調査</div>
+<h1>紫の敵の素材候補を調べる</h1>
+<p>検証と別日の録画と、検証日に撮影した別の試合を分けて表示します。同日の別試合は学習への使用を保留しています。</p>
+</header>
+<div class="summary">
+<div class="card"><span>配色の調査対象</span><b id="surveyTotal"></b><small id="unread"></small></div>
+<div class="card"><span>紫が敵・別日</span><b id="separateCount"></b><small>素材の探索対象</small></div>
+<div class="card"><span>紫が敵・検証と同日</span><b id="heldCount"></b><small>別試合・使用保留</small></div>
+</div>
+<section aria-label="候補を絞り込む">
+<div class="filters">
+<label>候補の種類<select id="kind"><option value="confirmed">裏付けあり</option><option value="anchor">追跡の起点</option></select></label>
+<label>録画の扱い<select id="role"><option value="all">両方</option><option value="separate">別日</option><option value="same_day">同日・保留</option></select></label>
+<label>録画<select id="rec"><option value="all">すべての録画</option></select></label>
+<label>枠の高さ<select id="size"><option value="all">すべて</option><option value="small">50px未満</option><option value="large">50px以上</option></select></label>
+<label>枠内の明るい画素<select id="bright"></select></label>
+<label>背景の明るい画素<select id="background"></select></label>
+</div>
+<div class="bar">
+<div id="totals" role="status"></div>
+<label><input id="quota" type="checkbox"> 第31版の上限30枚に絞る</label>
+<button id="reset" type="button">初期表示に戻す</button>
+</div>
+<p class="note">裏付けありは枚数上限を適用する前の件数です。両種類とも重複を除いています。同じ場面が両方に含まれるため、種類をまたいで合計しません。</p>
+</section>
+<section id="review" aria-label="画像と測定値">
+<div id="empty" hidden>この条件に合う候補はありません。</div>
+<div id="viewer" hidden>
+<label>候補を選ぶ<select id="pick"></select></label>
+<div class="bar">
+<span id="status"></span>
+<div class="nav">
+<label><input type="checkbox" id="outline" checked>枠を表示</label>
+<button id="prev" type="button">前へ</button>
+<span id="position" aria-live="polite"></span>
+<button id="next" type="button">次へ</button>
+</div>
+</div>
+<div class="pictures">
+<figure>
+<svg id="overview" viewBox="0 0 1920 1080" role="img" aria-label="録画の全画面と候補枠">
+<image width="1920" height="1080"/><rect/>
+</svg>
+<figcaption>全画面　1920 × 1080</figcaption>
+</figure>
+<figure>
+<svg id="crop" role="img" aria-label="候補枠周辺の拡大表示">
+<image width="1920" height="1080"/><rect/>
+</svg>
+<figcaption>枠周辺の拡大</figcaption>
+</figure>
+</div>
+<p id="error" hidden>画像を読み込めません。表示中の候補に対応する画像ファイルをご確認ください。</p>
+<div class="stats">
+<div><small>枠の高さ</small><strong id="height"></strong></div>
+<div><small>枠内の明るい画素</small><strong id="inside"></strong></div>
+<div><small>背景の明るい画素</small><strong id="outside"></strong></div>
+<div><small>候補のスコア</small><strong id="quality"></strong></div>
+</div>
+<p id="file" class="note"></p>
+</div>
+</section>
+<footer>
+<p>「追跡の起点」は第31版の追跡開始条件を満たした参考候補です。「裏付けあり」は通常・反転の部分拡大と、D4で追跡した別フレームでも確認できた疑似ラベル候補です。人手での確認は行っていません。</p>
+<p>明るい画素はHSVのVが175を超える画素です。背景は、枠の上下左右をそれぞれ枠の半分ずつ広げ、元の枠を除いた部分です。枠内にも背景や発光が含まれます。高さと明るさの絞り込みは表示のみに適用します。</p>
+</footer>
+</main>
+<script>
+"use strict";
+const data=__DATA__;
+const $=id=>document.getElementById(id);
+const records=data.survey||[], items=data.items||[];
+const initial=items.some(x=>x.kind==="confirmed")||!items.length?"confirmed":"anchor";
+const roleText={separate:"別日・素材候補",same_day:"検証と同日の別試合・使用保留"};
+const kindText={confirmed:"裏付けあり",anchor:"追跡の起点"};
+const pct=v=>Number.isFinite(v)?(v*100).toFixed(1)+"%":"—";
+const pixels=v=>Number.isFinite(v)?v.toFixed(1)+"px":"—";
+const seconds=v=>Number.isFinite(v)?v.toFixed(3)+"秒":"—";
+const count=(list,role)=>list.filter(x=>x.role===role).length;
+const stages=new Map(records.filter(r=>r.stage).map(r=>[r.recording,r.stage]));
+const titleOf=name=>stages.has(name)?stages.get(name)+"　"+name:name;
+const purple=records.filter(x=>x.ink==="purple");
+$("surveyTotal").textContent=records.length+"本";
+$("unread").textContent="配色未確定 "+records.filter(r=>r.ink==="unknown").length+"本";
+$("separateCount").textContent=count(purple,"separate")+"本";
+$("heldCount").textContent=count(purple,"same_day")+"本";
+for(const id of ["bright","background"]){
+  for(const [value,name] of [["all","すべて"],["low","20%未満"],["mid","20%以上50%未満"],["high","50%以上"]]){
+    $(id).add(new Option(name,value));
+  }
+}
+function updateRecordings(){
+  const selected=$("rec").value;
+  const choices=new Set([...purple,...items].filter(x=>$("role").value==="all"||x.role===$("role").value).map(x=>x.recording));
+  $("rec").replaceChildren(new Option("すべての録画","all"));
+  for(const name of [...choices].sort())$("rec").add(new Option(titleOf(name),name));
+  if(choices.has(selected))$("rec").value=selected;
+}
+function tone(v){
+  return !Number.isFinite(v)?"unknown":v<.20?"low":v<.50?"mid":"high";
+}
+function accepts(id,value){
+  return $(id).value==="all"||$(id).value===value;
+}
+let group=[], pos=0;
+function refresh(){
+  $("quota").disabled=$("kind").value!=="confirmed";
+  group=items.filter(r=>($("quota").disabled||!$("quota").checked||r.within_cap)&&r.kind===$("kind").value&&accepts("role",r.role)&&accepts("rec",r.recording)
+    &&accepts("size",!Number.isFinite(r.height)?"unknown":r.height<50?"small":"large")
+    &&accepts("bright",tone(r.bright))&&accepts("background",tone(r.background)));
+  const n=group.length,small=group.filter(r=>Number.isFinite(r.height)&&r.height<50).length;
+  $("totals").textContent=kindText[$("kind").value]+"　"+n+"枠　｜　別日 "+count(group,"separate")+"枠　同日保留 "+count(group,"same_day")+"枠　｜　50px未満 "+small+"枠";
+  $("pick").replaceChildren();
+  group.forEach((r,i)=>$("pick").add(new Option((i+1)+"　"+titleOf(r.recording)+"　"+seconds(r.pts)+"　"+pixels(r.height)+"　枠内 "+pct(r.bright)+"　背景 "+pct(r.background),i)));
+  $("empty").hidden=n!==0;
+  $("viewer").hidden=n===0;
+  show(0);
+}
+function outline(){
+  for(const box of document.querySelectorAll("svg rect"))box.style.display=$("outline").checked?"":"none";
+}
+function show(index){
+  pos=Math.max(0,Math.min(group.length-1,index));
+  const r=group[pos];
+  $("prev").disabled=pos===0;
+  $("next").disabled=pos+1>=group.length;
+  $("position").textContent=(r?pos+1:0)+" / "+group.length;
+  $("error").hidden=true;
+  for(const image of document.querySelectorAll("svg image"))image.removeAttribute("href");
+  if(!r)return;
+  $("pick").value=String(pos);
+  $("status").textContent=roleText[r.role]+(r.kind==="confirmed"?"　順位 "+r.rank+"　"+(r.within_cap?"上限内":"上限外"):"");
+  $("status").className=r.role==="same_day"?"hold":"";
+  $("height").textContent=pixels(r.height);
+  $("inside").textContent=pct(r.bright);
+  $("outside").textContent=pct(r.background);
+  $("quality").textContent=Number.isFinite(r.quality)?r.quality.toFixed(4):"—";
+  $("file").textContent=(stages.has(r.recording)?stages.get(r.recording)+"　":"")+r.filename+"　／　"+seconds(r.pts);
+  const [x,y,u,v]=r.box||[];
+  const valid=[x,y,u,v].every(Number.isFinite)&&0<=x&&x<u&&u<=1920&&0<=y&&y<v&&v<=1080;
+  if(!valid||!/^images\/(?:[\w-]+\/)*[\w.-]+\.jpe?g$/i.test(r.pic)){
+    $("error").hidden=false;
+    return;
+  }
+  const w=Math.min(1920,Math.max(160,(u-x)*3,(v-y)*4.8)),h=w*9/16;
+  const left=Math.max(0,Math.min(1920-w,(x+u-w)/2));
+  const top=Math.max(0,Math.min(1080-h,(y+v-h)/2));
+  $("crop").setAttribute("viewBox",[left,top,w,h].join(" "));
+  for(const id of ["overview","crop"]){
+    const picture=$(id).querySelector("image"),box=$(id).querySelector("rect");
+    for(const [attr,val] of Object.entries({x,y,width:u-x,height:v-y}))box.setAttribute(attr,val);
+    picture.onerror=()=>{if(group[pos]===r)$("error").hidden=false;};
+    picture.setAttribute("href",r.pic);
+  }
+  outline();
+}
+function reset(){
+  $("quota").checked=false;
+  $("kind").value=initial;
+  for(const id of ["role","size","bright","background"])$(id).value="all";
+  updateRecordings();
+  $("rec").value="all";
+  $("outline").checked=true;
+  refresh();
+}
+for(const id of ["role","kind","rec","size","bright","background"]){
+  $(id).onchange=()=>{if(id==="role")updateRecordings();refresh();};
+}
+$("reset").onclick=reset;
+$("pick").onchange=()=>show(Number($("pick").value));
+$("prev").onclick=()=>show(pos-1);
+$("next").onclick=()=>show(pos+1);
+$("quota").onchange=refresh;
+$("outline").onchange=outline;
+reset();
+</script>
+</body>
+</html>

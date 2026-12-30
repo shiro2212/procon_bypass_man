@@ -21,6 +21,10 @@ class FakeFollowWorker < D0Test
     @devices = Devices.new
     input, output = IO.pipe
     @devices.define_singleton_method(:to_io) { input }
+    @devices.define_singleton_method(:read_nonblock) do |size|
+      raise IO::EAGAINWaitReadable if self.input == :wait
+      super(size)
+    end
     plan = GyroD0.options(["--follow-yellow"])
     follow = GyroD5::Follow.open(path + ".follow")
     log = File.open(path, "ab")
@@ -31,6 +35,18 @@ class FakeFollowWorker < D0Test
     STDOUT.sync = true
     STDIN.each_line do |line|
       @now, down = line.split.map(&:to_i)
+      if down == -1
+        @devices.input = :wait
+        before = @devices.writes.size
+        begin
+          @worker.procon.read_nonblock(64)
+          raise "expected the input wrapper to propagate EAGAIN"
+        rescue IO::EAGAINWaitReadable
+          raise "extra USB write while waiting" unless @devices.writes.size == before
+          puts "wait"
+          next
+        end
+      end
       out = send_one(raw(down == 1 ? [:right] : []), 0)
       raise "synthesized button" unless out.byteslice(3, 3) == [0, 128, 0].pack("C3")
       puts out.byteslice(23, 2).unpack1("s<") - 12
@@ -75,6 +91,9 @@ class FollowFixture(unittest.TestCase):
         self.now = self.now+15_000 if at is None else at
         print(self.now, int(down), file=self.worker.stdin, flush=True)
         self.assertEqual(self.worker.stdout.readline().strip(), str(expected))
+
+    def input_wait(self, at):
+        self.step(-1, "wait", at=at)
 
 
 class FollowRoundTrip(FollowFixture):
@@ -232,6 +251,43 @@ class FollowRoundTrip(FollowFixture):
         self.assertEqual(gz, -20)
         self.step(False, at=report)
         self.send(1, "stop")
+
+    def pending_second_zero(self):
+        # Measured USB timings relative to start. Assume the next camera
+        # renewal reaches the FIFO at +16.667 ms, before expiry at +24.112.
+        self.step(True)
+        self.click = self.now+500
+        self.step(True)
+        start = self.now+1_000
+        self.send(1, "wait", ttl=25_112)
+        self.step(True, at=start)
+        self.step(True, at=start+8_067)
+        self.now = start+16_667
+        self.send(1, "hold", ttl=24_112)
+        return start
+
+    def test_renew_during_input_wait_across_measured_usb_gap(self):
+        start = self.pending_second_zero()
+        self.input_wait(start+18_000)
+        self.step(True, at=start+24_279)  # 167 us past the first expiry
+        frame = 33_334
+        for report in (40_559, 48_016, 63_699, 79_375, 88_943,
+                       104_684, 120_362, 136_273, 143_662):
+            if frame < report:
+                self.now = start+frame
+                self.send(1, "hold", -20, ttl=24_112)
+                self.input_wait(self.now+1_000)
+                frame += 16_667
+            self.step(True, -20, at=start+report)
+        self.step(False, at=start+151_000)
+        self.send(1, "stop")
+
+    def test_input_wait_at_expiry_cannot_revive_buffered_renewal(self):
+        start = self.pending_second_zero()
+        self.input_wait(start+24_112)
+        self.step(True, at=start+24_279)
+        self.send(1, "stop")
+        self.step(True, at=start+40_559)
 
     def test_silence_and_disconnect_both_cancel(self):
         self.hold(1)

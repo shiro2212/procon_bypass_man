@@ -21,8 +21,31 @@ module GyroD5
       @io = io
     end
 
+    # An update can arrive between two controller reports. Consume it on
+    # the existing nonblocking input retry while the OLD lease is valid.
+    # Never start, acknowledge USB or synthesize an input from this path.
+    def input_wait(state, clock)
+      prior = state["lease"]
+      return unless prior && state["accepted"] && prior[3] == state["start"]
+      return if state["fault"] || !state["dropped"].to_i.zero?
+      limit = [prior[2], state.fetch("limit")].min
+      return unless IO.select([@io], nil, nil, 0)
+      now = clock.call
+      return if now >= limit
+      refresh(state, now)
+      # A scheduler stall while reading must not bridge a deadline. Use the
+      # original marker to report the stop on the next physical input.
+      return if state["lease"] && clock.call < limit
+
+      retire(state)
+      state["pending_stop"] = prior
+    rescue StandardError
+      state["fault"] = true
+      retire(state)
+    end
+
     def apply(state, raw, base, read_us, now, upper:, busy:)
-      previous = state["lease"]
+      previous = state.delete("pending_stop") || state["lease"]
       state["fault"] = true unless state["dropped"].to_i.zero?
       refresh(state, now) unless state["fault"]
       result = super

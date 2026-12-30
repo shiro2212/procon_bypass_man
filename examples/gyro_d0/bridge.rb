@@ -27,6 +27,9 @@ module GyroD0
   class Input < Struct.new(:device, :bridge)
     def read_nonblock(size)
       device.read_nonblock(size).tap { |raw| bridge.receive(raw) }
+    rescue IO::EAGAINWaitReadable
+      bridge.input_wait
+      raise
     end
 
     def write_nonblock(bytes)
@@ -81,6 +84,14 @@ module GyroD0
       @state = slot["gyro_d0"] ||= {}
       @seq = @state["seq"] = @state["seq"].to_i + 1 if Pulse.report?(raw)
       @upper = data["current_layer_key"].to_s == "up"
+    end
+
+    # Called before PBM's existing 2 ms input retry. D5 can consume a
+    # renewal here, but only receive + transmit can produce USB output.
+    def input_wait
+      return unless @point.respond_to?(:input_wait)
+      state = @shared.call.dig("zl_sneak_calibration", "gyro_d0")
+      @point.input_wait(state, @clock) if state
     end
 
     def failed?

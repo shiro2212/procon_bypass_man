@@ -81,7 +81,12 @@ File.open(ARGV.fetch(0), "ab") do |log|
       prompt_at = read.to_i + 2_000_000 if series || horizontal || %w[--pitch-ab --d0-check].include?(ARGV[1])
     end
     if follow && event == "follow_stop"
-      puts "[D5] 追従停止。十字右を離してから押し直し、Shift＋クリックで再選択してください。"
+      note = ""
+      if pitch && (permit = /\AF([0-9]+)\.([0-9]+)\.([0-9]+)\z/.match(pitch))
+        late = read.to_i - permit[3].to_i
+        note = format("入力時点で許可期限を%.3fms超過。", late / 1000.0) if late >= 0
+      end
+      puts "[D5] ##{seq} 追従停止。#{note}十字右を離してから押し直し、Shift＋クリックで再選択してください。"
     end
     if prompt_at && read.to_i >= prompt_at && status == "ok" &&
        (event == "idle" || (gate && event == "gate_ready")) &&
@@ -222,6 +227,8 @@ File.open(ARGV.fetch(0), "ab") do |log|
     state = "#{label} #{state}" if pitch
     if follow && edge && success && event == "follow_wait"
       puts "[D5] 十字右を保持中。補正なし。黄色の移動バルーンをShift＋クリックしてください。"
+    elsif follow && down && success && event == "active" && dz.to_i != 0 && corrections == 1
+      puts "[D5] ##{seq} 水平補正の初回書き込み成功。GZ=#{dz}"
     elsif edge || (success && event == "start")
       puts "[D0] ##{seq} #{edge ? '十字右 ' : ''}#{state}  GY=#{dy} GZ=#{dz}  USB=#{usb}#{detail}"
     elsif point && event == "point_stop"

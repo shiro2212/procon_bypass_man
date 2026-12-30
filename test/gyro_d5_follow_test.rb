@@ -21,6 +21,7 @@ class FollowTest < D0Test
     basic
     preselection
     interlocks
+    input_wait
     permits
     usb
     puts "D5 follow #{@checks} checks passed"
@@ -109,6 +110,7 @@ class FollowTest < D0Test
         out, err, status = Open3.capture3(RbConfig.ruby, script, path, "--follow-yellow", stdin_data: @log.lines.join)
         check(status.success? && err.empty? && out.include?("Shift＋クリック"))
         check(out.include?("水平補正 3 件"))
+        check(out.scan("水平補正の初回書き込み成功").size == 1 && out.include?("GZ=-20"))
         check(File.binread(path) == @log.lines.join)
       end
     end
@@ -223,6 +225,54 @@ class FollowTest < D0Test
         check(interrupt.call == "follow_stop")
         check(step(gz: nil) != "active")
       end
+    end
+  end
+
+  def input_wait
+    session do
+      hold
+      @writer.write(permit(0, 43_000))
+      @bridge.input_wait
+      check(!@data.dig("zl_sneak_calibration", "gyro_d0", "lease")) # no first grant
+      check(step(gz: nil) == "start")
+      @writer.write(permit(20, 44_000))
+      @bridge.input_wait
+      # A buffered renewal cannot bypass a release or a new shared slot.
+      @data = JSON.parse(JSON.generate(@data))
+      check(step([], gz: nil) == "release" && @fields[9] == "0")
+      check(step(gz: 20) != "active")
+    end
+    session do
+      start
+      @writer.write(permit(-20, 44_000))
+      state = @data.dig("zl_sneak_calibration", "gyro_d0")
+      times = [@now, state.fetch("lease")[2]]
+      @follow.input_wait(state, -> { times.shift }) # deadline during FIFO read
+      check(times.empty?)
+      check(step(gz: nil, gap: 42_367) == "follow_stop")
+      check(step(gz: -20) != "active")
+      Dir.mktmpdir do |dir|
+        script = File.expand_path("../examples/gyro_d0/record.rb", __dir__)
+        out, err, status = Open3.capture3(RbConfig.ruby, script, File.join(dir, "d0-test"),
+                                         "--follow-yellow", stdin_data: @log.lines.join)
+        check(status.success? && err.empty? && out.include?("許可期限を0.167ms超過"))
+        check(!out.include?("水平補正の初回書き込み成功"))
+      end
+    end
+    session do
+      start
+      @press += 1
+      @writer.write(permit(20, 44_000))
+      @bridge.input_wait
+      check(step(gz: nil) == "follow_stop")
+      check(step(gz: 20) != "active")
+    end
+    session do
+      start
+      @writer.close
+      @bridge.input_wait
+      check(step(gz: nil) == "follow_stop")
+      check(step(gz: nil) != "active")
     end
   end
 

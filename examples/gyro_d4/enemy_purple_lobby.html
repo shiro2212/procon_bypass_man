@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>別日の録画に対戦区間があるか｜D4 第39版</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f4f8;color:#17243a;font:15px/1.65 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1200px;margin:auto;padding:24px 22px 44px}
+h1,h2,p,figure{margin:0}
+.tag,a,#position{color:#5c3aa5;font-weight:650}
+.tag{font-size:14px;letter-spacing:.1em}
+h1{font-size:clamp(23px,3vw,32px);line-height:1.4;margin:6px 0}
+h2{font-size:17px}
+p{margin:6px 0}
+small,footer,figcaption{font-size:13px;color:#50617a}
+section{border:1px solid #dce1ed;background:#fff;border-radius:16px;padding:18px 20px;margin:16px 0}
+.filters,.view{display:grid;gap:14px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.view{grid-template-columns:minmax(0,1.65fr) minmax(320px,1fr);gap:20px}
+.bar,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.bar{justify-content:space-between;margin:12px 0}
+.actions label{flex:1;min-width:240px}
+label{font-weight:600;font-size:14px;min-width:0}
+select,button{background:white;color:inherit;border:1px solid #abb6c8;border-radius:8px;min-height:38px;font:inherit;font-weight:500;padding:6px 9px;cursor:pointer}
+select{display:block;margin-top:4px;width:100%;text-overflow:ellipsis}
+button{padding:6px 16px}
+button:enabled:hover,select:enabled:hover{border-color:#6749af;background:#f8f6fc}
+button:disabled{opacity:.46;cursor:default}
+:focus-visible{outline:3px solid #427bd1;outline-offset:2px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:right;padding:7px 6px;border-bottom:1px solid #e4e9f1}
+th{font-weight:550;color:#445572}
+th:first-child{text-align:left}
+thead{background:#f2f4fa}
+td{font-weight:650}
+.scale{overflow-x:auto}
+.scale table{min-width:515px}
+#totals{font-weight:650}
+#badge{padding:3px 10px;border-radius:6px;background:#e2f5ed;color:#126153;font-weight:650}
+#badge.check{background:#fff0d6;color:#884600}
+#empty,#error{margin-top:14px;background:#fff0d6;color:#884600;padding:12px;text-align:center;border-radius:8px}
+#photo{display:block;width:100%;aspect-ratio:16/9;background:#192134;object-fit:contain;border-radius:9px}
+#viewer{border-top:1px solid #e4e9f1;padding-top:14px}
+#pic{margin-bottom:8px}
+footer{padding:0 6px}
+@media(max-width:860px){.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.view{grid-template-columns:1fr}main{padding:16px 12px}section{padding:12px}.actions label{min-width:100%}.actions{gap:8px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="tag">D4　／　第39版　　紫の敵の素材調査</div>
+<h1>別日の録画に対戦区間があるか</h1>
+<p>第37版で配色を判別できなかった録画を対象に、右下のロビー表示と画面上部の色の組み合わせを全フレームで調べました。</p>
+</header>
+<section aria-label="全体の比較">
+<div class="bar"><h2>全体の比較</h2><a href="recordings.csv">録画別の集計を開く</a><a href="events.csv">例外区間の一覧を開く</a></div>
+<div class="scale">
+<table>
+<thead><tr><th scope="col">調査対象</th><th scope="col">調査した画像数</th><th scope="col">ロビー表示あり</th><th scope="col">上部で2色を検出</th></tr></thead>
+<tbody id="summary"></tbody>
+</table>
+</div>
+<small>対戦の静止画は第37版の保留候補です。同じ画像でロビー表示と上部の2色を両方検出することがあります。</small>
+</section>
+<section aria-label="録画ごとの確認">
+<div class="filters">
+<label>表示の判定<select id="status"><option value="all">すべて</option><option value="lobby">ロビー表示</option><option value="review">例外あり</option></select></label>
+<label>録画の長さ<select id="length"><option value="all">すべて</option><option value="long">60秒以上</option><option value="short">60秒未満</option></select></label>
+<label>解像度<select id="resolution"><option value="all">すべて</option></select></label>
+<label>上部の2色判定<select id="teams"><option value="all">すべて</option><option value="yes">1回以上あり</option><option value="no">なし</option></select></label>
+</div>
+<div class="bar"><span id="totals" role="status"></span><button id="reset" type="button">絞り込みを解除</button></div>
+<div id="empty" hidden>条件に合う録画がありません。絞り込みを変更してください。</div>
+<div id="viewer" hidden>
+<div class="actions">
+<label>録画を選択（長い順）<select id="pick"></select></label>
+<button id="prev" type="button">前へ</button><span id="position"></span><button id="next" type="button">次へ</button>
+</div>
+<div class="bar"><span id="badge"></span><span id="info"></span><a id="csv">フレーム別の記録を開く</a></div>
+<div class="view">
+<figure>
+<label>表示する静止画<select id="pic"></select></label>
+<img id="photo" width="640" height="360" alt="" style="height:auto">
+<p id="error" hidden>画像を読み込めません。画像フォルダの配置を確認してください。</p>
+<figcaption>表示なしは右下の文字が一致しなかった場面です。静止画は録画の一部で、表は録画全体の集計です。</figcaption>
+</figure>
+<div>
+<table aria-label="選択中の録画の調査結果">
+<tbody>
+<tr><th scope="row">調査フレーム数</th><td id="frames"></td></tr>
+<tr><th scope="row">ロビー表示あり</th><td id="menu"></td></tr>
+<tr><th scope="row">ロビー表示なし</th><td id="no_menu"></td></tr>
+<tr><th scope="row">上部で2色を検出</th><td id="both_teams"></td></tr>
+<tr><th scope="row">うちロビー表示なし</th><td id="teams_without_menu"></td></tr>
+<tr><th scope="row">「ロビーメニュー」最低類似度</th><td id="min_lobby"></td></tr>
+<tr><th scope="row">「カスタマイズ」最低類似度</th><td id="min_custom"></td></tr>
+<tr><th scope="row">類似度が最低のフレーム番号</th><td id="weakest_frame"></td></tr>
+</tbody>
+</table>
+<p><small>フレーム番号は0から始まります。最も低い類似度を記録した行の番号を示します。</small></p>
+</div>
+</div>
+</div>
+</section>
+<footer>
+<h2>判定の読み方</h2>
+<p>最長の録画の中央時点を見本にしました。画面右下の「ロビーメニュー」と「カスタマイズ」の類似度がそれぞれ0.80以上のフレームを、ロビー表示ありと数えています。上部の2色は、従来のチーム色判定の出力です。背景やインクの色を拾うこともあります。</p>
+<p>全フレームでロビー表示があり、上部で2色を検出した場面がない録画は「ロビー表示」、それ以外は「例外あり」としています。表示だけでは敵の有無を断定できません。</p>
+</footer>
+</main>
+<script>
+"use strict";
+const data=__DATA__;
+const rows=data.rows;
+const $=id=>document.getElementById(id);
+const fmt=n=>n.toLocaleString("ja-JP");
+const count=(list,key)=>list.reduce((s,r)=>s+r[key],0);
+const title=r=>r.status==="lobby"?"ロビー表示":"例外あり";
+const fields=["frames","menu","both_teams"];
+const filters=["status","length","resolution","teams"];
+let group=[],pos=0;
+
+function summary(name,values){
+  const tr=document.createElement("tr");
+  const th=document.createElement("th");
+  th.scope="row";
+  th.textContent=name;
+  tr.append(th);
+  for(const n of values){
+    const td=document.createElement("td");
+    td.textContent=fmt(n);
+    tr.append(td);
+  }
+  $("summary").append(tr);
+}
+summary("別日の録画 "+rows.length+"本",fields.map(k=>count(rows,k)));
+summary("対戦の静止画",fields.map(k=>data.controls[k]));
+for(const h of [...new Set(rows.map(r=>r.height))].sort((a,b)=>a-b)){
+  $("resolution").add(new Option(h+"p",h));
+}
+
+function picture(j){
+  const row=group[pos], p=row.pics[j];
+  const image=$("photo");
+  image.removeAttribute("src");
+  $("error").hidden=true;
+  $("pic").value=String(j);
+  image.alt=row.recording+"　"+p.label;
+  if(!/^images\/[A-Za-z0-9_.-]+\.(?:jpe?g|png)$/i.test(p.src)){
+    $("error").hidden=false;
+    return;
+  }
+  image.onerror=()=>{if(group[pos]===row&&$("pic").value===String(j))$("error").hidden=false;};
+  image.src=p.src;
+}
+function show(i){
+  pos=Math.max(0,Math.min(i,group.length-1));
+  const r=group[pos];
+  if(!r)return;
+  $("pick").value=String(pos);
+  $("prev").disabled=pos===0;
+  $("next").disabled=pos===group.length-1;
+  $("position").textContent=(pos+1)+" / "+group.length;
+  $("info").textContent=r.recording+"　"+r.width+" × "+r.height+"　"+r.duration.toFixed(2)+"秒";
+  $("badge").textContent=title(r);
+  $("badge").classList.toggle("check",r.status==="review");
+  $("csv").removeAttribute("href");
+  if(/^\d{8}-\d{6}$/.test(r.recording))$("csv").href="frames/"+r.recording+".csv";
+  for(const k of [...fields,"no_menu","teams_without_menu","weakest_frame"])$(k).textContent=fmt(r[k]);
+  for(const k of ["min_lobby","min_custom"])$(k).textContent=r[k].toFixed(4);
+  $("pic").replaceChildren();
+  r.pics.forEach((p,j)=>$("pic").add(new Option(p.label,j)));
+  picture(0);
+}
+function refresh(){
+  const [status,length,resolution,teams]=filters.map(id=>$(id).value);
+  group=rows.filter(r=>(status==="all"||status===r.status)
+    &&(length==="all"||(length==="long")===(r.duration>=60))
+    &&(resolution==="all"||r.height===Number(resolution))
+    &&(teams==="all"||(teams==="yes")===(r.both_teams>0)));
+  const check=group.filter(r=>r.status==="review").length;
+  $("totals").textContent=group.length+"本 / 全"+rows.length+"本　うち例外あり "+check+"本　計 "+fmt(count(group,"frames"))+"フレーム";
+  $("pick").replaceChildren();
+  group.forEach((r,i)=>$("pick").add(new Option(r.recording+"　"+r.duration.toFixed(2)+"秒　"+title(r),i)));
+  $("empty").hidden=!!group.length;
+  $("viewer").hidden=!group.length;
+  show(0);
+}
+function reset(){
+  for(const id of filters)$(id).value="all";
+  refresh();
+}
+for(const id of filters)$(id).onchange=refresh;
+$("prev").onclick=()=>show(pos-1);
+$("next").onclick=()=>show(pos+1);
+$("pick").onchange=()=>show(Number($("pick").value));
+$("pic").onchange=()=>picture(Number($("pic").value));
+$("reset").onclick=reset;
+reset();
+</script>
+</body>
+</html>

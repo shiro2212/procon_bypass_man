@@ -51,6 +51,10 @@ def validate_sources(manifest, plan, videos):
         protected.update(names)
     require(len(protected)==6, "Expected six distinct holdouts")
     dates = {s[:8] for s in protected}
+    # The v24 plan predates four additional validation matches. Three are
+    # already on protected days. Also reject renamed copies by file size.
+    dates.add("20260601")
+    sizes.update((1026306147, 1102940876, 1155435672, 1689664691))
     files = []
     for path in videos:
         video = path.resolve(strict=True)

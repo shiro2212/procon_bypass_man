@@ -63,18 +63,22 @@ def consistent_step(pos, hit, anchor, height, steps):
             and dist((hit[0]-anchor[0],hit[1]-anchor[1]),prior)<=6)
 
 
-def observe(images, first, seed, *, match_pool=None):
+def observe(images, first, seed, *, match_pool=None, target_image=None):
     """Yield the selected trajectory. A stop is terminal, including on a new match."""
     pts,prev = next(images)
     if (not isfinite(pts) or pts<0 or not isfinite(seed.x) or not isfinite(seed.y)
             or (seed.h is not None and not isfinite(seed.h))):
         raise ValueError("開始時刻または初期位置を確認してください。")
+    # Color conversion is local to the selected target. Background motion,
+    # shelf references and duplicate checks must always see the raw pixels.
+    reference = prev if target_image is None else target_image(prev,(seed.x,seed.y))
     if seed.h is None:
-        height,split = initial_height(prev,(seed.x,seed.y))
+        height,split = initial_height(reference,(seed.x,seed.y))
         seed = Seed(seed.x,seed.y,height)
-        ref = Target(prev,seed,measured_split=split,match_pool=match_pool)
+        ref = Target(reference,seed,measured_split=split,match_pool=match_pool)
     else:
-        ref = Target(prev,seed,match_pool=match_pool)
+        ref = Target(reference,seed,match_pool=match_pool)
+    del reference
     wall = Shelf(prev,seed)
     shelf_reference = ref.initial<120 and bool(wall.posts)
     pos = seed.x,seed.y
@@ -128,22 +132,23 @@ def observe(images, first, seed, *, match_pool=None):
             if pan is not None and flow is None:
                 search = pos[0]+pan[0],pos[1]+pan[1]
             before = ref.height
-            hit = None if blocked else ref.locate(image,search)
+            target = image if target_image is None else target_image(image,search)
+            hit = None if blocked else ref.locate(target,search)
             if not blocked and hit is None and not ref.scale_stop and len(steps)>=3:
                 check = support
                 if check is None and shelf_reference and not wall.posts:
                     check = shelf_step(prev,image,pos,before,steps)
                 if check is not None:
                     expected = (pos[0]+check[0],pos[1]+check[1])
-                    hit = confirm(image,expected,ref,search)
+                    hit = confirm(target,expected,ref,search)
                     if hit is not None and support is None and dist(hit,expected)>6:
                         hit = None
                 if hit is not None:
-                    ref.scale_stop = ref.scale.accept(image,hit,ref.height,ref.ref,ref.unit)
+                    ref.scale_stop = ref.scale.accept(target,hit,ref.height,ref.ref,ref.unit)
                     if ref.scale_stop:
                         hit = None
             if hit is not None and search!=anchor:
-                prior = list(outlines(image,anchor,before))
+                prior = list(outlines(target,anchor,before))
                 if (dist(hit,search)>(11 if support is not None else 5) or len(prior)>1 or
                         any(dist(c,hit)>10 for c,_ in prior)):
                     hit = None

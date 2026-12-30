@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from balloon_color import purple_at, purple_target
 from follow import Seed, observe
 from forecast import WINDOW, turning
 from forecast_check import ForecastCheck
@@ -157,11 +158,13 @@ class Preview:
                 return self._stop(frame,"STALE")
             start = perf_counter()
             try:
+                transform = purple_target if purple_at(first.image,point) else None
                 if snap:
-                    point = snap_center(first.image,point)
+                    selection = first.image if transform is None else transform(first.image,point)
+                    point = snap_center(selection,point)
                     self.snapped = True
                 self.rows = observe(iter(self.inbox.popleft,None),first.index,Seed(*point),
-                                    match_pool=self.match_pool)
+                                    match_pool=self.match_pool,target_image=transform)
                 view = self._advance(self.history.popleft(),start)
             except ValueError as exc:
                 return self._stop(frame,"REJECTED",str(exc))

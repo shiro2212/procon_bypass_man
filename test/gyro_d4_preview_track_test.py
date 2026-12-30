@@ -44,6 +44,48 @@ class PreviewTrackTest(unittest.TestCase):
         self.assertFalse(view.snapped)
         self.assertFalse(view.caution)
 
+    def test_purple_exact_and_snap_keep_original_pixels_and_predict(self):
+        for snap in (False,True):
+            tracker = Preview()
+            for i in range(6):
+                frame = sample(i)
+                tile = frame.image[400:680,820:1100]
+                tile[tile[:,:,1]==186] = (68,7,39)
+                original = frame.image.copy()
+                request = Click(41,(968 if snap else 960,540),snap)
+                view = tracker.feed(frame,request if i==1 else None)
+                self.assertIs(view.frame,frame)
+                np.testing.assert_array_equal(frame.image,original)
+                if i:
+                    self.assertEqual(view.status,"TRACKING",view.reason)
+                    self.assertEqual(view.snapped,snap)
+                    self.assertLess(dist(view.center,click(i)[1]),2)
+            self.assertLess(dist(view.prediction,(1000,522)),3)
+            tracker.clear()
+            self.assertEqual(tracker.feed(sample(6),click(6)).status,"TRACKING")
+
+    def test_yellow_outline_has_priority_over_violet_stripes(self):
+        frame = sample(0)
+        tile = frame.image[400:680,820:1100]
+        tile[tile[:,:,1]==22] = (68,7,39)
+        with patch("preview_track.purple_target") as convert:
+            view = self.preview.feed(frame,click(0))
+            self.assertEqual(view.status,"TRACKING",view.reason)
+            convert.assert_not_called()
+
+    def test_purple_never_recolors_a_later_yellow_target_or_a_frozen_frame(self):
+        first = sample(0)
+        region = first.image[400:680,820:1100]
+        region[region[:,:,1]==186] = (68,7,39)
+        for duplicate in (False,True):
+            self.preview = Preview()
+            self.assertEqual(self.preview.feed(first,click(0)).status,"TRACKING")
+            second = sample(1)
+            if duplicate:
+                second = replace(second,image=first.image.copy())
+            self.assert_stopped(self.preview.feed(second),"FROZEN" if duplicate else "LOST")
+            self.assertEqual(self.preview.feed(sample(2),click(2)).status,"TRACKING")
+
     def test_optional_centering_preserves_exact_click_and_measures_detached_feet(self):
         off = (972,540)
         frame = sample(0)

@@ -4,6 +4,7 @@ from concurrent.futures import TimeoutError
 from threading import Lock
 
 from follow import Seed, observe
+from outline import snap_center
 from preview_track import MAX_CLICK
 
 
@@ -15,13 +16,14 @@ MAX_WAIT = .008
 
 class _Candidate:
     """A private D4 iterator bound to one displayed frame and source pixel."""
-    def __init__(self,frame,point,matches):
-        self.point = point
+    def __init__(self,point,matches):
+        self.hover = point
+        self.point = None
+        self.matches = matches
         self.frames = []
         self.inbox = deque()
         self.hits = deque()
-        self.rows = observe(iter(self.inbox.popleft,None),frame.index,Seed(*point),
-                            match_pool=matches)
+        self.rows = None
         self.job = None
         self.lock = Lock()
         self.running = self.retired = False
@@ -48,6 +50,11 @@ class _Candidate:
                         self.running = False
                         return True
                     f = self.frames[len(self.hits)]
+                if self.rows is None:
+                    # The click consumer independently recomputes this center.
+                    self.point = snap_center(f.image,self.hover)
+                    self.rows = observe(iter(self.inbox.popleft,None),f.index,Seed(*self.point),
+                                        match_pool=self.matches)
                 self.inbox.append((f.pts,f.image))
                 row = next(self.rows)
                 if row.stop:
@@ -73,7 +80,7 @@ class _Candidate:
 
 
 class Prefetch:
-    """Prepare only exact raw clicks. A different point takes the normal path.
+    """Only reuse an identical corrected center on the same displayed frame.
 
     The workers must be separate from D4's match pool. A discarded worker
     can finish its private computation but can no longer publish any result.
@@ -101,7 +108,7 @@ class Prefetch:
         active = []
         for item in self.entries:
             first = item.frames[0]
-            if (item.point!=hover or len(item.frames)>=4 or
+            if (item.hover!=hover or len(item.frames)>=4 or
                     not 0<frame.pts-first.pts<=MAX_CLICK or
                     item.frames[-1].index+1!=frame.index):
                 item.cancel()
@@ -115,7 +122,7 @@ class Prefetch:
             self.pending.add(item.job)
             active.append(item)
         if not busy and len(self.pending)<MAX_JOBS:
-            entry = _Candidate(frame,hover,self.matches)
+            entry = _Candidate(hover,self.matches)
             entry.append(self.workers,frame)
             self.pending.add(entry.job)
             active.append(entry)
@@ -124,7 +131,7 @@ class Prefetch:
     def take(self,history,point,images):
         selected = None
         for item in self.entries:
-            if (item.point==point and item.frames[0] is history[0]
+            if (item.frames[0] is history[0]
                     and len(item.frames)<len(history)
                     and all(a is b for a,b in zip(item.frames,history))):
                 selected = item
@@ -133,7 +140,7 @@ class Prefetch:
         self.entries.clear()
         if selected is not None:
             try:
-                if selected.job.result(timeout=MAX_WAIT):
+                if selected.job.result(timeout=MAX_WAIT) and selected.point==point:
                     return selected.feed(images)
             except TimeoutError:
                 selected.cancel()

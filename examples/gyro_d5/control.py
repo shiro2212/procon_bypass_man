@@ -5,7 +5,7 @@ from math import isfinite
 from statistics import median
 from time import monotonic
 
-from preview_track import Preview, View
+from preview_track import Click, Preview, View
 
 
 def horizontal(view):
@@ -56,7 +56,7 @@ class Motion:
 
 
 class Trial:
-    """One displayed click, one target, one physical press. No auto-restart."""
+    """One physical hold spanning a displayed Shift-click. No auto-restart."""
     def __init__(self,practice,link,match_pool=None,clock=monotonic):
         self.practice,self.link,self.clock = practice,link,clock
         self.preview = Preview(clock=clock,match_pool=match_pool,allow_purple=False)
@@ -69,7 +69,7 @@ class Trial:
         self.preview.clear()
         self.preview.previous = None  # no continuity across stopped sessions
         self.motion = Motion()
-        self.start = self.granted = None
+        self.start = self.granted = self.clicked_at = None
         self.delta = 0
 
     def stop(self,frame,reason):
@@ -82,6 +82,19 @@ class Trial:
             self.link.idle()
         if not self.practice.lobby(frame.image):
             return self.stop(frame,"LOBBY")
+        if click is not None:
+            click = Click(*click)
+            if not click.snap or self.preview.tracking:
+                return self.stop(frame,"SELECT")
+            # The displayed image necessarily arrived before the mouse event.
+            # Use its receipt as a conservative cutoff, never the later moment
+            # when the worker processes the click or confirms motion.
+            selected = next((f for f in self.preview.history if f.index==click.index),None)
+            if click.index==frame.index:
+                selected = frame
+            if selected is None or selected.received is None:
+                return self.stop(frame,"STALE")
+            self.clicked_at = selected.received
         view = self.preview.feed(frame,click)
         if click is not None and self.preview.prefetch is not None:
             self.preview.prefetch.clear()
@@ -89,6 +102,8 @@ class Trial:
             if view.status=="READY":
                 return view
             return self.stop(frame,view.status)
+        if self.clicked_at is None:
+            return self.stop(frame,"SELECT")
         if self.start is None:
             self.index += 1
             self.start = frame.pts
@@ -111,7 +126,7 @@ class Trial:
                 or not 0<=self.clock()-frame.received<=.035 or not healthy()):
             return self.stop(frame,"STALE")
         self.delta = horizontal(view)
-        phase = self.link.grant(self.index,frame.received,self.delta)
+        phase = self.link.grant(self.index,frame.received,self.delta,clicked_at=self.clicked_at)
         if phase=="stop":
             return self.stop(frame,"RELEASE")
-        return replace(view,status={"wait":"ARMING","press":"PRESS","hold":"HELD"}[phase])
+        return replace(view,status={"wait":"ARMING","hold":"HELD"}[phase])

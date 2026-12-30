@@ -33,7 +33,7 @@ class PrefetchTests(unittest.TestCase):
         new.prefetch = self.cache
         for i,f in enumerate(self.frames):
             self.now = f.received+.004
-            request = live.Click(self.start,self.point) if i==3 else None
+            request = live.Click(self.start,self.point,True) if i==3 else None
             expected = old.feed(f,request)
             with patch("preview_track.observe",side_effect=AssertionError("unexpected restart")):
                 actual = new.feed(f,request)
@@ -45,6 +45,16 @@ class PrefetchTests(unittest.TestCase):
         self.assertFalse(self.cache.entries)
         old.clear()
         new.clear()
+
+    def test_shift_with_offset_reuses_only_the_exact_snapped_center(self):
+        a,b = self.frames[:2]
+        hover = (self.point[0]+4,self.point[1]-2)
+        self.cache.ready(a,hover)
+        entry = self.cache.entries[0]
+        self.assertTrue(entry.job.result(timeout=3))
+        self.assertNotEqual(entry.point,hover)
+        self.assertEqual(entry.point,self.point)
+        self.assertIsNotNone(self.cache.take([a,b],entry.point,iter(())))
 
     def test_refuse_changed_point_frame_history_reset_and_wrong_executor(self):
         a,b,c = self.frames[:3]
@@ -89,7 +99,7 @@ class PrefetchTests(unittest.TestCase):
             self.assertEqual(trial.step(f).status,"READY")
             self.cache.ready(f,self.point)
         self.now = self.frames[0].received+.066
-        stopped = trial.step(self.frames[3],live.Click(self.start,self.point))
+        stopped = trial.step(self.frames[3],live.Click(self.start,self.point,True))
         self.assertEqual((stopped.status,stopped.reason),("STOP","STALE"))
         link.grant.assert_not_called()
         self.assertFalse(self.cache.entries)
@@ -103,7 +113,7 @@ class PrefetchTests(unittest.TestCase):
             for i,f in enumerate(self.frames):
                 v = live.View(f,"TRACKING",(970+i,540),90,prediction=(980+i,540),flow=(0,0))
                 with patch.object(trial.preview,"feed",return_value=v):
-                    result = trial.step(f)
+                    result = trial.step(f,live.Click(f.index,self.point,True) if i==0 else None)
                 if i==5:
                     break
             self.assertEqual(result.status,expected)

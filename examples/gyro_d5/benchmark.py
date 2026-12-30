@@ -10,7 +10,7 @@ from time import perf_counter, sleep
 import numpy as np
 
 CASES = (("rail",(21900,22164,22248,370136,371536),(981,241)),
-         ("near",(20700,20700,20734,345687,346254),(1043,478)))
+         ("near",(20700,20701,20734,345703,346254),(1051,477)))
 
 
 def stats(name,values,budget):
@@ -37,7 +37,7 @@ def run(L,practice,frames,point,repeats,prefetch):
                 if cache:
                     trial.preview.prefetch = cache
                 for i,frame in enumerate(frames):
-                    click = L.Click(0,point) if i==delay else None
+                    click = L.Click(0,point,True) if i==delay else None
                     then = perf_counter()
                     v = trial.step(frame,click)
                     if cache and v.status=="READY":
@@ -85,7 +85,7 @@ def arrival(L,practice,frames,point,repeats,prefetch):
                 for i,frame in enumerate(frames):
                     sleep(max(0,frame.received-clock()))
                     sleep(.002)
-                    v = trial.step(frame,L.Click(0,point) if i==delay else None)
+                    v = trial.step(frame,L.Click(0,point,True) if i==delay else None)
                     if v.status=="READY" and cache:
                         cache.ready(frame,point)
                     if v.status in ("ARMING","STOP"):

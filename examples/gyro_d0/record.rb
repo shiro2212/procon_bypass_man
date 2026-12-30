@@ -81,13 +81,13 @@ File.open(ARGV.fetch(0), "ab") do |log|
       prompt_at = read.to_i + 2_000_000 if series || horizontal || %w[--pitch-ab --d0-check].include?(ARGV[1])
     end
     if follow && event == "follow_stop"
-      puts "[D5] 追従停止。十字右を離して選択し直してください。"
+      puts "[D5] 追従停止。十字右を離してから押し直し、Shift＋クリックで再選択してください。"
     end
     if prompt_at && read.to_i >= prompt_at && status == "ok" &&
        (event == "idle" || (gate && event == "gate_ready")) &&
        !gate_blocked && (!boot["errors"] || boot["ready"])
       if follow
-        puts "[D5] 準備完了。試し撃ち場で黄色のバルーンを選び、Macの合図を待ってください。"
+        puts "[D5] 準備完了。十字キーを離したままMacでD5と入力し、READYを待ってください。"
       elsif point
         puts "[D2] 座標試験の準備完了。Macの合図に合わせて十字右だけを操作してください。"
       elsif series
@@ -220,7 +220,9 @@ File.open(ARGV.fetch(0), "ab") do |log|
     usb = disposition == "superseded" ? "未送信（新入力を優先）" : status
     detail = attempts ? "  #{disposition} 試行=#{attempts} 原因=#{cause}" : ""
     state = "#{label} #{state}" if pitch
-    if edge || (success && event == "start")
+    if follow && edge && success && event == "follow_wait"
+      puts "[D5] 十字右を保持中。補正なし。黄色の移動バルーンをShift＋クリックしてください。"
+    elsif edge || (success && event == "start")
       puts "[D0] ##{seq} #{edge ? '十字右 ' : ''}#{state}  GY=#{dy} GZ=#{dz}  USB=#{usb}#{detail}"
     elsif point && event == "point_stop"
       puts "[D2] ##{seq} 座標補正の受付を停止。十字右を離してください。"

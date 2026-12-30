@@ -37,9 +37,9 @@ class Simulation:
     def idle(self):
         pass
 
-    def grant(self,index,received,gz):
+    def grant(self,index,received,gz,*,clicked_at):
         self.decisions.append(gz if len(self.decisions)>=2 else 0)
-        return ("wait","press","hold")[min(len(self.decisions)-1,2)]
+        return "wait" if len(self.decisions)==1 else "hold"
 
 
 def simulate(practice,window,point):
@@ -48,7 +48,7 @@ def simulate(practice,window,point):
           ThreadPoolExecutor(3) as matches):
         trial = Trial(practice,link,matches,clock=lambda: pts+.015)
         for i,(pts,image) in enumerate(frames):
-            view = trial.step(Frame(i,pts,image,pts+.005),Click(0,point) if i==0 else None)
+            view = trial.step(Frame(i,pts,image,pts+.005),Click(0,point,True) if i==0 else None)
             if view.status=="STOP":
                 break
     return link.decisions
@@ -56,10 +56,13 @@ def simulate(practice,window,point):
 
 def check(practice):
     left = simulate(practice,(21900,22164,22248,370136,371536),(981,241))
-    right = simulate(practice,(20700,20700,20734,345687,346254),(1043,478))
-    if set(left)!={0,20} or set(right)!={0,-20}:
+    # The original raw near click loses the balloon after snapping. Keep
+    # this negative case; one frame later the corrected center stays visible.
+    lost = simulate(practice,(20700,20700,20734,345687,346254),(1043,478))
+    right = simulate(practice,(20700,20701,20734,345703,346254),(1051,477))
+    if lost or set(left)!={0,20} or set(right)!={0,-20}:
         raise RuntimeError("既存録画で左右の判定を確認できません。")
-    print(f"[D5] 録画確認 OK。仮の押下で左補正 {left.count(20)} 枚、右補正 {right.count(-20)} 枚。実機への送信なし。")
+    print(f"[D5] 録画確認 OK。模擬先押しと中心補正で左補正 {left.count(20)} 枚、右補正 {right.count(-20)} 枚。実機への送信なし。")
 
 
 def draw(view,fps,hover):
@@ -68,28 +71,38 @@ def draw(view,fps,hover):
     base = replace(view,status="TRACKING" if active else "READY")
     canvas = preview.draw(base,fps,hover if view.status=="READY" else None)
     dark,white = (32,21,13),(251,246,237)
-    color = ((125,243,100) if view.status=="PRESS" else
-             (65,183,255) if view.status=="HELD" else
+    color = ((125,243,100) if view.status=="HELD" else
              (130,130,255) if view.status=="STOP" else (255,225,66))
     def text(msg,x,y,scale=.55,ink=white):
         cv.putText(canvas,msg,(x,y),cv.FONT_HERSHEY_DUPLEX,scale,ink,1,cv.LINE_AA)
     cv.rectangle(canvas,(0,0),(657,63),dark,-1)
     text("D5   |   YELLOW   /   X ONLY   /   LOW",18,23,.48)
     text(view.status,18,51,.70,color)
-    hints = {"READY":"Click one moving yellow balloon",
-             "CHECK":"Check motion   /   Keep D-pad released",
-             "ARMING":"Keep D-pad released",
-             "PRESS":"Hold D-pad RIGHT only",
+    hints = {"READY":"Hold D-pad RIGHT, then Shift + click",
+             "CHECK":"Checking motion   /   Keep holding RIGHT",
+             "ARMING":"Checking hold   /   Keep holding RIGHT",
              "HELD":"Release to stop   /   max 2 s",
              "STOP":"Release D-pad    "+view.reason}
     text(hints[view.status],173,50,.58,color)
     if view.status=="STOP":
         cv.rectangle(canvas,(0,784),(860,847),dark,-1)
-        text("No renewal   /   Wait for READY",20,824)
+        text("Release RIGHT   /   Select again at READY",20,824)
     return canvas
 
 
 class Screen(preview.Window):
+    def select(self,snap):
+        # D4's S shortcut must never select a target in D5.
+        pass
+
+    def mouse(self,event,x,y,flags,data):
+        if event==cv.EVENT_LBUTTONDOWN:
+            self.hover = preview.mouse_to_frame(x,y)
+            if flags & cv.EVENT_FLAG_SHIFTKEY:
+                super().select(True)
+        else:
+            super().mouse(event,x,y,flags,data)
+
     def blank(self):
         self.clear()
         canvas = np.empty((848,1280,3),np.uint8)
@@ -213,7 +226,7 @@ def run(practice,host):
             return
         link.attach()
         with LiveCapture(color=True) as source:
-            print("[D5] 黄色の移動バルーンを選択。PRESSで十字キー右だけを押す。離すと解除。終了はEsc。")
+            print("[D5] READYで十字キー右だけを押したまま、黄色の移動バルーンをShift＋左クリック。離すと解除。終了はEsc。")
             Live().run(source,practice,link)
 
 

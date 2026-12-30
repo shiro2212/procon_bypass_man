@@ -66,8 +66,8 @@ else
   ShellRunner.singleton_class.prepend(GyroD0::PreservePermissions)
   abort "[D0] サービス稼働中" if system("systemctl", "is-active", "--quiet", "pbm.service")
   if follow
-    puts "[D5] 試し撃ち専用。プロコンは平置き。黄色いバルーンを選び、合図後に十字右だけを押します。"
-    puts "[D5] 水平 ±20 のみ、最長2秒。離すと停止し、次は選択から。射撃なし。"
+    puts "[D5] 試し撃ち専用。プロコンは平置き。MacのREADY後、十字右だけを押したまま黄色い移動バルーンをShift＋クリック。"
+    puts "[D5] 水平 ±20 のみ、追従開始から最長2秒。離すと停止。次は押し直して再選択。射撃なし。"
   elsif point_test
     puts "[D2] 指定座標。平置きでMacの緑で十字右を押し、黄で離す。異常時はすぐ離す。"
     puts "[D2] 保持は最大1.6秒。初回移動の後に水平微調整が最大1件。射撃なし。"

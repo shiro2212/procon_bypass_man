@@ -19,6 +19,7 @@ class FollowTest < D0Test
       check(true)
     end
     basic
+    preselection
     interlocks
     permits
     usb
@@ -28,7 +29,7 @@ class FollowTest < D0Test
   def session
     @now = 41_000_000_000
     @data = { "current_layer_key" => "up" }
-    @log, @selection, @sequence = Log.new, 1, 0
+    @log, @selection, @sequence, @press = Log.new, 1, 0, nil
     IO.pipe do |reader, writer|
       @writer, @follow = writer, Follow.new(reader)
       @bridge = GyroD0::Bridge.new(@plan, point: @follow, shared: -> { @data },
@@ -39,7 +40,7 @@ class FollowTest < D0Test
   end
 
   def permit(gz, ttl)
-    "F1 #{@selection} #{@sequence += 1} #{@now + ttl} #{gz}\n"
+    "F2 #{@selection} #{@sequence += 1} #{@now + ttl} #{@press || @now} #{gz}\n"
   end
 
   def step(buttons = [:right], gz: 0, ttl: 43_000, gap: 15_000, packet: nil, input: nil,
@@ -60,7 +61,7 @@ class FollowTest < D0Test
     event = @fields[7]
     dz = Integer(@fields[9])
     check(@fields[8] == "0" && [-20, 0, 20].include?(dz))
-    check(dz.zero? || (buttons == [:right] && %w[start active fault].include?(event)))
+    check(dz.zero? || (buttons == [:right] && %w[active fault].include?(event)))
     expected = packet.dup
     if (packet.getbyte(5) & 4) != 0 && @data["current_layer_key"] == "up"
       expected.setbyte(5, expected.getbyte(5) & ~4)
@@ -70,8 +71,14 @@ class FollowTest < D0Test
     event
   end
 
+  def hold
+    check(step(gz: nil) == "follow_wait")
+    check(@fields.length == 16 && @fields[9] == "0")
+    @press = Integer(@fields[3])
+  end
+
   def start
-    check(step([]) == "follow_ready")
+    hold
     check(step == "start" && @fields[9] == "0")
   end
 
@@ -83,10 +90,11 @@ class FollowTest < D0Test
       check(step(gz: 20) == "active" && @fields[9] == "20")
       check(step(gz: nil) == "active" && @fields[9] == "20")
       marker = @fields[16]
-      check(marker == "F1.4.#{@now - 800 - 15_800 + 43_000}")
+      check(marker == "F1.3.#{@now - 800 - 15_800 + 43_000}")
       check(step([], gz: nil) == "release" && @fields[16] == marker)
       check(step([]) == "idle")
-      check(step != "start")
+      check(step(gz: 20) == "follow_wait")
+      check(step([], gz: nil) == "release")
       @selection += 1
       @sequence = 0
       start
@@ -99,30 +107,99 @@ class FollowTest < D0Test
         script = File.expand_path("../examples/gyro_d0/record.rb", __dir__)
         path = File.join(dir, "d0-test")
         out, err, status = Open3.capture3(RbConfig.ruby, script, path, "--follow-yellow", stdin_data: @log.lines.join)
-        check(status.success? && err.empty? && out.include?("[D5]"))
+        check(status.success? && err.empty? && out.include?("Shift＋クリック"))
+        check(out.include?("水平補正 3 件"))
         check(File.binread(path) == @log.lines.join)
+      end
+    end
+  end
+
+  def preselection
+    session do
+      hold
+      # Time spent waiting (including over two seconds) is always zero and
+      # cannot exhaust the separate two-second window after USB start.
+      150.times { check(step(gz: nil) == "follow_wait" && @fields.size == 16) }
+      @data = JSON.parse(JSON.generate(@data))
+      check(step == "start" && @fields[9] == "0")
+      126.times { check(step(gz: 20) == "active") }
+      check(step(gz: 20) == "follow_stop")
+      check(step(gz: 0) != "start")
+      @selection += 1
+      @sequence = 0
+      check(step == "follow_stop") # a new selection cannot rearm this hold
+    end
+    session do
+      hold
+      original = @press
+      check(step([], gz: nil) == "release" && @fields.size == 16)
+      hold
+      @press = original # release and re-press before the first grant arrived
+      check(step == "follow_stop")
+      check(step(gz: 0) != "start")
+      check(step([], gz: nil) == "idle")
+      @selection += 1
+      @sequence = 0
+      start
+      check(step(gz: -20) == "active")
+      check(step([], gz: -20) == "release" && @fields[9] == "0")
+      check(step([], gz: nil) == "idle")
+      hold
+      check(step(gz: -20) == "follow_wait") # old lease cannot move new press
+    end
+    session do
+      hold
+      @press += 1 # must be the first waiting report, not merely close in time
+      check(step == "follow_stop")
+      check(step(gz: 0) != "start")
+    end
+    session do
+      check(step == "follow_stop") # a grant on the very first edge is too early
+      check(step != "start")
+    end
+    session do
+      hold
+      check(step([], gz: 0) == "release") # release as first permit arrives
+      check(step(gz: 0) != "start")
+    end
+    session do
+      check(step([], gz: 0) == "follow_stop") # click without a press
+      check(step != "start")
+    end
+    [raw([:a]), raw(stick: 2600), raw(gz: 185)].each do |packet|
+      session do
+        step([], gz: nil, packet: packet)
+        check(step(gz: nil) != "follow_wait")
+      end
+    end
+    [
+      -> { step([:right, :a], gz: nil) },
+      -> { step(gz: nil, packet: raw([:right], gz: 185)) },
+      -> { step(gz: nil, packet: raw([:right], stick: 2600)) },
+      -> { step(gz: nil, gap: 51_000) },
+      -> { step(gz: nil, age: 10_001) }
+    ].each do |interrupt|
+      session do
+        hold
+        check(interrupt.call != "follow_wait")
+        check(step == "follow_stop")
+        check(step != "start")
       end
     end
   end
 
   def interlocks
     session do
-      check(step == "follow_stop") # no unpressed permit
-      check(step([]) == "idle")
-      check(step != "start")
-      @selection += 1
-      @sequence = 0
       start
       @selection += 1
       @sequence = 0
       check(step == "follow_stop")
-      check(step([]) == "idle")
       check(step != "start")
     end
     session do
       start
-      126.times { check(step == "active") }
-      check(step == "follow_stop")
+      @press += 1
+      check(step(gz: 20) == "follow_stop")
       check(step != "start")
     end
     session do
@@ -155,14 +232,29 @@ class FollowTest < D0Test
       check(step == "fault")
     end
     session do
-      check(step([]) == "follow_ready")
+      hold
       check(step(gz: -20) == "fault")
       check(step == "fault")
     end
-    ["F1 1 2 41000072000 21\n", "F1 1 2 41000072000 -20", "F1 1 1 41000073000 0\n",
-     "F1 1 2 41000072000 -20\n", "F1 1 2 41000222000 0\n", "bad\n"].each do |line|
+    session do
+      hold
+      @writer.write(permit(0, 42_000) + permit(-20, 43_000))
+      check(step(gz: nil) == "fault")
+    end
+    session do
+      hold
+      @writer.write(permit(0, 42_000))
+      @selection += 1
+      @sequence = 0
+      @writer.write(permit(0, 43_000))
+      check(step(gz: nil) != "start")
+      check(step != "start")
+    end
+    ["F1 1 1 41000072000 0\n", "F2 1 1 41000072000 41000030800 21\n",
+     "F2 1 1 41000072000 41000030800 -20", "F2 1 2 41000072000 41000030800 0\n",
+     "F2 1 1 41000072000 0 0\n", "F2 1 1 41000222000 41000030800 0\n", "bad\n"].each do |line|
       session do
-        check(step([]) == "follow_ready")
+        hold
         @writer.write(line)
         check(step(gz: nil) == "fault")
         @selection += 1
@@ -178,6 +270,14 @@ class FollowTest < D0Test
   end
 
   def usb
+    session do
+      hold
+      IO.pipe do |input, pending|
+        pending.write("release")
+        check(step(input: input) == "follow_stop")
+        check(step != "start")
+      end
+    end
     session do
       start
       IO.pipe do |input, pending|

@@ -3,12 +3,12 @@
 require_relative "../gyro_d2/gate"
 
 module GyroD5
-  # One press per manual selection. Keep all latch state in PBM's JSON-safe
+  # One manual selection per press. Keep all latch state in PBM's JSON-safe
   # shared slot. An expired command cannot be revived by a buffered renewal.
   class Follow < GyroD0::Pulse
     Pulse = GyroD0::Pulse
     Gate = GyroD2::Gate
-    LINE = /\AF1 ([1-9]\d{0,18}) ([1-9]\d{0,18}) ([1-9]\d{0,18}) (-20|0|20)\n\z/n.freeze
+    LINE = /\AF2 ([1-9]\d{0,18}) ([1-9]\d{0,18}) ([1-9]\d{0,18}) ([1-9]\d{0,18}) (-20|0|20)\n\z/n.freeze
     TTL = 50_000
     LIMIT = 2_000_000
 
@@ -27,16 +27,18 @@ module GyroD5
       refresh(state, now) unless state["fault"]
       result = super
       lease = state["lease"]
-      if result.event == :idle && lease && lease.last.zero? && !state["fault"] && ready?(state) &&
-         neutral?(raw) && neutral?(base) && !tilted?(raw) && GyroD0::Pitch.tabletop?(raw)
-        state["armed"] = lease.first
-        return Result.new(result.bytes, :follow_ready, 0, 0, tag(lease))
-      end
-      return result if result.pitch
       return stop(state, result.bytes, :fault) if state["fault"]
+      return result if result.pitch
+
+      # Pulse marks any release ready. Only an unmodified, neutral tabletop
+      # sample may arm the next physical edge in D5.
+      if result.event == :idle || result.event == :release
+        state.delete("ready") unless neutral?(raw) && neutral?(base) && !tilted?(raw) &&
+                                     GyroD0::Pitch.tabletop?(raw)
+      end
       return result unless previous || lease
 
-      # Includes release, held-at-selection, IMU gaps and manual intervention.
+      # Includes release, a press token mismatch, gaps and manual intervention.
       event = result.event == :release ? :release : :follow_stop
       retire(state)
       Result.new(result.bytes, event, 0, 0, tag(previous || lease))
@@ -102,7 +104,8 @@ module GyroD5
       if (lease = state.delete("lease"))
         state["used"] = lease.first
       end
-      state.delete("armed")
+      state.delete("until")
+      state.delete("limit")
       Pulse.cancel(state)
     end
 
@@ -123,17 +126,22 @@ module GyroD5
         match = LINE.match(line)
         raise ArgumentError unless match
         lease = match.captures.map(&:to_i)
-        id, seq, expiry, gz = lease
+        id, seq, expiry, press, gz = lease
         last = state["last_permit"]
         raise ArgumentError if expiry > now + TTL || (last && (id < last[0] || expiry <= last[2]))
         raise ArgumentError unless seq == (last && last.first == id ? last[1] + 1 : 1)
-        # Only a confirmed press can receive movement for that selection.
-        # Even a coalesced batch cannot hide a pre-press correction.
-        unless gz.zero? || id <= state["used"].to_i || (state["accepted"] && state["armed"] == id)
-          raise ArgumentError
-        end
         state["last_permit"] = lease
         next if id <= state["used"].to_i
+        current = state["lease"]
+        # Neither a new selection nor a replacement press may take over
+        # this hold, even if several commands arrive in one FIFO read.
+        if current && (current[0] != id || current[3] != press)
+          retire(state)
+          state["used"] = id
+          next
+        end
+        # A nonzero renewal requires an acknowledged zero USB start.
+        raise ArgumentError unless gz.zero? || (state["accepted"] && current)
         state["lease"] = lease
         retire(state) if now >= expiry
       end
@@ -144,16 +152,24 @@ module GyroD5
 
     def apply_down(state, raw, base, read_us, now, edge)
       lease = state["lease"]
-      unless lease && !state["fault"] && state["armed"] == lease.first && (edge ? lease.last.zero? : state["accepted"]) &&
-             ready?(state) && GyroD0::Pitch.tabletop?(raw)
-        return stop(state, base, :follow_stop)
+      return stop(state, base, :follow_stop) if state["fault"] || !ready?(state) || !GyroD0::Pitch.tabletop?(raw)
+
+      # Pulse guarantees an uninterrupted right-only press here. Its start
+      # timestamp doubles as the physical token reported by the first wait.
+      if edge
+        return stop(state, base, :follow_stop) if lease
+        state["start"] = read_us
       end
-      state["start"] = read_us if edge
-      state["until"] = [lease[2], state.fetch("start") + LIMIT].min
+      return Result.new(base, :follow_wait, 0, 0) unless lease
+      return stop(state, base, :follow_stop) unless lease[3] == state["start"]
+
+      # Waiting for a click consumes none of the two-second follow window.
+      state["limit"] ||= read_us + LIMIT
+      state["until"] = [lease[2], state["limit"]].min
       return stop(state, base, :follow_stop) if now >= state["until"]
       dz = lease.last
       out = dz.zero? ? base : Pulse.add!(base.dup, 0, dz)
-      Result.new(out, edge ? :start : :active, 0, dz, tag(lease))
+      Result.new(out, state["accepted"] ? :active : :start, 0, dz, tag(lease))
     end
   end
 end

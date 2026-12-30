@@ -107,13 +107,24 @@ class WireTest(unittest.TestCase):
                         read = t-(30-seq)*15000
                         stream.write(f"D0,session,{seq},{read},{read},49,ok,idle,0,0,{packet},{packet},0,1,-,direct\n")
                 wire.attach()
+                press = time.monotonic_ns()//1000
+                raw = bytearray.fromhex(packet)
+                raw[6:12] = bytes.fromhex("000880000880")
+                for off in (13,25,37):
+                    raw[off+5] = 16
+                out = raw.hex()
+                raw[5] = 4
+                with log.open("a") as stream:
+                    stream.write(f"D0,session,31,{press},{press},49,ok,follow_wait,0,0,{raw.hex()},{out},0,1,-,direct\n")
+                time.sleep(.006)
                 start = time.monotonic()
-                self.assertEqual(wire.grant(1,start,20),"wait")
+                self.assertEqual(wire.grant(1,start,20,clicked_at=start),"wait")
                 self.assertTrue(select.select([wire.link.process.stdout],[],[],1)[0])
                 wire.poll()
                 self.assertIsNone(wire.pending)
                 line = os.read(fd,512)
-                self.assertRegex(line,rb"^F1 1 1 \d+ 0\n$")
+                self.assertRegex(line,rb"^F2 1 1 \d+ \d+ 0\n$")
+                self.assertEqual(int(line.split()[4]),press)
                 self.assertLessEqual(int(line.split()[3]),int((start+.050)*1e6))
 
     def setUp(self):
@@ -127,29 +138,43 @@ class WireTest(unittest.TestCase):
     @patch("link.time.monotonic",return_value=1.1)
     def test_expired_frame_no_send_no_arbitrary_strength(self,clock,write):
         for received,gz in [(1.01,20),(1.12,0),(1.09,21),(1.09,-60),(1.09,True)]:
-            self.assertEqual(self.wire.grant(1,received,gz),"stop")
+            self.assertEqual(self.wire.grant(1,received,gz,clicked_at=1.01),"stop")
         write.assert_not_called()
 
     @patch("link.time.monotonic_ns",return_value=1100000000)
     @patch("link.time.monotonic",return_value=1.1)
-    def test_waits_for_complete_ack_and_press_and_never_queues(self,*args):
+    def test_waits_for_complete_ack_and_zero_start_and_never_queues(self,*args):
         w = self.wire
         packets = []
         def collect(fd,data):
             packets.append(data)
             return len(data)
         with patch("link.os.write",side_effect=collect):
-            w.grant(1,1.07,20)
-            w.grant(1,1.08,20)
+            w.grant(1,1.07,20,clicked_at=1.02)
+            w.grant(1,1.08,20,clicked_at=1.02)
             self.assertEqual(len(packets),1)
-            w.link.process.stdout.read.side_effect = [b'[1,1,"pr', b'ess",1098000000]\n',
+            w.link.process.stdout.read.side_effect = [b'[1,1,"wa', b'it",1098000000]\n',
                                                       b'[1,2,"hold",1099000000]\n',b'[1,3,"stop",1099999999]\n']
             w.poll()
             self.assertIsNotNone(w.pending)
-            self.assertEqual(w.grant(1,1.08,20),"press")
-            self.assertEqual(w.grant(1,1.09,-20),"hold")
-            self.assertEqual(w.grant(1,1.10,20),"stop")
-        self.assertEqual([int(p.split()[4]) for p in packets],[0,0,-20])
+            self.assertEqual(w.grant(1,1.08,20,clicked_at=1.02),"wait")
+            self.assertEqual(w.grant(1,1.09,-20,clicked_at=1.02),"hold")
+            self.assertEqual(w.grant(1,1.10,20,clicked_at=1.02),"stop")
+        self.assertEqual([int(p.split()[5]) for p in packets],[0,0,-20])
+        self.assertEqual({int(p.split()[4]) for p in packets},{link._click_bound(w.probe,1.02)})
+        self.assertLess(int(packets[0].split()[4]),1020000)
+
+    @patch("link.time.monotonic",return_value=1.1)
+    @patch("link.os.write")
+    def test_bad_cutoff_or_changed_click_cannot_send(self,write,clock):
+        w = self.wire
+        for ts in (.999,1.09,float("nan")):
+            self.assertEqual(w.grant(1,1.08,0,clicked_at=ts),"stop")
+        write.assert_not_called()
+        write.side_effect = lambda fd,data: len(data)
+        self.assertEqual(w.grant(1,1.08,0,clicked_at=1.02),"wait")
+        self.assertEqual(w.grant(1,1.08,0,clicked_at=1.03),"stop")
+        write.assert_called_once()
 
     @patch("link.time.monotonic",return_value=1.1)
     def test_abandoned_or_mismatched_reply_is_fatal(self,*args):

@@ -43,7 +43,7 @@ FakeFollowWorker.new.run(ARGV.fetch(0))
 
 
 @unittest.skipUnless(shutil.which("ruby") and os.getuid(), "requires Ruby and an ordinary user")
-class FollowRoundTrip(unittest.TestCase):
+class FollowFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -76,16 +76,19 @@ class FollowRoundTrip(unittest.TestCase):
         print(self.now, int(down), file=self.worker.stdin, flush=True)
         self.assertEqual(self.worker.stdout.readline().strip(), str(expected))
 
+
+class FollowRoundTrip(FollowFixture):
     def send(self, selection, state, gz=0, ttl=45_000):
         self.seq += 1
-        wire = f"F1 {selection} {self.seq} {self.now+ttl} {gz}\n".encode("ascii")
+        wire = f"F2 {selection} {self.seq} {self.now+ttl} {self.click} {gz}\n".encode("ascii")
         self.assertEqual(self.relay.accept(wire)[:3], [selection, self.seq, state])
 
     def hold(self, selection):
         self.seq = 0
+        self.step(True)
+        self.click = self.now+5_000
+        self.step(True)
         self.send(selection, "wait")
-        self.step(False)
-        self.send(selection, "press")
         self.step(True)
         self.send(selection, "hold")
         self.step(True)
@@ -101,21 +104,130 @@ class FollowRoundTrip(unittest.TestCase):
             for _ in range(4):
                 self.step(False)
 
+    def test_wait_is_zero_even_when_held_longer_than_the_follow_limit(self):
+        self.step(True)
+        first = self.now
+        for _ in range(150):
+            self.step(True)
+            self.relay.scan()
+        self.assertEqual(self.relay.press, first)
+        self.assertFalse(self.relay.sent)
+        self.click = self.now
+        self.send(1, "wait")
+        self.step(True)
+        self.send(1, "hold")
+        self.step(True)
+        self.send(1, "hold", 20)
+        self.step(True, 20)
+        self.step(False)
+        self.send(1, "stop")
+
+    def test_click_must_follow_down_and_survive_until_first_permit(self):
+        self.click = self.now
+        self.send(1, "stop")  # no button
+        self.step(True)
+        self.send(1, "stop")  # late press does not revive this selection
+        self.click = self.now+500
+        self.step(False)
+        self.step(True)
+        self.step(True)
+        self.step(True)
+        self.seq = 0
+        self.send(2, "stop")  # right down again, but a different press
+        self.assertFalse(self.relay.sent)
+        for _ in range(4):
+            self.step(False)
+        self.hold(3)
+        self.send(3, "hold", -20)
+        self.step(True, -20)
+
+    def test_click_timing_and_frozen_selection(self):
+        self.step(True)
+        first = self.now
+        for _ in range(120):
+            self.step(True)
+        for sel,stamp in enumerate((first, first-1, first+1, self.now+200_000), 1):
+            self.seq, self.click = 0, stamp
+            self.send(sel, "stop")  # simultaneous, late press, stale, future
+            for _ in range(4):
+                self.step(True)
+        self.assertFalse(self.relay.sent)
+        self.seq, self.click = 0, self.now
+        self.send(5, "wait")
+        self.step(True)
+        self.click += 1
+        self.send(5, "stop", 20)  # cannot move the click on renewal
+        self.step(True)
+
+    def test_new_selection_cannot_take_over_an_active_press(self):
+        self.hold(1)
+        self.step(True)
+        self.click, self.seq = self.now, 0
+        self.send(2, "stop")
+        for _ in range(5):
+            self.step(True)
+        self.click, self.seq = self.now, 0
+        self.send(3, "stop")
+        self.assertTrue(all(key[0]==1 for key in self.relay.sent))
+
+    def test_first_usb_zero_must_reach_log_before_correction(self):
+        self.step(True)
+        self.click = self.now+1000
+        self.step(True)
+        self.send(1, "wait")
+        self.now += 500
+        self.send(1, "stop", 20)  # USB has not yet seen even the zero
+        self.step(True)
+        self.send(1, "stop", 20)
+        self.step(True)
+
+    def test_release_while_first_zero_and_renewal_are_in_flight(self):
+        self.step(True)
+        self.click = self.now+500
+        self.step(True)
+        self.send(1, "wait")
+        self.step(False)
+        self.send(1, "stop")
+        for _ in range(4):
+            self.step(False)
+        self.hold(2)
+        self.send(2, "hold", 20)
+        self.step(False)
+        self.step(True)
+        self.send(2, "stop", 20)
+        self.step(True)
+
+    def test_gap_during_wait_consumes_the_old_press(self):
+        self.step(True)
+        self.click = self.now+500
+        self.step(True, at=self.now+50_001)
+        self.step(True)
+        self.send(1, "stop")
+        self.assertFalse(self.relay.sent)
+
+    def test_old_wire_and_invalid_initial_values_are_rejected(self):
+        self.step(True)
+        for line in (b"F1 1 1 50498000 0\n", b"F2 1 1 50498000 0 0\n",
+                     b"F2 1 1 50498000 50465000 20\n", b"F2 1 1 50498000 50465000 -21\n"):
+            with self.assertRaises(ValueError):
+                self.relay.accept(line)
+        self.assertFalse(self.relay.sent)
+
     def test_independent_video_and_controller_clocks(self):
         # A 60 Hz camera and a 15 ms controller report do not stay in phase.
         # Model 14 ms spent on tracking, clock uncertainty and SSH delivery.
+        self.step(True)
+        self.click = self.now+500
         frame, report = self.now+1_000, self.now+15_000
-        held = False
         gz = 0
         for _ in range(60):
             while report <= frame:
-                self.step(held, gz, at=report)
+                self.step(True, gz, at=report)
                 report += 15_000
             self.now = frame
-            phase = "hold" if held else ("wait" if not self.seq else "press")
+            phase = "hold" if self.seq else "wait"
             gz = -20 if self.relay.state == "hold" else 0
             self.send(1, phase, gz, ttl=36_000)
-            held = phase != "wait"
             frame += 16_667
         self.assertEqual(gz, -20)
         self.step(False, at=report)

@@ -18,6 +18,15 @@ def worker_source():
             source.replace("import pi_times as pi","pi = sys.modules[__name__]")+"\nserve()\n")
 
 
+def _click_bound(probe,clicked_at):
+    # The Pi sent this reply before the Mac received it. Advance the Pi
+    # lower bound with the same drift and rounding margins as _deadline,
+    # but do not add a 50 ms lease to the click time.
+    _,_,pi_sent,mac_received = probe
+    elapsed = clicked_at-mac_received/1e9
+    return int(pi_sent/1000+elapsed*999750)-4
+
+
 class FollowLink:
     def __init__(self,host):
         command = latency_link.command(host)
@@ -28,6 +37,7 @@ class FollowLink:
         self.probe = None
         self.index = self.seq = 0
         self.phase = "wait"
+        self.clicked_at = self.click_us = None
 
     def __enter__(self):
         self.link.__enter__()
@@ -77,7 +87,9 @@ class FollowLink:
             raise ValueError(str(result["error"])[:180])
         if (not isinstance(result,list) or len(result)!=4
                 or result[:2]!=list(self.pending[:2])
-                or result[2] not in ("wait","press","hold","stop")):
+                or result[2] not in ("wait","hold","stop")
+                or (self.seq==1 and result[2]=="hold")
+                or (self.phase=="hold" and result[2]=="wait")):
             raise ValueError("Piの試行番号または状態が不正です。")
         self.bound = _lease_probe(self.probe,self.bound,result[3],time.monotonic_ns())
         self.phase = result[2]
@@ -88,26 +100,32 @@ class FollowLink:
         if self.pending is None and time.monotonic()-self.probe[3]/1e9>20:
             self.calibrate()
 
-    def grant(self,index,received,gz):
+    def grant(self,index,received,gz,*,clicked_at):
         """At most one outstanding message. Never resend a previous frame."""
         # An acknowledgment can arrive during this frame's optical flow.
         if self.pending is not None:
             self.poll()
         now = time.monotonic()
         if (not 0<=now-received<=.035 or now-self.probe[3]/1e9>30
+                or not self.probe[3]/1e9<=clicked_at<=received
                 or type(gz) is not int or gz not in (-20,0,20)):
             return "stop"
         if index!=self.index:
             if index<=self.index or self.pending is not None:
                 return "stop"
             self.index,self.seq,self.phase = index,0,"wait"
+            # Freeze this cutoff for every renewal of the same selection.
+            self.clicked_at = clicked_at
+            self.click_us = _click_bound(self.probe,clicked_at)
+        elif clicked_at!=self.clicked_at:
+            return "stop"
         if self.pending is not None or self.phase=="stop":
             return self.phase
         self.seq += 1
         deadline = _deadline(self.bound,received)
-        # A zero command is sufficient for an up/press handshake.
+        # Only the USB acknowledgment of a zero start enables movement.
         delta = gz if self.phase=="hold" else 0
-        line = f"F1 {index} {self.seq} {deadline} {delta}\n".encode("ascii")
+        line = f"F2 {index} {self.seq} {deadline} {self.click_us} {delta}\n".encode("ascii")
         if os.write(self.link.process.stdin.fileno(),line)!=len(line):
             raise RuntimeError("Piへの指令を送れません。")
         self.pending = index,self.seq,now

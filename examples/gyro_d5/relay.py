@@ -43,6 +43,7 @@ class Relay:
         self.pipe, self.clock = pipe, clock
         self.offset = self.last = self.count = self.idle = 0
         self.index = self.seq = self.expiry = 0
+        self.last_read = self.press = self.used = self.click = 0
         self.state = "wait"
         self.sent = {}
         self.session = None
@@ -76,30 +77,42 @@ class Relay:
                 self.session = row[1]
             pi._need(row[1]==self.session)
             read,write = map(int,row[3:5])
-            pi._need(self.last<=read<=write)
+            pi._need(self.last_read<read<=write and self.last<=read)
+            gap = read-self.last_read>50000
+            self.last_read = read
             if row[6]!="ok":
                 # The Ruby gate independently limits transient USB startup errors.
                 pi._need(initial and row[6]=="error" and row[7]=="idle"
                          and row[14] in pi._AGAIN and row[15]=="timeout")
-                self.idle = 0
+                self.idle = self.press = 0
             else:
                 raw,out = map(bytes.fromhex,row[10:12])
                 gz = int(row[9])
                 pi._need(len(raw) in (49,64) and len(raw)==len(out)==int(row[5])
                          and raw[0]==out[0]==48 and row[8]=="0" and gz in (-20,0,20)
                          and pi._imu(raw,out,gz))
-                if row[7]=="idle" and not raw[5]&4:
-                    self.idle = self.idle+1 if read-self.last<=50000 else 1
-                else:
-                    self.idle = 0
+                if gap:
+                    self.press = 0
                 if len(row)==17:
                     self.mark(row,raw,out,gz,read,write)
                 else:
                     pi._need(not gz and row[7] not in ("start","active","follow_ready"))
-                    if self.state in ("press","hold"):
-                        self.state = "stop"
-                if self.index and self.state!="stop" and self.last and read-self.last>50000:
+                    # Ruby reports follow_wait only on a continuous, validated
+                    # press. Do not mint another token until a physical release.
+                    if (row[7]!="follow_wait" or gap or self.state=="hold"
+                            or not pi._tabletop(raw,out) or write-read>10000
+                            or row[13:16]!=["1","-","direct"]):
+                        self.press = 0
+                    elif self.idle:
+                        self.press = read
+                if self.index and (not self.press or self.press!=self.used):
                     self.state = "stop"
+                neutral = row[7]=="idle" or (not initial and row[7]=="release")
+                if (len(row)==16 and neutral
+                        and all(not (p[3] or p[4]&63 or p[5]) for p in (raw,out))):
+                    self.idle = 1 if gap else self.idle+1
+                else:
+                    self.idle = 0
             self.last_event = row[7] if re.fullmatch(r"[a-z_]{1,24}",row[7]) else "other"
             self.offset,self.last,self.count = offset,write,self.count+1
 
@@ -108,45 +121,53 @@ class Relay:
         pi._need(token is not None)
         index,seq,expiry = map(int,token.groups())
         event = row[7]
-        pi._need(index==self.index and self.sent.get(seq,(None,))[0]==expiry)
+        # Late reports for an already stopped selection may be in flight.
+        pi._need(self.sent.get((index,seq),(None,))[0]==expiry)
         if event in ("release","follow_stop"):
             pi._need(gz==0)
+            self.press = 0
             self.state = "stop"
-        elif event=="follow_ready":
-            pi._need(gz==0 and not raw[5]&4)
-            if self.state=="wait":
-                self.state = "press"
         else:
             pi._need(event in ("start","active") and pi._tabletop(raw,out)
                      and row[13:16]==["1","-","direct"] and write<expiry
-                     and write-read<=10000 and gz==self.sent[seq][1])
+                     and write-read<=10000 and gz==self.sent[index,seq][1])
             if self.state!="stop":
-                pi._need(self.state==("press" if event=="start" else "hold"))
+                pi._need(index==self.index and self.press==self.used and self.press
+                         and self.state==("wait" if event=="start" else "hold"))
                 self.state = "hold"
 
     def accept(self,line):
-        pi._need(re.fullmatch(rb"F1 (?:[1-9]\d{0,18} ){3}(?:-20|0|20)\n",line))
-        index,seq,expiry,gz = map(int,line.split()[1:])
+        pi._need(re.fullmatch(rb"F2 (?:[1-9]\d{0,18} ){4}(?:-20|0|20)\n",line))
+        index,seq,expiry,click,gz = map(int,line.split()[1:])
         self.scan()
         self.pipe._verify(self.pipe._fifo())
         now = self.clock()
         pi._need(0<=now-self.last<=50000,"Piの入力更新が停止しました。")
         if index!=self.index:
             pi._need(index>self.index and seq==1 and gz==0)
-            self.index,self.seq = index,0
-            self.sent.clear()
-            self.state = "wait" if self.idle>=2 and now>self.expiry else "stop"
+            self.index,self.seq,self.click = index,0,click
+            # First permit only: allow the 1.5s motion check and bounded
+            # click/transport latency. A press after the click never arms.
+            ready = (self.used<self.press<click<=now and now-click<=1_750_000
+                     and now>self.expiry)
+            self.state = "wait" if ready else "stop"
+            if ready:
+                self.used = self.press
         pi._need(seq==self.seq+1 and expiry>self.expiry and expiry<=now+50000)
-        if expiry<=now or (self.seq and now>=self.expiry):
+        if click!=self.click or expiry<=now or (self.seq and now>=self.expiry):
             self.state = "stop"
         # Never queue movement before the first physically held report.
         if self.state!="hold" and gz:
             self.state = "stop"
         self.seq,self.expiry = seq,expiry
         if self.state!="stop":
-            pi._need(os.write(self.pipe.fd,line)==len(line))
-            self.sent[seq] = (expiry,gz)
-            self.sent.pop(seq-32,None)
+            # The worker checks the same physical press again at the USB
+            # boundary, including a release/repress after this snapshot.
+            command = f"F2 {index} {seq} {expiry} {self.used} {gz}\n".encode("ascii")
+            pi._need(os.write(self.pipe.fd,command)==len(command))
+            self.sent[index,seq] = (expiry,gz)
+            if len(self.sent)>32:
+                self.sent.pop(next(iter(self.sent)))
         return [index,seq,self.state,time.monotonic_ns()]
 
 

@@ -68,20 +68,22 @@ class TrialTests(unittest.TestCase):
     def setUp(self):
         self.practice,self.link = Mock(),Mock()
         self.practice.lobby.return_value = self.practice.yellow.return_value = True
-        self.link.grant.return_value = "press"
+        self.link.grant.return_value = "wait"
         self.trial = Trial(self.practice,self.link,clock=lambda: self.clock)
 
     def step(self,i,*,healthy=True,late=False,static=False):
         view = tracked(i,990 if static else 990+i)
         self.clock = view.frame.received+(.040 if late else .008)
         with patch.object(self.trial.preview,"feed",return_value=view):
-            return self.trial.step(view.frame,healthy=lambda:healthy)
+            click = live.Click(0,(990,540),True) if i==0 else None
+            return self.trial.step(view.frame,click,healthy=lambda:healthy)
 
     def test_only_fresh_verified_motion_can_request_a_lease(self):
         for i in range(5):
             self.assertEqual(self.step(i).status,"CHECK")
         self.link.grant.assert_not_called()
-        self.assertEqual(self.step(5).status,"PRESS")
+        self.assertEqual(self.step(5).status,"ARMING")
+        self.assertEqual(self.link.grant.call_args.kwargs["clicked_at"],tracked(0,990).frame.received)
         self.assertEqual(self.link.grant.call_args.args[2],-20)
         self.link.grant.return_value = "hold"
         self.assertEqual(self.step(6).status,"HELD")
@@ -109,7 +111,7 @@ class TrialTests(unittest.TestCase):
         cv.setNumThreads(2)
         self.clock = 5.01
         frame = Frame(1,5,scene("front",160,960,540),5.005)
-        self.assertEqual(self.trial.step(frame,(1,(960,540))).status,"CHECK")
+        self.assertEqual(self.trial.step(frame,(1,(960,540),True)).status,"CHECK")
         self.trial.stop(frame,"CLEAR")
         self.clock = 5.71
         new = replace(frame,index=43,pts=5.7,received=5.705)
@@ -121,7 +123,7 @@ class TrialTests(unittest.TestCase):
         image = scene("front",160,960,540)
         image[image[:,:,1]==186] = (68,7,39)
         frame = Frame(1,5,image,5.005)
-        self.assertEqual(self.trial.step(frame,(1,(960,540))).reason,"REJECTED")
+        self.assertEqual(self.trial.step(frame,(1,(960,540),True)).reason,"REJECTED")
         self.link.grant.assert_not_called()
 
     def test_click_on_displayed_frame_never_leaks_into_new_selection(self):
@@ -131,11 +133,39 @@ class TrialTests(unittest.TestCase):
             ui.show(View(frame,"READY"),60)
             ui.poll()
             ui.mouse(cv.EVENT_LBUTTONDOWN,640,424,0,None)
-            self.assertEqual(ui.click.index,0)
+            self.assertIsNone(ui.click)
+            with patch.object(cv,"waitKey",return_value=ord("s")):
+                ui.poll()
+            self.assertIsNone(ui.click)
+            ui.mouse(cv.EVENT_LBUTTONDOWN,640,424,cv.EVENT_FLAG_SHIFTKEY,None)
+            self.assertEqual(ui.click,live.Click(0,(960,540),True))
             ui.clear()
             ui.show(replace(tracked(0,960),frame=frame,status="HELD"),60)
-            ui.mouse(cv.EVENT_LBUTTONDOWN,640,424,0,None)
+            ui.mouse(cv.EVENT_LBUTTONDOWN,640,424,cv.EVENT_FLAG_SHIFTKEY,None)
             self.assertIsNone(ui.click)
+
+    def test_plain_click_and_reselection_do_not_arm(self):
+        frame = Frame(1,5,scene("front",160,960,540),5.005)
+        self.clock = 5.01
+        self.assertEqual(self.trial.step(frame,live.Click(1,(960,540))).reason,"SELECT")
+        request = live.Click(1,(960,540),True)
+        self.assertEqual(self.trial.step(frame,request).status,"CHECK")
+        self.assertEqual(self.trial.step(frame,request).reason,"SELECT")
+        self.assertIsNone(self.trial.clicked_at)
+        self.link.grant.assert_not_called()
+
+    def test_delayed_click_is_bound_to_displayed_frame_not_processing_time(self):
+        from gyro_d4_preview_track_test import sample, click
+        first,point = click(0)
+        frames = [sample(i,live=True) for i in range(4)]
+        for f in frames:
+            self.clock = f.received+.004
+            v = self.trial.step(f,live.Click(first,point,True) if f is frames[-1] else None)
+        self.assertEqual(v.status,"CHECK")
+        self.assertEqual(self.trial.clicked_at,frames[0].received)
+        self.assertLess(self.trial.clicked_at,frames[-1].received)
+        self.trial.reset()
+        self.assertIsNone(self.trial.clicked_at)
 
 
 if __name__=="__main__":

@@ -44,9 +44,17 @@ class ReplayTest(unittest.TestCase):
 
     def test_same_full_height_with_and_without_hover(self):
         centers,state,commands = self.replay()
-        self.assertEqual((len(centers),state,set(commands)),(35,"HELD",{0,-40}))
+        self.assertEqual((len(centers),state,set(commands)),(35,"HELD",{0,-60}))
         later,status,gz = self.replay(delay=2)
-        self.assertEqual((later[2:],status,set(gz)),(centers[2:],state,{0,-40}))
+        self.assertEqual((later[2:],status,set(gz)),(centers[2:],state,{0,-60}))
+
+    def test_off_center_hover_has_same_path_and_first_correction(self):
+        baseline,_,commands = self.replay(delay=2)
+        self.point = (1067,478)
+        shifted,status,gz = self.replay(delay=2)
+        self.assertEqual((shifted,gz,status),(baseline,commands,"HELD"))
+        self.point = (1110,478)
+        self.assertEqual(self.replay(),([],"STOP",[]))
 
     def test_second_measurement_rejects_occlusion_or_changed_target(self):
         yellow = (15,195,195)

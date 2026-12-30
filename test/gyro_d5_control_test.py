@@ -23,7 +23,7 @@ def tracked(i,x,flow=(0,0),forecast=None):
 
 class FeedbackTests(unittest.TestCase):
     def test_zero_on_caution_or_reversal_never_reverse_on_prediction_alone(self):
-        self.assertEqual(horizontal(tracked(0,900)),40)
+        self.assertEqual(horizontal(tracked(0,900)),60)
         self.assertEqual(horizontal(tracked(0,1000)),-40)
         self.assertEqual(horizontal(tracked(0,1000,forecast=959)),0)
         self.assertEqual(horizontal(tracked(0,960,forecast=1060)),0)
@@ -33,7 +33,8 @@ class FeedbackTests(unittest.TestCase):
 
     def test_boost_needs_both_offsets_and_no_warning(self):
         for sign in (1,-1):
-            for offset,lead,expected in ((24,24,40),(23,90,20),(50,23,20),
+            for offset,lead,expected in ((48,48,60),(47,100,40),(100,47,40),
+                                         (120,80,60),(24,24,40),(23,90,20),(50,23,20),
                                          (30,0,0),(40,-60,0),(5,30,0)):
                 view = tracked(0,960+offset*sign,forecast=960+lead*sign)
                 self.assertEqual(horizontal(view),-expected*sign)
@@ -41,6 +42,18 @@ class FeedbackTests(unittest.TestCase):
         for x in (float("nan"),float("inf")):
             self.assertEqual(horizontal(tracked(0,x,forecast=1050)),0)
             self.assertEqual(horizontal(tracked(0,1050,forecast=x)),0)
+
+    def test_large_error_steps_down_before_crossing(self):
+        for sign in (1,-1):
+            pending = [0]*6
+            x = 960+100*sign
+            for i in range(120):
+                x += pending.pop(0)
+                predicted = x+sum(pending)
+                cmd = horizontal(tracked(i,x,forecast=predicted))
+                pending.append(cmd/60*1.87)
+                self.assertGreaterEqual((x-960)*sign,0)
+            self.assertLess(abs(x-960),10)
 
     def test_delayed_simulated_response_both_directions(self):
         for sign in (-1,1):
@@ -205,6 +218,19 @@ class TrialTests(unittest.TestCase):
         image[image[:,:,1]==186] = (68,7,39)
         frame = Frame(1,5,image,5.005)
         self.assertEqual(self.trial.step(frame,(1,(960,540),True)).reason,"REJECTED")
+        self.link.grant.assert_not_called()
+
+    def test_press_prompt_and_rejection_never_authorize_movement(self):
+        self.assertTrue(live.ready_hint("READY").startswith("SHIFT + CLICK"))
+        self.assertTrue(live.ready_hint("RELEASE").startswith("Release RIGHT"))
+        for hint in (None,"WAIT"):
+            self.assertTrue(live.ready_hint(hint).startswith("Hold RIGHT"))
+        self.clock = 5.01
+        f = Frame(0,5,scene("front",160,960,540),5.005)
+        result = self.trial.step(f,live.Click(0,(760,540),True))
+        self.assertEqual(result.reason,"REJECTED")
+        self.assertTrue(self.trial.rejection)
+        self.link.idle.assert_not_called()
         self.link.grant.assert_not_called()
 
     def test_click_on_displayed_frame_never_leaks_into_new_selection(self):

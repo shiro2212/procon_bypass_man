@@ -1,4 +1,4 @@
-"""D5 unprivileged Pi relay. Only CLOCK, ATTACH and bounded horizontal leases."""
+"""D5 unprivileged Pi relay. CLOCK, ATTACH, read-only HINT and bounded horizontal leases."""
 import fcntl
 import json
 import os
@@ -45,6 +45,7 @@ class Relay:
         self.index = self.seq = self.expiry = 0
         self.last_read = self.press = self.used = self.click = 0
         self.wait_edge = self.fresh_at = 0
+        self.down = False
         self.state = "wait"
         self.sent = {}
         self.session = None
@@ -88,11 +89,12 @@ class Relay:
                 self.idle = self.press = self.wait_edge = 0
             else:
                 raw,out = map(bytes.fromhex,row[10:12])
-                pi._need(row[9] in ("-40","-20","0","20","40"))
+                pi._need(row[9] in ("-60","-40","-20","0","20","40","60"))
                 gz = int(row[9])
                 pi._need(len(raw) in (49,64) and len(raw)==len(out)==int(row[5])
                          and raw[0]==out[0]==48 and row[8]=="0"
                          and pi._imu(raw,out,gz))
+                self.down = bool(raw[5]&4)
                 if gap:
                     self.press = 0
                 if len(row)==17:
@@ -149,8 +151,24 @@ class Relay:
                          and self.state==("wait" if event=="start" else "hold"))
                 self.state = "hold"
 
+    def hold_hint(self):
+        """Observe only. The real press and click are checked in accept()."""
+        self.scan()
+        now = self.clock()
+        if not 0<=now-self.last<=50000:
+            return None
+        if not self.down:
+            return "WAIT"
+        if self.wait_edge<=self.used:
+            return "RELEASE"
+        # Leave time for a new displayed frame after a valid USB report.
+        # Neither this margin nor a hint is required by the actual gate.
+        if not self.press or now-self.fresh_at<50000 or now<=self.expiry:
+            return "WAIT"
+        return "READY"
+
     def accept(self,line):
-        pi._need(re.fullmatch(rb"F2 (?:[1-9]\d{0,18} ){4}(?:-40|-20|0|20|40)\n",line))
+        pi._need(re.fullmatch(rb"F2 (?:[1-9]\d{0,18} ){4}(?:-60|-40|-20|0|20|40|60)\n",line))
         index,seq,expiry,click,gz = map(int,line.split()[1:])
         self.scan()
         self.pipe._verify(self.pipe._fifo())
@@ -221,6 +239,8 @@ def serve(root=None):
                 pipe = FollowPipe(stream,root)
                 relay = Relay(pipe)
                 reply({"attached":1})
+            elif relay is not None and re.fullmatch(rb"HINT [1-9]\d{0,18}\n",line):
+                reply(["HINT",int(line.split()[1]),relay.hold_hint()])
             elif relay is not None:
                 reply(relay.accept(line))
             else:

@@ -59,31 +59,46 @@ def check(practice):
     # Recheck the full fourth stripe when the initial crop cuts its end.
     clipped = simulate(practice,(20700,20700,20734,345687,346254),(1043,478))
     right = simulate(practice,(20700,20701,20734,345703,346254),(1051,477))
-    if set(left)!={0,20,40} or any(set(case)!={0,-40} for case in (right,clipped)):
+    if set(left)!={0,20,40,60} or any(set(case)!={0,-60} for case in (right,clipped)):
         raise RuntimeError("既存録画で左右の判定を確認できません。")
-    print(f"[D5] 録画確認 OK。上段の左補正は20が{left.count(20)}枚、40が{left.count(40)}枚。近距離の右補正は開始位置別に{clipped.count(-40)}枚と{right.count(-40)}枚。実機への送信なし。")
+    print(f"[D5] 録画確認 OK。上段の左補正は20が{left.count(20)}枚、40が{left.count(40)}枚、60が{left.count(60)}枚。近距離の右補正は60が開始位置別に{clipped.count(-60)}枚と{right.count(-60)}枚。実機への送信なし。")
 
 
-def draw(view,fps,hover):
+def ready_hint(hold):
+    # A hint only. The press must still predate the selected frame, and
+    # the same press must survive every subsequent Pi and USB check.
+    if hold=="READY":
+        return "SHIFT + CLICK   /   Keep holding RIGHT"
+    if hold=="RELEASE":
+        return "Release RIGHT   /   Then press again"
+    return "Hold RIGHT   /   Wait for green"
+
+
+def draw(view,fps,hover,hold=None):
     # Keep the original captured pixels and D4 symbols, replace its preview-only headers.
     active = view.center is not None
     base = replace(view,status="TRACKING" if active else "READY")
     canvas = preview.draw(base,fps,hover if view.status=="READY" else None)
     dark,white = (32,21,13),(251,246,237)
-    color = ((125,243,100) if view.status=="HELD" else
+    confirmed = view.status=="HELD" or (view.status=="READY" and hold=="READY")
+    color = ((125,243,100) if confirmed else
              (130,130,255) if view.status=="STOP" else (255,225,66))
     def text(msg,x,y,scale=.55,ink=white):
         cv.putText(canvas,msg,(x,y),cv.FONT_HERSHEY_DUPLEX,scale,ink,1,cv.LINE_AA)
     cv.rectangle(canvas,(0,0),(657,63),dark,-1)
-    text("D5   |   YELLOW   /   X ONLY   /   20-40",18,23,.48)
+    text("D5   |   YELLOW   /   X ONLY   /   20 / 40 / 60",18,23,.48)
     text(view.status,18,51,.70,color)
-    hints = {"READY":"Hold D-pad RIGHT, then Shift + click",
+    hints = {"READY":ready_hint(hold),
              "CHECK":"Checking motion   /   Keep holding RIGHT",
              "ARMING":"Checking hold   /   Keep holding RIGHT",
              "HELD":"Release to stop   /   max 3 s",
              "VERIFY":"Checking motion   /   Zero command",
              "STOP":"Release D-pad    "+view.reason}
-    text(hints[view.status],173,50,.58,color)
+    text(hints[view.status],158,50,.54,color)
+    if view.status=="READY":
+        # Hide the generic D4 keyboard shortcut, which is disabled in D5.
+        cv.rectangle(canvas,(0,784),(850,847),dark,-1)
+        text("One yellow balloon   /   Aim for the four stripes   /   Release RIGHT to stop",20,824,.53)
     if view.status=="STOP":
         cv.rectangle(canvas,(0,784),(860,847),dark,-1)
         text("Release RIGHT   /   Select again at READY",20,824)
@@ -111,8 +126,8 @@ class Screen(preview.Window):
                    cv.FONT_HERSHEY_DUPLEX,1,(255,225,66),2,cv.LINE_AA)
         cv.imshow(TITLE,canvas)
 
-    def show(self,view,fps):
-        canvas = draw(view,fps,self.hover)
+    def show(self,view,fps,hold=None):
+        canvas = draw(view,fps,self.hover,hold)
         if stale(view.frame,monotonic()):
             self.blank()
             return
@@ -170,11 +185,14 @@ class Live:
                     paused = monotonic()+.5
                 key = view.status,view.reason
                 if key!=last:
-                    print("[D5]",*key)
+                    if view.reason=="REJECTED" and trial.rejection:
+                        print("[D5]",*key,trial.rejection)
+                    else:
+                        print("[D5]",*key)
                     last = key
                 with self.lock:
                     if not self.reset:
-                        self.latest = view,rate.tick()
+                        self.latest = view,rate.tick(),link.hold_hint() if view.status=="READY" else None
         finally:
             trial.reset()
 
@@ -226,7 +244,7 @@ def run(practice,host):
             return
         link.attach()
         with LiveCapture(color=True) as source:
-            print("[D5] READYで十字キー右だけを押したまま、黄色の移動バルーンをShift＋左クリック。離すと解除。終了はEsc。")
+            print("[D5] READYで十字キー右だけを押し、緑の SHIFT + CLICK が出たら押したまま黄色の移動バルーンをShift＋左クリック。離すと解除。終了はEsc。")
             Live().run(source,practice,link)
 
 

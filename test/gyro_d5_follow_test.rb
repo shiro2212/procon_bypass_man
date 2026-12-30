@@ -20,6 +20,7 @@ class FollowTest < D0Test
     end
     basic
     gain_changes
+    saturation
     preselection
     interlocks
     input_wait
@@ -62,7 +63,7 @@ class FollowTest < D0Test
     @fields = @log.lines.last.chomp.split(",")
     event = @fields[7]
     dz = Integer(@fields[9])
-    check(@fields[8] == "0" && [-40, -20, 0, 20, 40].include?(dz))
+    check(@fields[8] == "0" && [-60, -40, -20, 0, 20, 40, 60].include?(dz))
     check(dz.zero? || (buttons == [:right] && %w[active fault].include?(event)))
     expected = packet.dup
     if (packet.getbyte(5) & 4) != 0 && @data["current_layer_key"] == "up"
@@ -120,16 +121,24 @@ class FollowTest < D0Test
   def gain_changes
     session do
       start
-      [-20, -40, -20, 0, 20, 40].each do |gz|
+      [-20, -40, -60, -40, -20, 0, 20, 40, 60].each do |gz|
         check(step(gz: gz) == "active" && @fields[9] == gz.to_s)
       end
-      check(step([], gz: 40) == "release" && @fields[9] == "0")
-      check(step(gz: 40) != "active")
+      check(step([], gz: 60) == "release" && @fields[9] == "0")
+      check(step(gz: 60) != "active")
       summary = GyroD0Summary.new
       @log.lines.each { |line| summary.add(line) }
       check(summary.clean?)
+      check(summary.report.include?("強度20 3件  強度40 3件  強度60 2件"))
+      corrupted = GyroD0Summary.new
+      @log.lines.each do |line|
+        row = line.chomp.split(",")
+        row[11] = row[10] if row[9] == "-60"
+        corrupted.add(row.join(","))
+      end
+      check(!corrupted.clean? && corrupted.report.include?("強度60 1件"))
     end
-    [-40, 40].each do |gz|
+    [-60, -40, 40, 60].each do |gz|
       session do
         hold
         check(step(gz: gz) == "fault" && @fields[9] == "0")
@@ -137,10 +146,25 @@ class FollowTest < D0Test
     end
     # Test invalid renewals after a confirmed zero so the start guard
     # cannot mask an over-permissive numeric parser.
-    [-60, -41, -39, -21, 1, 19, 30, 39, 41, 60].each do |gz|
+    [-80, -61, -59, -41, -39, -21, 1, 19, 30, 39, 41, 59, 61, 80].each do |gz|
       session do
         start
         check(step(gz: gz) == "fault" && @fields[9] == "0")
+      end
+    end
+  end
+
+  def saturation
+    # Test the signed adder in isolation. Out-of-range tabletop inputs
+    # must still stop the trial before any correction reaches the bridge.
+    [[32_750, 60, 32_767], [-32_750, -60, -32_768]].each do |input, delta, limit|
+      packet = raw([:right], gz: input)
+      expected = packet.dup
+      [23, 35, 47].each { |offset| expected[offset, 2] = [limit].pack("s<") }
+      check(Pulse.add!(packet.dup, 0, delta) == expected)
+      session do
+        start
+        check(step(gz: delta, packet: packet) == "follow_stop" && @fields[9] == "0")
       end
     end
   end
@@ -154,8 +178,8 @@ class FollowTest < D0Test
       @data = JSON.parse(JSON.generate(@data))
       check(step(age: 0, after: 0) == "start" && @fields[9] == "0")
       first = Integer(@fields[3])
-      199.times { check(step(gz: 40, age: 0, after: 0) == "active" && @fields[9] == "40") }
-      check(step(gz: 40, age: 0) == "follow_stop" && @fields[9] == "0")
+      199.times { check(step(gz: 60, age: 0, after: 0) == "active" && @fields[9] == "60") }
+      check(step(gz: 60, age: 0) == "follow_stop" && @fields[9] == "0")
       check(Integer(@fields[3]) == first + 3_000_000)
       check(step(gz: 0) != "start")
       @selection += 1
@@ -363,19 +387,19 @@ class FollowTest < D0Test
       start
       IO.pipe do |input, pending|
         pending.write("release")
-        check(step(input: input, gz: 20) == "follow_stop")
+        check(step(input: input, gz: 60) == "follow_stop")
         check(step != "active")
       end
     end
     session do
       start
-      check(step(gz: -20, error: true) == "fault")
+      check(step(gz: -60, error: true) == "fault")
       check(@fields[13] == "1" && @fields[15] == "limit")
       check(step == "fault")
     end
     session do
       start
-      check(step(gz: 20, after: 10_001) == "fault")
+      check(step(gz: 60, after: 10_001) == "fault")
       check(step == "fault")
     end
   end

@@ -8,7 +8,7 @@ module GyroD5
   class Follow < GyroD0::Pulse
     Pulse = GyroD0::Pulse
     Gate = GyroD2::Gate
-    LINE = /\AF2 ([1-9]\d{0,18}) ([1-9]\d{0,18}) ([1-9]\d{0,18}) ([1-9]\d{0,18}) (-40|-20|0|20|40)\n\z/n.freeze
+    LINE = /\AF2 ([1-9]\d{0,18}) ([1-9]\d{0,18}) ([1-9]\d{0,18}) ([1-9]\d{0,18}) (-60|-40|-20|0|20|40|60)\n\z/n.freeze
     TTL = 50_000
     LIMIT = 3_000_000
 

@@ -60,7 +60,10 @@ class Preview:
     A short history ties asynchronous clicks to the pixels the user saw.
     Only consecutive frames of that history can reach the same tracker.
     """
-    def __init__(self,clock=monotonic,*,match_pool=None,allow_purple=True,verify_clipped=None):
+    def __init__(self,clock=monotonic,*,match_pool=None,allow_purple=True,verify_clipped=None,
+                 torso_check=None,verify_slim=None):
+        self.verify_slim = verify_slim
+        self.torso_check = torso_check
         self.verify_clipped = verify_clipped
         self.clock = clock
         self.match_pool = match_pool
@@ -167,7 +170,7 @@ class Preview:
                     raise ValueError("黄色のバルーンを選択してください。")
                 if snap:
                     selection = first.image if transform is None else transform(first.image,point)
-                    point = snap_center(selection,point)
+                    point = snap_center(selection,point,torso_check=self.torso_check)
                     self.snapped = True
                 images = iter(self.inbox.popleft,None)
                 if self.prefetch is not None and transform is None:
@@ -175,7 +178,7 @@ class Preview:
                 if self.rows is None:
                     self.rows = observe(images,first.index,Seed(*point),
                                         match_pool=self.match_pool,target_image=transform,
-                                        verify_clipped=self.verify_clipped)
+                                        verify_clipped=self.verify_clipped,verify_slim=self.verify_slim)
                 view = self._advance(self.history.popleft(),start)
             except ValueError as exc:
                 return self._stop(frame,"REJECTED",str(exc))

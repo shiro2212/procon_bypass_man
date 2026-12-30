@@ -1,7 +1,7 @@
 """Visual interlocks for D5. All decisions use unmodified BU113 pixels."""
 from contextlib import closing
 from hashlib import sha256
-from math import isfinite
+from math import dist, isfinite
 from pathlib import Path
 
 import cv2 as cv
@@ -9,7 +9,8 @@ import numpy as np
 
 from follow import recording
 from cover import features
-from near_pose import four_bands
+from near_pose import extent, four_bands
+from scale_track import band_span
 
 
 # Only the exact decoded Japanese prompts from the local yellow trial.
@@ -48,6 +49,39 @@ def _stripes(ink,g,top):
     return np.count_nonzero(good)>=4
 
 
+def verify_slim(image,center,height):
+    """When dark stripes reduce the yellow area, measure the entire body."""
+    if not 60<=height<120:
+        return False
+    ends = extent(image,center,height)
+    if (ends is None or abs(ends[1]-height)>.05*height
+            or dist(ends[0],center)>.05*height):
+        return False
+    span = band_span(image,center,height)
+    return (span is not None and .30*height<=span<=.36*height
+            and _frontal_bands(image,center,height))
+
+
+def verify_torso(image,click,center,height,labels,k,row,col):
+    """Only extend a Shift-click to a pixel within that same yellow torso."""
+    if (dist(click,center)>min(36,.28*height) or not 0<=row<len(labels)
+            or not 0<=col<labels.shape[1]):
+        return False
+    line = labels[row]
+    if line[col]!=k:
+        # A dark stripe can be clicked only between the two flanks of
+        # the SAME label. Do not snap a click across a neighboring object.
+        b,g,r = image[round(click[1]),round(click[0])]
+        if line[col] or g>=100 or r>=125 or b>=165:
+            return False
+        left = np.flatnonzero(line[:col])
+        right = np.flatnonzero(line[col+1:])+col+1
+        if (not len(left) or not len(right) or line[left[-1]]!=k or line[right[0]]!=k
+                or right[0]-left[-1]>.40*height):
+            return False
+    return Practice.yellow(image,center,height)
+
+
 def verify_clipped(image,center,height,patch):
     """Check a cropped last band at the same measured position and full height."""
     black = patch[:,10:18,0].mean(axis=1)<.22
@@ -59,6 +93,12 @@ def verify_clipped(image,center,height,patch):
     # The raw match can truncate the bottom band before the feet are
     # measured. Require the entire stripe pattern in a new sample. Do not
     # move the center, search other heights or infer a missing stripe.
+    return _frontal_bands(image,center,height)
+
+
+def _frontal_bands(image,center,height):
+    # Require four bands through the center as well as a unique yellow
+    # silhouette. Gaps near the edge alone can survive a sideways view.
     x,y = center
     s = height/80
     m = np.array([[s,0,x-30*s],[0,s,y-43*s]])

@@ -6,7 +6,7 @@ from statistics import median
 from time import monotonic
 
 from preview_track import Click, Preview, View
-from practice import verify_clipped
+from practice import verify_clipped, verify_slim, verify_torso
 
 
 def horizontal(view):
@@ -23,7 +23,8 @@ def horizontal(view):
         return 0
     # Require a margin on BOTH sides of the 100 ms prediction. Back
     # down before reaching the center even with unobserved input in flight.
-    strength = 40 if min(abs(error),abs(future-960))>=24 else 20
+    margin = min(abs(error),abs(future-960))
+    strength = 60 if margin>=48 else 40 if margin>=24 else 20
     return -strength if error>0 else strength
 
 
@@ -82,7 +83,8 @@ class Trial:
     def __init__(self,practice,link,match_pool=None,clock=monotonic):
         self.practice,self.link,self.clock = practice,link,clock
         self.preview = Preview(clock=clock,match_pool=match_pool,allow_purple=False,
-                               verify_clipped=verify_clipped)
+                               verify_clipped=verify_clipped,verify_slim=verify_slim,
+                               torso_check=verify_torso)
         self.index = 0
         self.reset()
 
@@ -95,6 +97,7 @@ class Trial:
         self.start = self.granted = self.clicked_at = None
         self.delta = 0
         self.held = False
+        self.rejection = ""
 
     def stop(self,frame,reason):
         self.reset()
@@ -102,7 +105,7 @@ class Trial:
 
     def step(self,frame,click=None,*,healthy=lambda: True):
         self.link.poll()
-        if not self.preview.tracking:
+        if not self.preview.tracking and click is None:
             self.link.idle()
         if not self.practice.lobby(frame.image):
             return self.stop(frame,"LOBBY")
@@ -125,7 +128,10 @@ class Trial:
         if view.status!="TRACKING":
             if view.status=="READY":
                 return view
-            return self.stop(frame,view.status)
+            result = self.stop(frame,view.status)
+            if view.status=="REJECTED":
+                self.rejection = view.reason
+            return result
         if self.clicked_at is None:
             return self.stop(frame,"SELECT")
         if self.start is None:

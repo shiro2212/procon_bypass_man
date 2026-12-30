@@ -78,9 +78,9 @@ def _frontal_axis(image,axis,torso,y,h):
     return x
 
 
-def snap_center(image,click):
+def snap_center(image,click,*,torso_check=None):
     """Refine one explicit approximate click, before normal D4 validation."""
-    bodies = list(_components(image,click,None,coarse=True))
+    bodies = list(_components(image,click,None,coarse=True,torso=torso_check is not None))
     if len(bodies)!=1:
         raise ValueError("補正できる輪郭を一つに絞れません。")
     body = bodies[0]
@@ -88,7 +88,8 @@ def snap_center(image,click):
     if axis is None:
         raise ValueError("頭頂の位置を確認できません。")
     x,y = axis
-    (_,cy),h,labels,k,left = body
+    (cx,cy),h,labels,k,left = body
+    outside = abs(cx-click[0])>.20*h or abs(cy-click[1])>.25*h
     mask = labels==k
     row = round(click[1]-(cy-h/2))
     col = round(click[0]-left)
@@ -124,15 +125,18 @@ def snap_center(image,click):
             raise ValueError("全高と縞の間隔が一致しません。")
         h = full
     center = round(x),round(y)
-    if dist(click,center)>min(18,.18*h):
-        raise ValueError("バルーンの中央に近い位置を選択してください。")
+    if outside or dist(click,center)>min(18,.18*h):
+        # Only an opt-in caller may verify the clicked pixel itself. The
+        # center, full height and unique outline checks stay unchanged.
+        if not torso_check or not torso_check(image,click,center,h,labels,k,row,col):
+            raise ValueError("バルーンの中央に近い位置を選択してください。")
     check = list(_components(image,center,None))
     if len(check)!=1 or check[0][:2]!=body[:2] or check[0][4]!=left:
         raise ValueError("補正の前後で同じ輪郭を確認できません。")
     return center
 
 
-def initial_height(image,click):
+def initial_height(image,click,*,verify_slim=None):
     """Estimate height from the clicked frame alone. Never move the click."""
     if (image.shape!=(1080,1920,3) or image.dtype!=np.uint8
             or not 0<=click[0]<1920 or not 0<=click[1]<1080):
@@ -144,7 +148,11 @@ def initial_height(image,click):
     (_,cy),h,labels,k,_ = component
     offset = click[1]-cy
     mask = labels==k
-    if abs(offset)<=.05*h and mask.sum()>=.29*h*h:
+    area = np.count_nonzero(mask)
+    if (verify_slim is not None and abs(offset)<=.05*h and area<.29*h*h
+            and verify_slim(image,click,h)):
+        return h,False
+    if abs(offset)<=.05*h and area>=.29*h*h:
         # Small back views can have no visible stripes. Require a tapered
         # crown above a wide base instead of accepting a solid rectangle.
         w = mask.shape[1]

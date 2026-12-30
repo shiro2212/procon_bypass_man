@@ -14,7 +14,7 @@ import near_pose
 from scale_track import ScaleTrack
 
 
-def _components(image, anchor, height, *, coarse=False):
+def _components(image, anchor, height, *, coarse=False, torso=False, include_slim=False):
     """Propose a scale from a connected outline. Don't choose the nearest of two."""
     x,y = map(round,anchor)
     r = 210 if height is None else round(height*.8)+32
@@ -29,7 +29,7 @@ def _components(image, anchor, height, *, coarse=False):
     mask = cv.bitwise_and(cv.compare(cv.subtract(cv.min(g,red),b),24,cv.CMP_GT),
                           cv.compare(g,60,cv.CMP_GT))
     _,labels,boxes,_ = cv.connectedComponentsWithStats(mask)
-    minimum = .25 if height is None else .29
+    minimum = .25 if height is None or include_slim else .29
     # Skip tiny flecks before entering the Python loop. The same height
     # test remains below together with all shape and ambiguity checks.
     low = 60 if height is None else .82*height
@@ -43,6 +43,8 @@ def _components(image, anchor, height, *, coarse=False):
             # Only a user-requested outline search can widen the initial
             # window. The chosen center still has to pass the ordinary gate.
             dx,dy = (.20,.25) if coarse else (.12,.15)
+            if coarse and torso:
+                dx,dy = .33,.40
             if (not 60<=h<=330 or abs(center[0]-anchor[0])>dx*h
                     or abs(center[1]-anchor[1])>dy*h):
                 continue
@@ -217,7 +219,9 @@ def _stripe_stack(image,anchor,height,previous=None,*,allow_offset=True):
 
 
 class Target:
-    def __init__(self,image,seed,*,measured_split=False,match_pool=None,verify_clipped=None):
+    def __init__(self,image,seed,*,measured_split=False,match_pool=None,verify_clipped=None,
+                 verify_slim=None):
+        self.verify_slim = verify_slim
         self.verify_clipped = None
         self.match_pool = match_pool
         # D3 checks the gap to a competing peak five pixels away. At
@@ -380,7 +384,10 @@ class Target:
             self.height,self.side = height,side
             return center
         previous_shift,self.previous_shift = self.previous_shift,None
-        candidates = list(_components(image,anchor,self.height))
+        # Only the opt-in frontal verifier accepts sparse yellow coverage.
+        # Keep all candidates for the uniqueness check before verification.
+        slim = self.verify_slim if self.initial<120 else None
+        candidates = list(_components(image,anchor,self.height,include_slim=slim is not None))
         if (not candidates and rim_allowed and self.body is not None
                 and (previous_shift is not None or self.rim_steps)):
             # The outer rim may join the fin to a large wall component.
@@ -395,6 +402,10 @@ class Target:
             return None
         self.rim_steps = 0
         (x,y),h = candidates[0][:2]
+        if slim is not None:
+            labels,k = candidates[0][2:4]
+            if np.count_nonzero(labels[:h]==k)<.29*h*h and not slim(image,(x,y),h):
+                return None
         body = _body(candidates[0],self.height,image,self.body) if self.body is not None else None
         scale = h/self.unit
         # The actual flow-guided search must still find exactly one outline.

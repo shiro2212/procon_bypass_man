@@ -120,13 +120,39 @@ class FollowRoundTrip(FollowFixture):
     def test_two_selections_require_two_presses(self):
         for selection in (1, 2):
             self.hold(selection)
-            for gz in (-40, -20, 0, 20, 40):
+            for gz in (-60, -40, -20, 0, 20, 40, 60):
                 self.send(selection, "hold", gz)
                 self.step(True, gz)
             self.step(False)
             self.send(selection, "stop")
             for _ in range(4):
                 self.step(False)
+
+    def test_hints_follow_the_physical_latch_and_never_extend_a_lease(self):
+        self.assertEqual(self.relay.hold_hint(), "WAIT")
+        for _ in range(6):
+            self.step(True)
+        self.assertEqual(self.relay.hold_hint(), "READY")
+        self.assertFalse(self.relay.sent)
+        self.click = self.now
+        self.send(1, "wait")
+        self.step(True)
+        self.assertEqual(self.relay.hold_hint(), "RELEASE")
+        self.send(1, "hold", 60)
+        expiry, sent = self.relay.expiry, dict(self.relay.sent)
+        for expected in (60, 60, 0, 0):
+            self.step(True, expected)
+            self.assertEqual(self.relay.hold_hint(), "RELEASE")
+        self.assertEqual((self.relay.expiry, self.relay.sent), (expiry, sent))
+        self.step(False)
+        self.assertEqual(self.relay.hold_hint(), "WAIT")
+        for _ in range(6):
+            self.step(True)
+        self.assertEqual(self.relay.hold_hint(), "READY")
+        self.step(False)
+        self.seq, self.click = 0, self.now-1000
+        self.send(2, "stop")  # a fresh-looking Mac hint cannot replace a held button
+        self.assertEqual(self.relay.sent, sent)
 
     def test_wait_is_zero_even_when_held_longer_than_the_follow_limit(self):
         self.step(True)
@@ -200,7 +226,7 @@ class FollowRoundTrip(FollowFixture):
         self.step(True)
         self.send(1, "wait")
         self.now += 500
-        self.send(1, "stop", 40)  # USB has not yet seen even the zero
+        self.send(1, "stop", 60)  # USB has not yet seen even the zero
         self.step(True)
         self.send(1, "stop", 20)
         self.step(True)
@@ -269,7 +295,8 @@ class FollowRoundTrip(FollowFixture):
         self.step(True)
         for line in (b"F1 1 1 50498000 0\n", b"F2 1 1 50498000 0 0\n",
                      b"F2 1 1 50498000 50465000 20\n", b"F2 1 1 50498000 50465000 -21\n",
-                     b"F2 1 1 50498000 50465000 40\n", b"F2 1 1 50498000 50465000 -40\n"):
+                     b"F2 1 1 50498000 50465000 40\n", b"F2 1 1 50498000 50465000 -40\n",
+                     b"F2 1 1 50498000 50465000 60\n", b"F2 1 1 50498000 50465000 -60\n"):
             with self.assertRaises(ValueError):
                 self.relay.accept(line)
         self.assertFalse(self.relay.sent)

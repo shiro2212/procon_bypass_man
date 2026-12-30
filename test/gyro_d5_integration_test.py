@@ -62,32 +62,41 @@ class HeldClickIntegration(fifo.FollowFixture):
 
     def test_changing_strengths_never_restarts_the_three_second_limit(self):
         click = self.start()
-        strengths = (40, 20, 0, -20, -40)
+        strengths = (60, 40, 20, 0, -20, -40, -60)
         for i in range(197):
             gz = strengths[i % len(strengths)]
             self.send_frame(click, "hold", gz=gz)
             self.step(True, gz)
         self.assertEqual(self.now-self.started, 2_985_000)
-        self.send_frame(click, "hold", gz=40)
+        self.send_frame(click, "hold", gz=60)
         self.step(True)  # stop at exactly 3 s despite a fresh permit
-        self.send_frame(click, "stop", gz=40)
+        self.send_frame(click, "stop", gz=60)
         self.step(True)
 
     def test_preheld_click_and_release_before_client_notices(self):
         click = self.start()
-        self.send_frame(click, "hold", gz=40)
+        self.send_frame(click, "hold", gz=60)
         self.step(False)  # A queued nonzero renewal cannot overtake release.
         self.step(True)
         self.send_frame(click, "stop")
         self.step(True)
 
+    def test_nearly_stale_frame_keeps_only_the_remaining_lease(self):
+        click = self.start()
+        self.step(True, -20)
+        sent = self.now
+        self.send_frame(click, "hold", age=.034999, gz=-60)
+        # The 50 ms lease is tied to the frame, not the later send.
+        self.step(True, -60, at=sent+8_000)
+        self.step(True, at=sent+16_000)
+
     def test_stale_mac_frame_cannot_renew_the_previous_command(self):
         click = self.start()
-        self.send_frame(click, "hold", gz=40)
-        self.step(True, 40)
-        self.send_frame(click, "stop", age=.035001, gz=-40)
+        self.send_frame(click, "hold", gz=60)
+        self.step(True, 60)
+        self.send_frame(click, "stop", age=.035001, gz=-60)
         # The last fresh lease lasts at most 40 ms from its send time.
-        self.step(True, 40)
+        self.step(True, 60)
         self.step(True)
         self.step(True)
 

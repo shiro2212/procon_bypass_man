@@ -116,13 +116,68 @@ def follow(L,practice):
               "commands",dict(Counter(sim.decisions)),"end",view.reason or "window")
 
 
+def selection(L,practice,delay=0):
+    """Repeat one Shift-click on a 5x5 grid. Never replace a missed click."""
+    # Two different target sizes. Keep the same source frame, raw click
+    # offsets and clock model on both controller versions.
+    for (name,window,point),step in zip(CASES,(8,12)):
+        with closing(L.recording(L.REFERENCE,*window)) as source:
+            frames = [L.Frame(i,t,im,t+.0097) for i,(t,im) in enumerate(source)]
+        stats = Counter()
+        def try_click(pos,timed=True):
+            link = L.Simulation()
+            cache = L.Prefetch(workers,pool) if delay else None
+            def clock():
+                if delay and timed:
+                    return frames[0].received+(perf_counter()-start)
+                return frame.received+.010
+            trial = L.Trial(practice,link,pool,clock=clock)
+            trial.preview.prefetch = cache
+            start = perf_counter()
+            path = []
+            for i,frame in enumerate(frames):
+                if delay and timed:
+                    sleep(max(0,frame.received-clock()))
+                    sleep(.002)
+                v = trial.step(frame,L.Click(0,pos,True) if i==delay else None)
+                if v.status=="STOP":
+                    break
+                if v.status=="READY":
+                    cache.ready(frame,pos)
+                else:
+                    path.append(v.center)
+                if any(link.decisions):
+                    break
+            trial.reset()
+            if delay:
+                sleep(.040)
+            return path,any(link.decisions),v.reason
+        with ThreadPoolExecutor(4) as pool, ThreadPoolExecutor(3) as workers:
+            reference,started,_ = try_click(point,timed=False)
+            if not started:
+                raise ValueError("No response at the reference click")
+            for j in range(-2,3):
+                for i in range(-2,3):
+                    pos = point[0]+step*i,point[1]+step*j
+                    path,started,reason = try_click(pos)
+                    if started:
+                        stats["same" if path==reference else "different"] += 1
+                    else:
+                        stats[reason or "no command"] += 1
+            for dx,dy in ((-96,0),(96,0),(0,-126),(0,126)):
+                _,started,_ = try_click((point[0]+dx,point[1]+dy))
+                stats["outside starts"] += int(started)
+        print(name,"delay",delay,"grid 25, step",step,"px, plus 4 outside",dict(stats))
+
+
 def feedback(L):
     """Sensitivity example, not a calibration of sustained motion or game hits."""
     from control import horizontal
     from forecast import turning, WINDOW
     from forecast_check import ForecastCheck
     # D1 medians per nominal 180 ms, linearly spread over a 60 Hz sequence.
-    travel = {0:0,20:7.05,40:13.57}
+    # The 60 step is interpolated halfway between measured 40 and 80.
+    travel = {0:0,20:7.05,40:13.57,60:(13.57+26.83)/2}
     for speed in (30,60,120):
         errors = []
         for side in (-1,1):
@@ -152,6 +207,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--arrival",action="store_true")
     mode.add_argument("--follow",action="store_true",help="check continuity and delayed response")
+    mode.add_argument("--selection",action="store_true",help="repeat offset Shift-clicks")
+    mode.add_argument("--selection-delay",type=int,choices=(2,3),help="grid with timed arrival and hover")
     parser.add_argument("--tree",type=Path,default=Path(__file__).resolve().parents[2])
     args = parser.parse_args()
     if not 1<=args.repeats<=100:
@@ -161,6 +218,9 @@ def main():
     import live as L
     L.cv.setNumThreads(2)
     practice = L.Practice(L.REFERENCE)
+    if args.selection or args.selection_delay:
+        selection(L,practice,args.selection_delay or 0)
+        return
     if args.follow:
         follow(L,practice)
         feedback(L)

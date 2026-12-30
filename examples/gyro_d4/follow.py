@@ -63,7 +63,8 @@ def consistent_step(pos, hit, anchor, height, steps):
             and dist((hit[0]-anchor[0],hit[1]-anchor[1]),prior)<=6)
 
 
-def observe(images, first, seed, *, match_pool=None, target_image=None, verify_clipped=None):
+def observe(images, first, seed, *, match_pool=None, target_image=None, verify_clipped=None,
+            verify_slim=None):
     """Yield the selected trajectory. A stop is terminal, including on a new match."""
     pts,prev = next(images)
     if (not isfinite(pts) or pts<0 or not isfinite(seed.x) or not isfinite(seed.y)
@@ -74,7 +75,7 @@ def observe(images, first, seed, *, match_pool=None, target_image=None, verify_c
     reference = prev if target_image is None else target_image(prev,(seed.x,seed.y))
     split = False
     if seed.h is None:
-        height,split = initial_height(reference,(seed.x,seed.y))
+        height,split = initial_height(reference,(seed.x,seed.y),verify_slim=verify_slim)
         seed = Seed(seed.x,seed.y,height)
     # Only jobs that read immutable pixels use the match pool. These jobs
     # never wait for another job on that pool, even with one worker.
@@ -83,7 +84,7 @@ def observe(images, first, seed, *, match_pool=None, target_image=None, verify_c
         pending = match_pool.submit(prepare,prev,seed.x,seed.y,seed.h)
         shelf = match_pool.submit(Shelf,prev,seed)
     ref = Target(reference,seed,measured_split=split,match_pool=match_pool,
-                 verify_clipped=verify_clipped)
+                 verify_clipped=verify_clipped,verify_slim=verify_slim)
     del reference
     wall = shelf.result() if shelf else Shelf(prev,seed)
     shelf_reference = ref.initial<120 and bool(wall.posts)

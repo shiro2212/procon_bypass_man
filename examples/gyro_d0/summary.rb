@@ -53,7 +53,8 @@ class GyroD0Summary
     follow = pitch&.start_with?("F")
     if follow
       match = /\AF([1-9]\d{0,18})\.([1-9]\d{0,18})\.([1-9]\d{0,18})\z/.match(pitch)
-      return invalid unless match && dy.zero? && [-40, -20, 0, 20, 40].include?(dz)
+      return invalid unless match && dy.zero? && [-60, -40, -20, 0, 20, 40, 60].include?(dz)
+      return invalid if event == "start" && !dz.zero?
       if %w[start active].include?(event)
         return invalid unless down && attempts == "1" && (status != "ok" || disposition == "direct") &&
                               write < match[3].to_i && write - read <= 10_000
@@ -242,6 +243,12 @@ class GyroD0Summary
       expected[i + 1] = (input[i + 1] + dz).clamp(-32_768, 32_767)
     end
     @counts[:mismatch] += 1 if output != expected
+    if follow
+      @follow_strengths ||= Hash.new(0)
+      if event == "active" && status == "ok" && output == expected && !dz.zero?
+        @follow_strengths[dz.abs] += 1
+      end
+    end
     idle = status == "ok" && !corrected && (event == "idle" || event == "gate_ready") && input == output
     sample_idle(session, read, raw, input, idle, contiguous)
   end
@@ -257,6 +264,7 @@ class GyroD0Summary
         "20ms超 #{intervals.count { |v| v > 20_000 }} 件",
       "開始 #{c[:started]} 回  補正書込 #{c[:corrected]} 件  判定内訳 " + totals(@events),
       press_report,
+      follow_report,
       pitch_report,
       @points&.report,
       check_report,
@@ -281,6 +289,12 @@ class GyroD0Summary
   end
 
   private
+
+  def follow_report
+    return unless @follow_strengths
+    "D5 水平補正の書込成功（IMU照合済み）  " +
+      [20, 40, 60].map { |strength| "強度#{strength} #{@follow_strengths[strength]}件" }.join("  ")
+  end
 
   def trim_report
     attempts = @events.values_at("trim_r", "trim_l", "duo_r", "duo_l").sum

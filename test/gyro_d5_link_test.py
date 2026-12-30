@@ -45,6 +45,34 @@ class AttachTest(unittest.TestCase):
         return (f"D0,session,{seq},{stamp},{stamp+age},49,ok,follow_wait,0,0,"
                 f"{raw.hex()},{out},0,{transport}\n").encode()
 
+    def test_read_only_hint_requires_fresh_unspent_continuous_press(self):
+        reader = Relay(self.pipe,clock=lambda:450000)
+        with patch("relay.os.write") as write:
+            self.assertEqual(reader.hold_hint(),"WAIT")
+            self.append(self.wait_row(31,465000))
+            reader.clock = lambda:467000
+            self.assertEqual(reader.hold_hint(),"WAIT")
+            self.append(*(self.wait_row(i,i*15000) for i in range(32,35)))
+            reader.clock = lambda:515999
+            self.assertEqual(reader.hold_hint(),"WAIT")
+            reader.clock = lambda:516000
+            self.assertEqual(reader.hold_hint(),"READY")
+            self.assertEqual(reader.hold_hint(),"READY")
+            self.assertEqual((reader.index,reader.seq,reader.expiry,reader.used),(0,0,0,0))
+            reader.clock = lambda:561001
+            self.assertIsNone(reader.hold_hint())
+            self.assertFalse(reader.sent)
+            write.assert_not_called()
+
+    def test_read_only_hint_cannot_recover_through_a_report_gap(self):
+        reader = Relay(self.pipe,clock=lambda:450000)
+        self.append(self.wait_row(31,465000),self.wait_row(32,515001),
+                    self.wait_row(33,530000))
+        reader.clock = lambda:535000
+        self.assertEqual(reader.hold_hint(),"RELEASE")
+        self.assertEqual(reader.accept(b"F2 1 1 570000 534000 0\n")[2],"stop")
+        self.assertFalse(reader.sent)
+
     def test_slow_wait_never_preserves_a_click_across_the_stall(self):
         reader = Relay(self.pipe,clock=lambda:450000)
         self.append(self.wait_row(31,465000),self.wait_row(32,480000,10001),
@@ -156,6 +184,12 @@ class WireTest(unittest.TestCase):
                         read = t-(30-seq)*15000
                         stream.write(f"D0,session,{seq},{read},{read},49,ok,idle,0,0,{packet},{packet},0,1,-,direct\n")
                 wire.attach()
+                wire.idle()
+                self.assertTrue(select.select([wire.link.process.stdout],[],[],1)[0])
+                wire.poll()
+                self.assertEqual(wire.hold_hint(),"WAIT")
+                self.assertIsNone(wire.pending)
+                self.assertFalse(select.select([fd],[],[],0)[0])
                 press = time.monotonic_ns()//1000
                 raw = bytearray.fromhex(packet)
                 raw[6:12] = bytes.fromhex("000880000880")
@@ -187,7 +221,7 @@ class WireTest(unittest.TestCase):
     @patch("link.time.monotonic",return_value=1.1)
     def test_expired_frame_no_send_no_arbitrary_strength(self,clock,write):
         for received,gz in [(1.064999,40),(1.12,0),(1.09,21),(1.09,-39),(1.09,41),
-                            (1.09,-60),(1.09,True),(1.09,False),(1.09,40.0),(1.09,"40")]:
+                            (1.09,-61),(1.09,59),(1.09,True),(1.09,False),(1.09,40.0),(1.09,"40")]:
             self.assertEqual(self.wire.grant(1,received,gz,clicked_at=1.01),"stop")
         write.assert_not_called()
 
@@ -208,9 +242,9 @@ class WireTest(unittest.TestCase):
             w.poll()
             self.assertIsNotNone(w.pending)
             self.assertEqual(w.grant(1,1.08,40,clicked_at=1.02),"wait")
-            self.assertEqual(w.grant(1,1.09,-20,clicked_at=1.02),"hold")
+            self.assertEqual(w.grant(1,1.09,-60,clicked_at=1.02),"hold")
             self.assertEqual(w.grant(1,1.10,20,clicked_at=1.02),"stop")
-        self.assertEqual([int(p.split()[5]) for p in packets],[0,0,-20])
+        self.assertEqual([int(p.split()[5]) for p in packets],[0,0,-60])
         self.assertEqual({int(p.split()[4]) for p in packets},{link._click_bound(w.probe,1.02)})
         self.assertLess(int(packets[0].split()[4]),1020000)
 
@@ -252,8 +286,88 @@ class WireTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             w.poll()
 
+    @patch("link.time.monotonic",return_value=1.1)
+    def test_hint_never_renews_expires_and_is_rate_limited(self,clock):
+        w = self.wire
+        writes = []
+        with patch("link.os.write",side_effect=lambda fd,msg:writes.append(msg) or len(msg)):
+            self.assertIsNone(w.hold_hint())
+            w.idle()
+            w.idle()
+            self.assertEqual(writes,[b"HINT 1\n"])
+            w.link.process.stdout.read.side_effect = [b'["HINT",1,',b'"READY"]\n',
+                                                       b'["HINT",2,"RELEASE"]\n']
+            w.poll()
+            self.assertIsNone(w.hold_hint())
+            clock.return_value = 1.133
+            w.poll()
+            self.assertEqual(w.hold_hint(),"READY")
+            w.idle()
+            self.assertEqual(len(writes),1)
+            clock.return_value = 1.251
+            self.assertIsNone(w.hold_hint())
+            w.idle()
+            w.poll()
+            self.assertEqual(w.hold_hint(),"RELEASE")
+            self.assertEqual(writes,[b"HINT 1\n",b"HINT 2\n"])
+            self.assertEqual((w.phase,w.index,w.seq,w.clicked_at),("wait",0,0,None))
+            self.assertIs(w.bound,w.probe)
+
+    @patch("link.time.monotonic",return_value=1.1)
+    def test_click_during_hint_rechecks_new_frame_and_never_queues(self,clock):
+        w = self.wire
+        writes = []
+        with patch("link.os.write",side_effect=lambda fd,msg:writes.append(msg) or len(msg)):
+            w.idle()
+            self.assertEqual(w.grant(1,1.09,60,clicked_at=1.03),"wait")
+            self.assertEqual(writes,[b"HINT 1\n"])
+            w.link.process.stdout.read.return_value = b'["HINT",1,"READY"]\n'
+            clock.return_value = 1.13
+            self.assertEqual(w.grant(1,1.09,60,clicked_at=1.03),"stop")
+            self.assertEqual(w.grant(1,1.12,60,clicked_at=1.04),"stop")
+            self.assertEqual(writes,[b"HINT 1\n"])
+            self.assertEqual(w.grant(1,1.12,60,clicked_at=1.03),"wait")
+            w.idle()
+            self.assertEqual(len(writes),2)
+            self.assertRegex(writes[1],rb"^F2 1 1 \d+ \d+ 0\n$")
+            self.assertIsNone(w.hold_hint())
+
+    @patch("link.time.monotonic",return_value=1.1)
+    def test_late_display_reply_is_discarded_without_extending_timeout(self,*args):
+        w = self.wire
+        w.pending = (0,1,.990)
+        w.link.process.stdout.read.return_value = b'["HINT",1,"READY"]\n'
+        w.poll()
+        self.assertIsNone(w.hold_hint())
+        self.assertIsNone(w.pending)
+        w.pending = (0,2,.990)
+        w.link.process.stdout.read.return_value = None
+        with self.assertRaises(TimeoutError):
+            w.poll()
+        w.pending = (1,2,.990)
+        w.link.process.stdout.read.return_value = b'[1,2,"hold",1098000000]\n'
+        with self.assertRaises(TimeoutError):
+            w.poll()
+        self.assertEqual(w.phase,"wait")
+
+    @patch("link.time.monotonic",return_value=1.1)
+    def test_selection_and_display_replies_cannot_be_interchanged(self,*args):
+        w = self.wire
+        for reply in (b'[1,1,"hold",1098000000]\n',b'["HINT",1,"hold"]\n',
+                      b'["HINT",2,"READY"]\n',b'["HINT",true,"READY"]\n'):
+            w.pending = (0,1,1.09)
+            w.link.process.stdout.read.return_value = reply
+            with self.assertRaises(ValueError):
+                w.poll()
+        self.assertIsNone(w.hold_hint())
+        w.pending = (1,1,1.09)
+        w.link.process.stdout.read.return_value = b'["HINT",1,"READY"]\n'
+        with self.assertRaises(ValueError):
+            w.poll()
+        self.assertEqual(w.phase,"wait")
+
     def test_relay_rejects_noncanonical_strengths_before_any_io(self):
-        for bad in ("21","-39","41","-60","-0","+40","040","40.0","40 ","-40 0","40\n"):
+        for bad in ("21","-39","41","-61","59","-0","+40","040","40.0","40 ","-40 0","40\n"):
             with self.subTest(gz=bad),self.assertRaises(ValueError):
                 Relay.accept(None,f"F2 1 2 550000 490000 {bad}\n".encode("ascii"))
 

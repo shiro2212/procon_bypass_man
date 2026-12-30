@@ -12,7 +12,8 @@ examples = Path(__file__).resolve().parents[1]/"examples"
 sys.path[:0] = [str(examples/"gyro_d5"),str(examples/"gyro_d4")]
 from gyro_d4_scale_test import scene
 import practice
-from practice import Practice
+from practice import Practice, verify_slim, verify_torso
+from outline import snap_center
 
 
 def lobby_image():
@@ -46,6 +47,67 @@ class PracticeTest(unittest.TestCase):
         self.assertFalse(gate.lobby(np.roll(frame,15,axis=1)))
         self.assertFalse(gate.lobby(frame[::2,::2]))
         self.assertFalse(gate.lobby(None))
+
+    def test_only_shifted_click_on_same_frontal_torso_can_extend_radius(self):
+        center = 960,540
+        frame = scene("front",160,*center)
+        click = 986,540
+        with self.assertRaises(ValueError):
+            snap_center(frame,click)  # default D4
+        self.assertEqual(snap_center(frame,click,torso_check=verify_torso),center)
+        for h,n,point in ((160,4,(997,540)),(160,3,click),(160,5,click),(80,4,click)):
+            with self.subTest(h=h,n=n,point=point),self.assertRaises(ValueError):
+                snap_center(scene("front",h,*center,n),point,torso_check=verify_torso)
+
+    def test_offset_cannot_cross_a_foreign_label_or_light_pixel(self):
+        labels = np.ones((100,80),np.int32)
+        labels[49,35:54] = 0
+        image = np.zeros((1080,1920,3),np.uint8)
+        args = image,(980,540),(960,540),100,labels,1,49,45
+        with patch.object(Practice,"yellow",return_value=True):
+            self.assertTrue(verify_torso(*args))
+            labels[49,50] = 2
+            self.assertFalse(verify_torso(*args))
+            labels[49,50] = 0
+            image[540,980] = 255
+            self.assertFalse(verify_torso(*args))
+            image[540,980] = 0
+            labels[49,45:] = 0
+            self.assertFalse(verify_torso(*args))
+
+    def test_slim_body_requires_the_extra_verifier_and_is_never_auto_selected(self):
+        from follow import Seed, observe
+        frame = np.full((1080,1920,3),42,np.uint8)
+        point = 960,540
+        cv.ellipse(frame,point,(17,40),0,0,360,(22,186,202),-1)
+        for j in range(4):
+            cv.ellipse(frame,(960,521+j*9),(10,2),0,0,360,(26,22,30),-1)
+        def select(pos,verify):
+            obs = observe(iter([(1.,frame)]),0,Seed(*pos),verify_slim=verify)
+            return next(obs).center
+        with self.assertRaises(ValueError):
+            select(point,None)
+        self.assertEqual(select(point,verify_slim),point)
+        with self.assertRaises(ValueError):
+            select((900,540),verify_slim)
+        frame[536:543,946:974] = (22,186,202)
+        with self.assertRaises(ValueError):
+            select(point,verify_slim)
+
+    def test_slim_outline_requires_measured_ends_and_four_center_bands(self):
+        pos = 960,540
+        frame = scene("front",80,*pos)
+        self.assertTrue(verify_slim(frame,pos,80))
+        for n in (0,3,5):
+            self.assertFalse(verify_slim(scene("front",80,*pos,n),pos,80))
+        self.assertFalse(verify_slim(scene("front",120,*pos),pos,120))
+        for missing in ("extent","band_span"):
+            with patch("practice."+missing,return_value=None):
+                self.assertFalse(verify_slim(frame,pos,80))
+        with patch("practice.four_bands",return_value=False):
+            self.assertFalse(verify_slim(frame,pos,80))
+        frame[570:590] = 0
+        self.assertFalse(verify_slim(frame,pos,80))
 
     def test_track_only_a_yellow_four_band_body(self):
         for h in (64,145,220,320):

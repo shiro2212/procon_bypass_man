@@ -333,22 +333,77 @@ class WireTest(unittest.TestCase):
             self.assertIsNone(w.hold_hint())
 
     @patch("link.time.monotonic",return_value=1.1)
-    def test_late_display_reply_is_discarded_without_extending_timeout(self,*args):
+    def test_late_hint_cannot_relax_the_real_permit_timeout(self,clock):
         w = self.wire
         w.pending = (0,1,.990)
         w.link.process.stdout.read.return_value = b'["HINT",1,"READY"]\n'
         w.poll()
-        self.assertIsNone(w.hold_hint())
+        self.assertEqual(w.hold_hint(),"SYNC")
         self.assertIsNone(w.pending)
-        w.pending = (0,2,.990)
-        w.link.process.stdout.read.return_value = None
-        with self.assertRaises(TimeoutError):
-            w.poll()
-        w.pending = (1,2,.990)
-        w.link.process.stdout.read.return_value = b'[1,2,"hold",1098000000]\n'
-        with self.assertRaises(TimeoutError):
-            w.poll()
+        for reply in (None,b'[1,2,"hold",1098000000]\n'):
+            w.pending = (1,2,.990)
+            w.link.process.stdout.read.return_value = reply
+            with self.assertRaises(TimeoutError):
+                w.poll()
         self.assertEqual(w.phase,"wait")
+
+    @patch("link.time.monotonic",return_value=1.1)
+    def test_startup_hint_stall_drains_then_needs_a_new_frame_and_click(self,clock):
+        w = self.wire
+        writes = []
+        output = w.link.process.stdout
+        with patch("link.os.write",side_effect=lambda fd,msg:writes.append(msg) or len(msg)):
+            w.idle()
+            w.hint = (1.08,"READY")
+            clock.return_value = 1.201
+            w.poll()
+            self.assertEqual(w.hold_hint(),"SYNC")
+            self.assertIsNone(w.hint)
+            self.assertEqual(w.grant(1,1.19,60,clicked_at=1.12),"stop")
+            self.assertEqual(w.stop_reason,"PI WAIT")
+            for _ in range(20):
+                w.idle()
+                w.poll()
+            self.assertEqual(writes,[b"HINT 1\n"])
+            self.assertEqual((w.index,w.seq,w.clicked_at),(0,0,None))
+            self.assertIs(w.bound,w.probe)
+            output.read.side_effect = [b'["HINT",',None,b'1,"READY"]\n']
+            for _ in range(3):
+                w.poll()
+                self.assertEqual(w.hold_hint(),"SYNC")
+            self.assertIsNone(w.pending)
+            w.idle()
+            output.read.side_effect = [b'["HINT",2,null]\n']
+            w.poll()
+            self.assertEqual(w.hold_hint(),"SYNC")
+            clock.return_value = 1.32
+            w.idle()
+            output.read.side_effect = [b'["HINT",3,"READY"]\n']
+            w.poll()
+            self.assertEqual(w.hold_hint(),"READY")
+            for old in (1.10,1.23,1.32):
+                self.assertEqual(w.grant(2,1.32,60,clicked_at=old),"stop")
+            self.assertEqual(writes,[b"HINT 1\n",b"HINT 2\n",b"HINT 3\n"])
+            clock.return_value = 1.38
+            self.assertEqual(w.grant(3,1.34,60,clicked_at=1.33),"stop")
+            self.assertEqual(w.grant(4,1.37,60,clicked_at=1.36),"wait")
+            self.assertEqual(len(writes),4)
+            self.assertRegex(writes[-1],rb"^F2 4 1 \d+ \d+ 0\n$")
+
+    @patch("link.time.monotonic",return_value=1.1)
+    def test_overdue_hint_still_checks_eof_errors_and_identity(self,clock):
+        w = self.wire
+        for reply,exc in ((b"",RuntimeError),(b'["HINT",2,"READY"]\n',ValueError),
+                          (b'{"error":"stopped"}\n',ValueError),
+                          (b'[1,1,"hold",1098000000]\n',ValueError)):
+            w.pending = (0,1,.98)
+            w.link.process.stdout.read.return_value = reply
+            with self.assertRaises(exc):
+                w.poll()
+            self.assertTrue(w.hint_blocked)
+        w.link.process.poll.return_value = 1
+        with self.assertRaises(RuntimeError):
+            w.poll()
 
     @patch("link.time.monotonic",return_value=1.1)
     def test_selection_and_display_replies_cannot_be_interchanged(self,*args):

@@ -233,6 +233,50 @@ class TrialTests(unittest.TestCase):
         self.link.idle.assert_not_called()
         self.link.grant.assert_not_called()
 
+    def test_video_worker_survives_delayed_first_hint(self):
+        wire = live.FollowLink("test@offline")
+        wire.link.process = Mock()
+        wire.link.process.poll.return_value = None
+        wire.probe = wire.bound = (1000000000,)*4
+        app,source = live.Live(),Mock(dropped=0)
+        seen,writes = [],[]
+        image = np.zeros((1080,1920,3),np.uint8)
+        def read(**kwargs):
+            if app.latest is not None:
+                view,fps,hold = app.latest
+                seen.append((view.frame.index,view.status,hold))
+            i = len(seen)
+            now = app.last_ui = 1.01+i*.018
+            clock.return_value = now
+            wire.link.process.stdout.read.return_value = {
+                8:b'["HINT",1,"READY"]\n',9:b'["HINT",2,"WAIT"]\n'}.get(i)
+            if i==10:
+                app.done.set()
+            frame = image.copy()
+            frame[0,0] = i
+            return now-.009,now,None,frame
+        source.read_color.side_effect = read
+        with patch("link.time.monotonic") as clock,patch("live.monotonic",clock), \
+                patch("live.Trial",side_effect=lambda p,w,m:Trial(p,w,m,clock=clock)), \
+                patch("link.os.write",side_effect=lambda fd,msg:writes.append(msg) or len(msg)), \
+                patch("builtins.print"):
+            app.worker(source,Mock(),wire,Mock(),Mock())
+        self.assertEqual([(i,status) for i,status,_ in seen],[(i,"READY") for i in range(10)])
+        self.assertEqual([hold for _,_,hold in seen[6:]],["SYNC","SYNC","SYNC","WAIT"])
+        self.assertEqual(writes,[b"HINT 1\n",b"HINT 2\n"])
+
+    def test_waiting_for_pi_displays_video_but_never_selects(self):
+        ui = live.Screen()
+        ui.selectable = ui.arm = 1
+        frame = replace(tracked(2,960).frame,image=np.zeros((1080,1920,3),np.uint8),received=None)
+        with patch.object(cv,"imshow") as show:
+            ui.show(View(frame,"READY"),60,"SYNC")
+            show.assert_called_once()
+        self.assertIsNone(ui.arm)
+        self.assertIsNone(ui.selectable)
+        ui.mouse(cv.EVENT_LBUTTONDOWN,640,424,cv.EVENT_FLAG_SHIFTKEY,None)
+        self.assertIsNone(ui.click)
+
     def test_click_on_displayed_frame_never_leaks_into_new_selection(self):
         ui = live.Screen()
         frame = replace(tracked(0,960).frame,image=np.zeros((1080,1920,3),np.uint8),received=None)

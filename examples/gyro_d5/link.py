@@ -41,6 +41,8 @@ class FollowLink:
         self.clicked_at = self.click_us = None
         self.hint_seq = 0
         self.hint_sent = self.hint = None
+        self.hint_blocked = False
+        self.resume_after = None
 
     def __enter__(self):
         self.link.__enter__()
@@ -75,13 +77,14 @@ class FollowLink:
         if self.pending is None:
             return
         late = time.monotonic()-self.pending[2]>.100
-        if late and self.pending[0]!=0:
-            raise TimeoutError("Piからの応答が途切れました。")
+        if late:
+            if self.pending[0]!=0:
+                raise TimeoutError("Piからの補正許可の応答が途切れました。")
+            # A HINT is read-only. Keep its ID and partial bytes until the
+            # line is validated, without retries or blocking the video loop.
+            self.hint = None
+            self.hint_blocked = True
         data = p.stdout.read(2048)
-        # A delayed preview can leave an already complete hint unread.
-        # Drain and discard that hint. Never do this for an actual permit.
-        if late and (not data or b"\n" not in data):
-            raise TimeoutError("Piからの応答が途切れました。")
         if data is None:
             return
         self.buffer += data
@@ -101,6 +104,11 @@ class FollowLink:
                     or result[2] not in (None,"WAIT","READY","RELEASE")):
                 raise ValueError("Piの先押し表示の応答が不正です。")
             self.hint = None if late else (self.pending[2],result[2])
+            if self.hint_blocked and not late and result[2] is not None:
+                # A subsequent timely sample restores the prompt, but an
+                # image displayed before recovery can never start a lease.
+                self.resume_after = time.monotonic()
+                self.hint_blocked = False
             self.pending = None
             return
         if (not isinstance(result,list) or len(result) not in (4,5)
@@ -136,6 +144,8 @@ class FollowLink:
 
     def hold_hint(self):
         """Display only. Include transit time in the age of the sample."""
+        if self.hint_blocked:
+            return "SYNC"
         if self.hint is not None and 0<=time.monotonic()-self.hint[0]<=.150:
             return self.hint[1]
         return None
@@ -147,6 +157,9 @@ class FollowLink:
             self.poll()
         now = time.monotonic()
         self.hint = None
+        if self.hint_blocked or (self.resume_after is not None and clicked_at<=self.resume_after):
+            self.stop_reason = "PI WAIT"
+            return "stop"
         if index!=self.index:
             self.stop_reason = "RELEASE"
         if (not 0<=now-received<=.035 or now-self.probe[3]/1e9>30

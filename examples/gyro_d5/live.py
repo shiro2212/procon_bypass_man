@@ -67,6 +67,8 @@ def check(practice):
 def ready_hint(hold):
     # A hint only. The press must still predate the selected frame, and
     # the same press must survive every subsequent Pi and USB check.
+    if hold=="SYNC":
+        return "Release RIGHT   /   Wait for READY"
     if hold=="READY":
         return "SHIFT + CLICK   /   Keep holding RIGHT"
     if hold=="RELEASE":
@@ -87,7 +89,7 @@ def draw(view,fps,hover,hold=None):
         cv.putText(canvas,msg,(x,y),cv.FONT_HERSHEY_DUPLEX,scale,ink,1,cv.LINE_AA)
     cv.rectangle(canvas,(0,0),(657,63),dark,-1)
     text("D5   |   YELLOW   /   X ONLY   /   20 / 40 / 60",18,23,.48)
-    text(view.status,18,51,.70,color)
+    text("PI WAIT" if view.status=="READY" and hold=="SYNC" else view.status,18,51,.70,color)
     hints = {"READY":ready_hint(hold),
              "CHECK":"Checking motion   /   Keep holding RIGHT",
              "ARMING":"Checking hold   /   Keep holding RIGHT",
@@ -132,7 +134,7 @@ class Screen(preview.Window):
             self.blank()
             return
         cv.imshow(TITLE,canvas)
-        if view.status!="READY":
+        if view.status!="READY" or hold=="SYNC":
             self.selectable = self.arm = None
         elif self.selectable is None:
             self.arm = view.frame.index
@@ -178,21 +180,26 @@ class Live:
                     view = trial.step(frame,click,healthy=grant_ready)
                     if not healthy():
                         view = trial.stop(frame,"STALE")
-                if view.status=="READY":
+                if view.status=="CHECK" and link.hint_blocked:
+                    view = trial.stop(frame,"PI WAIT")
+                hold = link.hold_hint() if view.status=="READY" else None
+                if view.status=="READY" and hold!="SYNC":
                     trial.preview.prefetch.ready(frame,hover)
                 if view.status=="STOP" and monotonic()>=paused:
                     reason = view.reason
                     paused = monotonic()+.5
-                key = view.status,view.reason
+                key = view.status,"PI WAIT" if hold=="SYNC" else view.reason
                 if key!=last:
-                    if view.reason=="REJECTED" and trial.rejection:
+                    if hold=="SYNC":
+                        print("[D5] PI WAIT 先押し表示の応答待ち。十字右を離し、READYに戻ってから選び直してください。")
+                    elif view.reason=="REJECTED" and trial.rejection:
                         print("[D5]",*key,trial.rejection)
                     else:
                         print("[D5]",*key)
                     last = key
                 with self.lock:
                     if not self.reset:
-                        self.latest = view,rate.tick(),link.hold_hint() if view.status=="READY" else None
+                        self.latest = view,rate.tick(),hold
         finally:
             trial.reset()
 
